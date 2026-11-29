@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "Bot\\Debug\\Memory.obj",
+            "outputs": [
+                "Bot\\Debug\\Memory.h.obj.dt.module.json",
+                "Bot\\Debug\\Memory.h.obj.dt.d.json"
+            ],
+            "requires": []
+        }
+    ]
+}

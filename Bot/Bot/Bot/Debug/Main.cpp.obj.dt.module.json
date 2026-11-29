@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "Bot\\Debug\\Main.obj",
+            "outputs": [
+                "Bot\\Debug\\Main.cpp.obj.dt.module.json",
+                "Bot\\Debug\\Main.cpp.obj.dt.d.json"
+            ],
+            "requires": []
+        }
+    ]
+}

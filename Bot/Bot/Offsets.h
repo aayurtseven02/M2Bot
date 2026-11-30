@@ -25,10 +25,17 @@ struct OffsetConfig {
     uint64_t localPlayer = 0x0;
     std::vector<uint64_t> playerChain;
 
+    // Opsiyonel ayri koordinat/karakter yapi tabani (or. CInstanceBase ayri ise)
+    uint64_t coordBase = 0x0;
+    std::vector<uint64_t> coordChain;
+
     uint64_t entityListBase = 0x0;
     std::vector<uint64_t> entityListChain;
     uint64_t targetVIDOffset = 0x0;
     std::vector<uint64_t> targetVIDChain;
+
+    // HP veri tipi (0=UInt32, 1=Float32, 2=UInt16, 3=Float64)
+    int hpValueType = 0;
 
     // Varlik (Entity) yapi ofsetleri
     uint64_t offHP = 0x0;
@@ -57,6 +64,15 @@ struct OffsetConfig {
     // Tarama ust siniri
     size_t entityCount = kDefaultEntityCount;
 
+    bool HasHpOffsets() const noexcept {
+        return localPlayer != 0 && offHP != 0;
+    }
+
+    bool HasCoordOffsets() const noexcept {
+        return (coordBase != 0 || localPlayer != 0) &&
+               offPosX != 0 && offPosY != 0 && offPosX != offPosY;
+    }
+
     bool HasPlayerOffsets() const noexcept {
         return localPlayer != 0 && offHP != 0 && offMaxHP != 0 && offPosX != 0 && offPosY != 0 &&
                offPosX != offPosY;
@@ -67,8 +83,8 @@ struct OffsetConfig {
     }
 
     bool HasEntityOffsets() const noexcept {
-        return entityListBase != 0 && offHP != 0 && offVID != 0 && offPosX != 0 && offPosY != 0 &&
-               offPosX != offPosY;
+        return entityListBase != 0 && (coordBase != 0 || offHP != 0) &&
+               offVID != 0 && offPosX != 0 && offPosY != 0 && offPosX != offPosY;
     }
 
     bool HasPullOffsets() const noexcept {
@@ -276,11 +292,14 @@ inline bool SaveOffsetsIni(const std::string& filePath, const OffsetConfig& cfg)
         << "[Addresses]\n"
         << "LocalPlayer=" << FormatHex(cfg.localPlayer) << "\n"
         << "PlayerChain=" << FormatPointerChain(cfg.playerChain) << "\n"
+        << "CoordBase=" << FormatHex(cfg.coordBase) << "\n"
+        << "CoordChain=" << FormatPointerChain(cfg.coordChain) << "\n"
         << "EntityListBase=" << FormatHex(cfg.entityListBase) << "\n"
         << "EntityListChain=" << FormatPointerChain(cfg.entityListChain) << "\n"
         << "TargetVIDOffset=" << FormatHex(cfg.targetVIDOffset) << "\n"
         << "TargetVIDChain=" << FormatPointerChain(cfg.targetVIDChain) << "\n\n"
         << "[EntityOffsets]\n"
+        << "HpValueType=" << std::clamp(cfg.hpValueType, 0, 3) << "\n"
         << "OffHP=" << FormatHex(cfg.offHP) << "\n"
         << "OffMaxHP=" << FormatHex(cfg.offMaxHP) << "\n"
         << "OffMP=" << FormatHex(cfg.offMP) << "\n"
@@ -353,6 +372,18 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
             if (!ParsePointerChain(val, loaded.playerChain)) {
                 if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz PlayerChain";
                 return false;
+            }
+        } else if (key == "CoordBase") {
+            if (!parseHexOrWarn(loaded.coordBase)) return false;
+        } else if (key == "CoordChain") {
+            if (!ParsePointerChain(val, loaded.coordChain)) {
+                if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz CoordChain";
+                return false;
+            }
+        } else if (key == "HpValueType") {
+            size_t t = 0;
+            if (ParseDecSize(val, t)) {
+                loaded.hpValueType = static_cast<int>(std::min<size_t>(t, 3u));
             }
         } else if (key == "EntityListBase") {
             if (!parseHexOrWarn(loaded.entityListBase)) return false;

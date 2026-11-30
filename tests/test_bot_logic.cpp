@@ -760,6 +760,112 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(M2BotLogic::ComputePointerChainComplexityScore(realPlayer) <
                M2BotLogic::ComputePointerChainComplexityScore(uiNoCoords));
     }
+
+    // 11. Split CoordBase, HpValueType decoding, false-positive coord rejection, & CoordPair walk scan
+    {
+        // Offsets INI round-trip for CoordBase, CoordChain, HpValueType + split HasEntityOffsets
+        Metin2::OffsetConfig splitCfg;
+        splitCfg.processName = "split.exe";
+        splitCfg.localPlayer = 0x112233;
+        splitCfg.playerChain = { 0x10, 0x4 };
+        splitCfg.coordBase = 0x445566;
+        splitCfg.coordChain = { 0x14 };
+        splitCfg.hpValueType = 2; // UInt16
+        splitCfg.offHP = 0x20;
+        splitCfg.offPosX = 0x240;
+        splitCfg.offPosY = 0x244;
+        splitCfg.entityListBase = 0x778899;
+        splitCfg.offVID = 0x10;
+        assert(splitCfg.HasHpOffsets());
+        assert(splitCfg.HasCoordOffsets());
+        assert(!splitCfg.HasPlayerOffsets()); // legacy strict combined check untouched
+        assert(splitCfg.HasEntityOffsets());  // allowed via split coordBase != 0
+
+        const std::string iniPath = "/tmp/m2bot_test_split_offsets.ini";
+        assert(Metin2::SaveOffsetsIni(iniPath, splitCfg));
+        Metin2::OffsetConfig loadedSplit;
+        std::string errMsg;
+        assert(Metin2::LoadOffsetsIni(iniPath, loadedSplit, &errMsg));
+        assert(loadedSplit.coordBase == 0x445566ULL);
+        assert(loadedSplit.coordChain == std::vector<uint64_t>{ 0x14ULL });
+        assert(loadedSplit.hpValueType == 2);
+
+        // Split entity slice skips offHP/offMaxHP checks
+        const auto splitSlice = M2BotLogic::EntitySliceLayout::FromOffsets(loadedSplit);
+        assert(splitSlice.canBatch);
+        assert(M2BotLogic::ShouldIncludeEntity(loadedSplit, 0x9000, 0x8000, 0, 0, 500, 42000.0f, 38000.0f, 0, 0));
+
+        // DecodeHpFromBytes for UInt32(0), Float32(1), UInt16(2), Float64(3)
+        uint32_t outHp = 0;
+        uint32_t u32Raw = 3150u;
+        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(&u32Raw), 4, 0, outHp) && outHp == 3150u);
+        float f32Raw = 2872.4f;
+        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(&f32Raw), 4, 1, outHp) && outHp == 2872u);
+        float negFloat = -10.0f;
+        assert(!M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(&negFloat), 4, 1, outHp));
+        uint16_t u16Raw = 4120u;
+        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(&u16Raw), 2, 2, outHp) && outHp == 4120u);
+        double f64Raw = 5432.8;
+        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(&f64Raw), 8, 3, outHp) && outHp == 5433u);
+
+        // False-positive UI viewport dimensions (< 1500) must NOT trigger HasValidCoordPairInBuffer or DetectPlayerStructFields
+        std::vector<uint8_t> uiSnap(128, 0);
+        std::vector<uint8_t> uiLive(128, 0);
+        const float uiW0 = 800.0f, uiH0 = 600.0f;
+        const float uiW1 = 1024.0f, uiH1 = 768.0f;
+        std::memcpy(uiSnap.data() + 0x20, &uiW0, 4);
+        std::memcpy(uiSnap.data() + 0x24, &uiH0, 4);
+        std::memcpy(uiLive.data() + 0x20, &uiW1, 4);
+        std::memcpy(uiLive.data() + 0x24, &uiH1, 4);
+        // Non-adjacent unrelated big floats far apart
+        const float bigA0 = 5000.0f, bigB0 = 9000.0f;
+        const float bigA1 = 5200.0f, bigB1 = 9200.0f;
+        std::memcpy(uiSnap.data() + 0x10, &bigA0, 4);
+        std::memcpy(uiSnap.data() + 0x50, &bigB0, 4);
+        std::memcpy(uiLive.data() + 0x10, &bigA1, 4);
+        std::memcpy(uiLive.data() + 0x50, &bigB1, 4);
+        assert(!M2BotLogic::HasValidCoordPairInBuffer(uiLive.data(), uiLive.size()));
+        const auto uiRows = M2BotLogic::DecodeStructRows(uiLive.data(), uiLive.size(), uiSnap.data(), uiSnap.size());
+        const auto uiSugg = M2BotLogic::DetectPlayerStructFields(uiRows, 0x08ULL);
+        assert(!uiSugg.foundXY); // no false-positive non-adjacent or <1500 fallback!
+
+        // X, Z, Y (+8 gap) detection
+        std::vector<uint8_t> xzySnap(128, 0);
+        std::vector<uint8_t> xzyLive(128, 0);
+        const float px0 = 42150.0f, pz0 = 120.0f, py0 = 38420.0f;
+        const float px1 = 42400.0f, pz1 = 122.0f, py1 = 38680.0f;
+        std::memcpy(xzySnap.data() + 0x30, &px0, 4);
+        std::memcpy(xzySnap.data() + 0x34, &pz0, 4);
+        std::memcpy(xzySnap.data() + 0x38, &py0, 4);
+        std::memcpy(xzyLive.data() + 0x30, &px1, 4);
+        std::memcpy(xzyLive.data() + 0x34, &pz1, 4);
+        std::memcpy(xzyLive.data() + 0x38, &py1, 4);
+        const auto xzyRows = M2BotLogic::DecodeStructRows(xzyLive.data(), xzyLive.size(), xzySnap.data(), xzySnap.size());
+        const auto xzySugg = M2BotLogic::DetectPlayerStructFields(xzyRows, 0x10ULL);
+        assert(xzySugg.foundXY && xzySugg.offPosX == 0x30ULL && xzySugg.offPosY == 0x38ULL);
+
+        // ScanBufferForCoordPairs & EvaluateCoordPairMovement
+        std::vector<uint8_t> coordMem(64, 0);
+        std::memcpy(coordMem.data() + 0x18, &px0, 4);
+        std::memcpy(coordMem.data() + 0x1C, &py0, 4);
+        std::vector<M2BotLogic::CoordPairCandidate> coordCands;
+        M2BotLogic::ScanBufferForCoordPairs(0x30000000ULL, coordMem.data(), coordMem.size(), 100, coordCands);
+        assert(coordCands.size() == 1 && coordCands[0].address == 0x30000018ULL);
+        assert(M2BotLogic::EvaluateCoordPairMovement(px0, py0, px1, py1));
+        assert(!M2BotLogic::EvaluateCoordPairMovement(px0, py0, px0, py0)); // stationary rejected
+
+        // ShouldAutoLockHpCandidate requires >=2 decreases OR increase OR sibling MaxHP & score >= 430
+        M2BotLogic::AutoHpScoredCandidate singleHit{};
+        singleHit.track.decreaseCount = 1;
+        singleHit.score = 400;
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(singleHit));
+
+        M2BotLogic::AutoHpScoredCandidate verifiedTrack{};
+        verifiedTrack.track.decreaseCount = 2;
+        verifiedTrack.siblingMaxHpAddress = 0x10001004ULL;
+        verifiedTrack.score = 520;
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(verifiedTrack));
+    }
 }
 
 } // namespace

@@ -282,6 +282,7 @@ private:
         size_t autoCursor = 0;
         uint64_t autoStartMs = 0;
         uint64_t autoFirstSignalMs = 0;
+        uint64_t autoFirstDropAnyMs = 0;
         M2BotLogic::CooldownTimer autoWatchTimer;
         std::vector<M2BotLogic::AutoHpTrack> autoTracks;
         std::vector<M2BotLogic::AutoHpScoredCandidate> autoRanked;

@@ -2192,6 +2192,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         m_wizard.autoCursor = 0;
         m_wizard.autoStartMs = nowMs;
         m_wizard.autoFirstSignalMs = 0;
+        m_wizard.autoFirstDropAnyMs = 0;
         m_wizard.autoWatchTimer.Reset();
         m_scanner.candidates.clear();
         m_scanner.phase = ScannerState::ScanPhase::AutoWatch;
@@ -2240,7 +2241,8 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     modSize,
                     ScannerState::kMaxCandidates,
                     m_scanner.candidates,
-                    m_scanner.targetHasInt);
+                    m_scanner.targetHasInt,
+                    m_scanner.autoHpMode);
             }
 
             m_scanner.regionOffset += chunkLen;
@@ -2266,7 +2268,8 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 return;
             }
 
-            if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
+            const ULONGLONG exactBudgetMs = m_scanner.autoHpMode ? 24ULL : kFrameBudgetMs;
+            if ((GetTickCount64() - startTick) >= exactBudgetMs) {
                 return;
             }
         }
@@ -2509,6 +2512,26 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                         M2BotLogic::UpdateAutoHpTrackSample(tr, u32, f32, f64);
                     }
                 }
+            } else {
+                // Toplu okuma sayfa/koruma sinirina denk gelirse tek tek okuyarak gercek HP'yi asla atlama
+                for (size_t i = groupStart; i < groupEnd; ++i) {
+                    auto& tr = m_wizard.autoTracks[i];
+                    if (tr.eliminated) {
+                        continue;
+                    }
+                    uint64_t raw8 = 0;
+                    const size_t readSz = (tr.detectedType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
+                    if (memory.ReadBytes(tr.address, &raw8, readSz)) {
+                        uint32_t u32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
+                        float f32 = 0.0f;
+                        double f64 = 0.0;
+                        std::memcpy(&f32, &raw8, sizeof(f32));
+                        if (readSz == 8u) {
+                            std::memcpy(&f64, &raw8, sizeof(f64));
+                        }
+                        M2BotLogic::UpdateAutoHpTrackSample(tr, u32, f32, f64);
+                    }
+                }
             }
             m_wizard.autoCursor = groupEnd;
 
@@ -2535,7 +2558,10 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         }
 
         const uint64_t elapsedMs = (nowMs >= m_wizard.autoStartMs) ? (nowMs - m_wizard.autoStartMs) : 0;
-        if (!m_wizard.autoRanked.empty() && M2BotLogic::ShouldAutoLockHpCandidate(m_wizard.autoRanked[0])) {
+        const bool wasSp = (m_wizard.autoDiscoveryKind == 1);
+        const bool hasRanked = !m_wizard.autoRanked.empty();
+
+        if (hasRanked && M2BotLogic::ShouldAutoLockHpCandidate(m_wizard.autoRanked[0])) {
             if (m_wizard.autoFirstSignalMs == 0) {
                 m_wizard.autoFirstSignalMs = nowMs;
             }
@@ -2557,25 +2583,72 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             std::snprintf(
                 msg,
                 sizeof(msg),
-                (m_wizard.autoDiscoveryKind == 1)
+                wasSp
                     ? "[Otomatik SP Takip] SP düşüşü yakalandı! Doğrulanıyor (Skor: %d, Aday: %zu)..."
                     : "[Otomatik Takip] HP düşüşü yakalandı! Doğrulanıyor (Skor: %d, Aday: %zu)...",
                 top.score,
                 m_wizard.autoRanked.size());
             m_scanner.statusMessage = msg;
+        } else if (hasRanked && M2BotLogic::ShouldCommitAutoHpFallback(m_wizard.autoRanked[0])) {
+            m_wizard.autoFirstSignalMs = 0;
+            if (m_wizard.autoFirstDropAnyMs == 0) {
+                m_wizard.autoFirstDropAnyMs = nowMs;
+            }
+            const uint64_t sinceDrop = (nowMs >= m_wizard.autoFirstDropAnyMs) ? (nowMs - m_wizard.autoFirstDropAnyMs) : 0;
+            if (sinceDrop >= 8000ULL || elapsedMs >= 60000ULL) {
+                CommitAutoHpDiscovery(memory);
+                break;
+            }
+            char msg[176]{};
+            std::snprintf(
+                msg,
+                sizeof(msg),
+                wasSp
+                    ? "[Otomatik SP Takip %.0fs] %zu adayda 1 SP düşüşü görüldü (Skor: %d) - 1 skill daha basın veya bekleyin..."
+                    : "[Otomatik Takip %.0fs] %zu adayda 1 HP düşüşü görüldü (Skor: %d) - 1 hasar daha alın veya bekleyin...",
+                static_cast<double>(elapsedMs) / 1000.0,
+                m_wizard.autoRanked.size(),
+                m_wizard.autoRanked[0].score);
+            m_scanner.statusMessage = msg;
         } else if (elapsedMs >= 60000ULL) {
-            const bool wasSp = (m_wizard.autoDiscoveryKind == 1);
-            CancelAutoHpDiscovery();
-            m_scanner.statusMessage = wasSp
-                ? "60 sn içinde SP düşüşü görülmedi - skill basıp tekrar deneyin."
-                : "60 sn içinde HP düşüşü görülmedi - canavara vurulup tekrar deneyin.";
+            const size_t watchedCount = m_wizard.autoTracks.size();
+            if (hasRanked) {
+                // Hareket eden adaylari tabloda koru (tüm listeyi kaybetme!)
+                m_wizard.ReleaseAutoTracks();
+                m_wizard.autoPipelineActive = false;
+                m_scanner.scanning = false;
+                m_scanner.autoHpMode = false;
+                m_scanner.phase = ScannerState::ScanPhase::Idle;
+                char msg[192]{};
+                std::snprintf(
+                    msg,
+                    sizeof(msg),
+                    "%zu adayda değişim görüldü (en iyi skor: %d) - tablodan 'HP Seç' yapabilirsiniz.",
+                    m_wizard.autoRanked.size(),
+                    m_wizard.autoRanked[0].score);
+                m_scanner.statusMessage = msg;
+            } else {
+                CancelAutoHpDiscovery();
+                m_scanner.lastNarrowEmpty = true;
+                char msg[224]{};
+                std::snprintf(
+                    msg,
+                    sizeof(msg),
+                    wasSp
+                        ? "60 sn içinde %zu adreste (%u) SP düşüşü görülmedi. Skill basıp tekrar veya '3. Skill Bastım -> SP Bul' deneyin."
+                        : "60 sn içinde %zu adreste (%u) HP düşüşü görülmedi. Tarama başlarken hasar almayın; şifreliyse 'Bilinmeyen İlk -> Değişti' deneyin.",
+                    watchedCount,
+                    m_wizard.autoInitialTargetU32);
+                m_scanner.statusMessage = msg;
+            }
         } else {
             m_wizard.autoFirstSignalMs = 0;
+            m_wizard.autoFirstDropAnyMs = 0;
             char msg[160]{};
             std::snprintf(
                 msg,
                 sizeof(msg),
-                (m_wizard.autoDiscoveryKind == 1)
+                wasSp
                     ? "[Otomatik SP Takip %.0fs] %zu adres izleniyor - Skill basıp SP harcayın..."
                     : "[Otomatik Takip %.0fs] %zu adres izleniyor - Oyunda hasar alın (HP düşüşü bekleniyor)...",
                 static_cast<double>(elapsedMs) / 1000.0,
@@ -4169,10 +4242,14 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                     const uint64_t nowTick = GetTickCount64();
                     const float p = (m_wizard.autoFirstSignalMs != 0 && nowTick >= m_wizard.autoFirstSignalMs)
                         ? std::clamp(static_cast<float>(nowTick - m_wizard.autoFirstSignalMs) / 4000.0f, 0.1f, 0.99f)
-                        : std::clamp(static_cast<float>(nowTick >= m_wizard.autoStartMs ? (nowTick - m_wizard.autoStartMs) : 0ULL) / 60000.0f, 0.02f, 0.99f);
-                    const char* overlayTxt = (m_wizard.autoFirstSignalMs == 0)
-                        ? "HP düşüşü bekleniyor (hasar alın)..."
-                        : "HP düşüşü yakalandı, doğrulanıyor...";
+                        : ((m_wizard.autoFirstDropAnyMs != 0 && nowTick >= m_wizard.autoFirstDropAnyMs)
+                            ? std::clamp(static_cast<float>(nowTick - m_wizard.autoFirstDropAnyMs) / 8000.0f, 0.1f, 0.99f)
+                            : std::clamp(static_cast<float>(nowTick >= m_wizard.autoStartMs ? (nowTick - m_wizard.autoStartMs) : 0ULL) / 60000.0f, 0.02f, 0.99f));
+                    const char* overlayTxt = (m_wizard.autoFirstSignalMs != 0)
+                        ? "HP düşüşü yakalandı, doğrulanıyor..."
+                        : ((m_wizard.autoFirstDropAnyMs != 0)
+                            ? "1 düşüş yakalandı! İkinci hasar veya otomatik seçim bekleniyor..."
+                            : "HP düşüşü bekleniyor (hasar alın)...");
                     ImGui::ProgressBar(p, ImVec2(-1.0f, 0.0f), overlayTxt);
                     if (!m_wizard.autoRanked.empty()) {
                         if (ImGui::Button("Şimdi Seç & Devam##WizCommit")) {

@@ -2065,8 +2065,10 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
             track.eliminated = true;
             return;
         }
-        if (track.lastU32 >= 100u && sampleVal > 0u &&
-            IsWildHpStepJump(track.lastU32, sampleVal)) {
+        // Yalnızca gerçekçi olmayan "500+ -> 1..5" (sahte UI/bayrak sıfırlaması) veya 8x ani sıçramaları ele;
+        // gerçek büyük hasarları (örn. 29333 -> 2000 veya ölüm -> 0) koru!
+        if ((track.lastU32 >= 500u && sampleVal >= 1u && sampleVal <= 5u) ||
+            (sampleVal > track.lastU32 && track.lastU32 >= 100u && IsWildHpStepJump(track.lastU32, sampleVal))) {
             track.eliminated = true;
             return;
         }
@@ -2095,8 +2097,9 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
             track.eliminated = true;
             return;
         }
-        if (track.lastF64 >= 100.0 && newF64 > 0.5 &&
-            IsWildHpStepJump(static_cast<uint64_t>(track.lastF64), static_cast<uint64_t>(newF64))) {
+        if ((track.lastF64 >= 500.0 && newF64 >= 0.5 && newF64 <= 5.5) ||
+            (newF64 > track.lastF64 + 0.5 && track.lastF64 >= 100.0 &&
+             IsWildHpStepJump(static_cast<uint64_t>(track.lastF64), static_cast<uint64_t>(newF64)))) {
             track.eliminated = true;
             return;
         }
@@ -2125,8 +2128,9 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
         track.eliminated = true;
         return;
     }
-    if (track.lastF32 >= 100.0f && newF32 > 0.5f &&
-        IsWildHpStepJump(static_cast<uint64_t>(track.lastF32), static_cast<uint64_t>(newF32))) {
+    if ((track.lastF32 >= 500.0f && newF32 >= 0.5f && newF32 <= 5.5f) ||
+        (newF32 > track.lastF32 + 0.5f && track.lastF32 >= 100.0f &&
+         IsWildHpStepJump(static_cast<uint64_t>(track.lastF32), static_cast<uint64_t>(newF32)))) {
         track.eliminated = true;
         return;
     }
@@ -2341,8 +2345,10 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
             : (item.track.initialF32 >= 100.0f &&
                item.track.lastF32 < std::max(10.0f, item.track.initialF32 * 0.05f)));
     const bool exceededMaxHp = isIntType
-        ? (item.track.maxU32 > item.track.initialU32)
-        : (isF64Type ? (item.track.maxF64 > item.track.initialF64 + 0.5) : (item.track.maxF32 > item.track.initialF32 + 0.5f));
+        ? (item.track.maxU32 > item.track.initialU32 + std::max<uint32_t>(item.track.initialU32 / 50u, 25u))
+        : (isF64Type
+            ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.02, 25.0))
+            : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.02f, 25.0f)));
     const bool roseFarAbove = isIntType
         ? (item.track.maxU32 > item.track.initialU32 + std::max(item.track.initialU32 / 10u, 50u))
         : (isF64Type
@@ -2413,8 +2419,8 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
            !roseFarAbove &&
            item.track.decreaseCount >= 1 &&
            droppedSignificant &&
-           totalFlips < 16u &&
-           item.score >= 480;
+           totalFlips < 32u &&
+           item.score >= 360;
 }
 
 } // namespace M2BotLogic

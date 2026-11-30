@@ -70,10 +70,13 @@ private:
         char processName[128]{};
         char localPlayer[32]{};
         char playerChain[128]{};
+        char coordBase[32]{};
+        char coordChain[128]{};
         char entityListBase[32]{};
         char entityListChain[128]{};
         char targetVIDOffset[32]{};
         char targetVIDChain[128]{};
+        int hpValueType = 0;
         char offHP[32]{};
         char offMaxHP[32]{};
         char offMP[32]{};
@@ -210,7 +213,7 @@ private:
     struct StructInspectorState {
         char baseAddressInput[32] = "";
         uint64_t baseAddress = 0;
-        int byteCount = 2048;
+        int byteCount = 4096;
         int filterMode = 0; // 0=Tumu, 1=Degisenler, 2=X/Y Adayi, 3=HP/Max Adayi, 4=Hiz (~1.0)
         bool hasSnapshot = false;
         bool freezeLiveValues = false;
@@ -220,6 +223,31 @@ private:
         M2BotLogic::PlayerStructSuggestion suggestion{};
         std::vector<uint8_t> buffer;
         M2BotLogic::CooldownTimer refreshTimer;
+        std::string statusMessage;
+    };
+
+    struct CoordScanState {
+        static constexpr size_t kMaxCoordCandidates = 500000;
+
+        enum class Phase {
+            Idle = 0,
+            Initial = 1,
+            Narrowing = 2
+        };
+
+        Phase phase = Phase::Idle;
+        bool scanning = false;
+        bool showWalkFinder = false;
+        uint64_t selectedPairAddress = 0;
+        std::vector<MemoryRegion> regions;
+        size_t regionIdx = 0;
+        size_t regionOffset = 0;
+        uint64_t totalBytes = 0;
+        uint64_t bytesScanned = 0;
+        size_t candidateIdx = 0;
+        std::vector<M2BotLogic::CoordPairCandidate> candidates;
+        std::vector<M2BotLogic::CoordPairCandidate> nextCandidates;
+        std::vector<uint8_t> chunkBuffer;
         std::string statusMessage;
     };
 
@@ -295,6 +323,17 @@ private:
     void ApplyPointerChainAsLocalPlayer(const MemoryManager& memory,
                                         const M2BotLogic::PointerChainCandidate& cand);
     void ApplyPointerChainAsTargetVid(const M2BotLogic::PointerChainCandidate& cand);
+    void ApplyPointerChainAsCoordBase(const MemoryManager& memory,
+                                      const M2BotLogic::PointerChainCandidate& cand);
+
+    void StartCoordPairFirstScan(const MemoryManager& memory);
+    void StartCoordPairNarrowScan();
+    void ResetCoordPairScan();
+    void StepCoordPairScan(const MemoryManager& memory, uint64_t nowMs);
+
+    uint64_t GetPlayerCoordBase() const noexcept {
+        return (m_offsets.coordBase != 0) ? m_coordBaseAddress : m_playerBaseAddress;
+    }
 
     void StartEntityListScan(const MemoryManager& memory);
     void ResetEntityListScan();
@@ -331,6 +370,8 @@ private:
     HWND m_gameHwnd = nullptr;
     uint64_t m_moduleBase = 0;
     uint64_t m_playerBaseAddress = 0;
+    uint64_t m_coordBaseAddress = 0;
+    uint32_t m_observedMaxHp = 0;
 
     Metin2::OffsetConfig m_offsets;
     M2BotLogic::BotSettings m_settings;
@@ -372,6 +413,7 @@ private:
     PointerScannerState m_ptrScanner;
     EntityListFinderState m_elFinder;
     StructInspectorState m_inspector;
+    CoordScanState m_coordScan;
     OffsetWizardState m_wizard;
     ChatMacroState m_chatMacro;
     MapTeleportState m_mapTeleport;

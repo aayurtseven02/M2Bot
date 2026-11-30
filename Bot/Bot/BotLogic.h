@@ -147,11 +147,14 @@ struct BotTelemetry {
 
     float posX = 0.0f;
     float posY = 0.0f;
+    bool hpValid = false;
+    bool coordsValid = false;
     bool playerValid = false;
     bool isDead = false;
     bool combatPaused = false;
     bool outOfPots = false;
     DeathRecoveryPhase recoveryPhase = DeathRecoveryPhase::Alive;
+    std::string diagnosticMessage;
 
     uint32_t nearestVID = 0;
     EntityCategory nearestCategory = EntityCategory::Monster;
@@ -173,11 +176,14 @@ struct BotTelemetry {
         manaValid = false;
         posX = 0.0f;
         posY = 0.0f;
+        hpValid = false;
+        coordsValid = false;
         playerValid = false;
         isDead = false;
         combatPaused = false;
         outOfPots = false;
         recoveryPhase = DeathRecoveryPhase::Alive;
+        diagnosticMessage.clear();
         nearestVID = 0;
         nearestCategory = EntityCategory::Monster;
         nearestDistance = 0.0f;
@@ -554,13 +560,16 @@ inline bool ShouldIncludeEntity(const Metin2::OffsetConfig& cfg,
     if (entityPtr == 0 || entityPtr == playerBase) {
         return false;
     }
-    if (hp == 0 || vid == 0) {
+    if (vid == 0) {
+        return false;
+    }
+    if (cfg.coordBase == 0 && hp == 0) {
         return false;
     }
     if (cfg.offIsDead != 0 && isDead != 0) {
         return false;
     }
-    if (cfg.offMaxHP != 0 && maxHp > 0 &&
+    if (cfg.coordBase == 0 && cfg.offMaxHP != 0 && maxHp > 0 &&
         static_cast<uint64_t>(hp) > static_cast<uint64_t>(maxHp) * 2ULL) {
         return false;
     }
@@ -604,8 +613,10 @@ struct EntitySliceLayout {
             }
         };
 
-        includeField(cfg.offHP, sizeof(uint32_t));
-        includeField(cfg.offMaxHP, sizeof(uint32_t));
+        if (cfg.coordBase == 0) {
+            includeField(cfg.offHP, sizeof(uint32_t));
+            includeField(cfg.offMaxHP, sizeof(uint32_t));
+        }
         includeField(cfg.offVID, sizeof(uint32_t));
         includeField(cfg.offPosX, sizeof(float));
         includeField(cfg.offPosY, sizeof(float));
@@ -647,6 +658,53 @@ enum class ScanValueType {
     Float64 = 4,
     AutoAll = 5
 };
+
+inline int ScanValueTypeToHpEncoding(ScanValueType t) noexcept {
+    switch (t) {
+    case ScanValueType::Float32: return 1;
+    case ScanValueType::UInt16:  return 2;
+    case ScanValueType::Float64: return 3;
+    case ScanValueType::UInt32:
+    default:                     return 0;
+    }
+}
+
+inline size_t HpEncodingByteSize(int hpEncoding) noexcept {
+    return (hpEncoding == 3) ? 8u : ((hpEncoding == 2) ? 2u : 4u);
+}
+
+inline bool DecodeHpFromBytes(const uint8_t* data, size_t size, int hpEncoding, uint32_t& outHp) noexcept {
+    outHp = 0;
+    if (!data) {
+        return false;
+    }
+    if (hpEncoding == 1) {
+        if (size < 4) return false;
+        float f = 0.0f;
+        std::memcpy(&f, data, sizeof(f));
+        if (!std::isfinite(f) || f < 0.0f || f > 200000000.0f) return false;
+        outHp = static_cast<uint32_t>(std::lround(f));
+        return true;
+    }
+    if (hpEncoding == 2) {
+        if (size < 2) return false;
+        uint16_t u16 = 0;
+        std::memcpy(&u16, data, sizeof(u16));
+        outHp = static_cast<uint32_t>(u16);
+        return true;
+    }
+    if (hpEncoding == 3) {
+        if (size < 8) return false;
+        double d = 0.0;
+        std::memcpy(&d, data, sizeof(d));
+        if (!std::isfinite(d) || d < 0.0 || d > 200000000.0) return false;
+        outHp = static_cast<uint32_t>(std::llround(d));
+        return true;
+    }
+    if (size < 4) return false;
+    std::memcpy(&outHp, data, sizeof(outHp));
+    return true;
+}
 
 enum class ScanCompareMode {
     Exact = 0,
@@ -699,6 +757,7 @@ struct PointerChainCandidate {
     float liveFloat = 0.0f;
     bool verified = false;
     bool hasCoordPair = false;
+    bool hasSiblingMaxHp = false;
 };
 
 struct PlayerStructSuggestion {
@@ -1091,6 +1150,9 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     for (uint64_t off : cand.chainOffsets) {
         score += off;
     }
+    if (!cand.hasSiblingMaxHp) {
+        score += 2500000ULL;
+    }
     if (!cand.hasCoordPair) {
         score += 5000000ULL;
     }
@@ -1110,8 +1172,8 @@ inline bool HasValidCoordPairInBuffer(const uint8_t* data, size_t size) noexcept
         std::memcpy(&fx, data + off, sizeof(fx));
         std::memcpy(&fy, data + off + 4, sizeof(fy));
         if (std::isfinite(fx) && std::isfinite(fy) &&
-            std::abs(fx) >= 100.0f && std::abs(fx) <= 2000000.0f &&
-            std::abs(fy) >= 100.0f && std::abs(fy) <= 2000000.0f &&
+            std::abs(fx) >= 1500.0f && std::abs(fx) <= 2000000.0f &&
+            std::abs(fy) >= 1500.0f && std::abs(fy) <= 2000000.0f &&
             std::abs(fx - fy) > 1.0f) {
             return true;
         }
@@ -1137,61 +1199,63 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
         }
     }
 
-    // 1. Consecutive float (X, Y) pair that both look like world coordinate changes
+    // 1. Genuine (X, Y) coordinate pair (+4 adjacent or +8 for X,Z,Y) where BOTH moved meaningfully
     int bestXyScore = -1;
     for (size_t i = 0; i + 1 < rows.size(); ++i) {
         const auto& rx = rows[i];
-        const auto& ry = rows[i + 1];
-        if (ry.offset != rx.offset + 4) {
-            continue;
-        }
-        if (!rx.looksLikeCoordChange || !ry.looksLikeCoordChange) {
+        if (!rx.looksLikeCoordChange) {
             continue;
         }
         const float ax = std::abs(rx.f32Value);
-        const float ay = std::abs(ry.f32Value);
-        if (ax < 100.0f || ax > 2000000.0f || ay < 100.0f || ay > 2000000.0f) {
+        if (ax < 1500.0f || ax > 2000000.0f) {
             continue;
         }
-        if (std::abs(rx.f32Value - ry.f32Value) <= 0.5f) {
-            continue;
-        }
-
         const float dx = std::abs(rx.f32Value - rx.prevF32Value);
-        const float dy = std::abs(ry.f32Value - ry.prevF32Value);
-        int sc = 100;
-        if (dx >= 15.0f && dx <= 15000.0f && dy >= 15.0f && dy <= 15000.0f) {
-            sc += 50;
+        if (dx < 15.0f || dx > 15000.0f) {
+            continue;
         }
-        if (rx.offset >= 0x40ULL && rx.offset <= 0x800ULL) {
-            sc += 20;
-        }
-        if (sc > bestXyScore) {
-            bestXyScore = sc;
-            out.foundXY = true;
-            out.offPosX = rx.offset;
-            out.offPosY = ry.offset;
-            out.sampleX = rx.f32Value;
-            out.sampleY = ry.f32Value;
-        }
-    }
 
-    // Fallback: two non-adjacent rows with coord changes >= 100
-    if (!out.foundXY) {
-        std::vector<size_t> cands;
-        for (size_t i = 0; i < rows.size(); ++i) {
-            if (rows[i].looksLikeCoordChange &&
-                std::abs(rows[i].f32Value) >= 100.0f &&
-                std::abs(rows[i].f32Value) <= 2000000.0f) {
-                cands.push_back(i);
+        for (size_t j = i + 1; j < rows.size() && j <= i + 2; ++j) {
+            const auto& ry = rows[j];
+            const uint64_t diffOff = ry.offset - rx.offset;
+            if (diffOff != 4ULL && diffOff != 8ULL) {
+                continue;
             }
-        }
-        if (cands.size() >= 2) {
-            out.foundXY = true;
-            out.offPosX = rows[cands[0]].offset;
-            out.offPosY = rows[cands[1]].offset;
-            out.sampleX = rows[cands[0]].f32Value;
-            out.sampleY = rows[cands[1]].f32Value;
+            if (!ry.looksLikeCoordChange) {
+                continue;
+            }
+            const float ay = std::abs(ry.f32Value);
+            if (ay < 1500.0f || ay > 2000000.0f) {
+                continue;
+            }
+            if (std::abs(rx.f32Value - ry.f32Value) <= 1.0f) {
+                continue;
+            }
+            const float dy = std::abs(ry.f32Value - ry.prevF32Value);
+            if (dy < 15.0f || dy > 15000.0f) {
+                continue;
+            }
+
+            const float minMove = std::min(dx, dy);
+            const float sumMove = std::min(dx + dy, 5000.0f);
+            int sc = 100 + static_cast<int>(std::min(minMove, 2000.0f)) + static_cast<int>(sumMove / 10.0f);
+            if (diffOff == 4ULL) {
+                sc += 600;
+            }
+            if (ax >= 2500.0f && ay >= 2500.0f) {
+                sc += 200;
+            }
+            if (rx.offset >= 0x40ULL && rx.offset <= 0x1000ULL) {
+                sc += 50;
+            }
+            if (sc > bestXyScore) {
+                bestXyScore = sc;
+                out.foundXY = true;
+                out.offPosX = rx.offset;
+                out.offPosY = ry.offset;
+                out.sampleX = rx.f32Value;
+                out.sampleY = ry.f32Value;
+            }
         }
     }
 
@@ -1214,7 +1278,7 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
         const uint64_t dist = (knownOffHp != 0)
             ? ((r.offset > knownOffHp) ? (r.offset - knownOffHp) : (knownOffHp - r.offset))
             : 9999ULL;
-        if (knownOffHp != 0 && dist > 0x100ULL) {
+        if (knownOffHp != 0 && dist > 0x60ULL) {
             continue;
         }
 
@@ -1237,6 +1301,58 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
     }
 
     return out;
+}
+
+struct CoordPairCandidate {
+    uint64_t address = 0;
+    float initialX = 0.0f;
+    float initialY = 0.0f;
+    float lastX = 0.0f;
+    float lastY = 0.0f;
+    uint32_t pairGap = 4; // 4=(X,Y), 8=(X,Z,Y)
+};
+
+inline void ScanBufferForCoordPairs(uint64_t bufferBaseAddress,
+                                    const uint8_t* data,
+                                    size_t size,
+                                    size_t maxCandidates,
+                                    std::vector<CoordPairCandidate>& outCandidates) {
+    if (!data || size < 8 || outCandidates.size() >= maxCandidates) {
+        return;
+    }
+    const size_t limit = size - 7;
+    for (size_t off = 0; off < limit; off += 4) {
+        float fx = 0.0f;
+        float fy = 0.0f;
+        std::memcpy(&fx, data + off, sizeof(fx));
+        std::memcpy(&fy, data + off + 4, sizeof(fy));
+        if (std::isfinite(fx) && std::isfinite(fy) &&
+            std::abs(fx) >= 1500.0f && std::abs(fx) <= 2000000.0f &&
+            std::abs(fy) >= 1500.0f && std::abs(fy) <= 2000000.0f &&
+            std::abs(fx - fy) > 1.0f) {
+            outCandidates.push_back({ bufferBaseAddress + off, fx, fy, fx, fy, 4 });
+            if (outCandidates.size() >= maxCandidates) {
+                return;
+            }
+        }
+    }
+}
+
+inline bool EvaluateCoordPairMovement(float prevX,
+                                      float prevY,
+                                      float currX,
+                                      float currY) noexcept {
+    if (!std::isfinite(currX) || !std::isfinite(currY)) {
+        return false;
+    }
+    if (std::abs(currX) < 1500.0f || std::abs(currX) > 2000000.0f ||
+        std::abs(currY) < 1500.0f || std::abs(currY) > 2000000.0f ||
+        std::abs(currX - currY) <= 1.0f) {
+        return false;
+    }
+    const float dx = std::abs(currX - prevX);
+    const float dy = std::abs(currY - prevY);
+    return dx >= 15.0f && dx <= 15000.0f && dy >= 15.0f && dy <= 15000.0f;
 }
 
 inline bool IsPlausibleEntityRecord(uint32_t hp,
@@ -1545,7 +1661,10 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
 }
 
 inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcept {
-    return !item.track.eliminated && item.track.decreaseCount > 0 && item.score >= 390;
+    return !item.track.eliminated &&
+           item.track.decreaseCount > 0 &&
+           (item.track.decreaseCount >= 2 || item.track.increaseCount > 0 || item.siblingMaxHpAddress != 0) &&
+           item.score >= 430;
 }
 
 } // namespace M2BotLogic

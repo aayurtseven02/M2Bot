@@ -1308,6 +1308,157 @@ void TestAnalyticalOneShotDiscoveryEngine() {
     }
 }
 
+void TestImage2RegressionFixes() {
+    // 1. FindPointerMatchesInBuffer rejects unaligned pointedBase (e.g. 0x0D22E9C1)
+    {
+        std::vector<uint8_t> buf(32, 0);
+        const uint32_t oddPtr = 0x0D22E9C1u;
+        const uint32_t goodPtr = 0x0A302000u;
+        std::memcpy(buf.data() + 0x00, &oddPtr, 4);
+        std::memcpy(buf.data() + 0x08, &goodPtr, 4);
+
+        const std::vector<uint64_t> targets = { 0x0A302100ULL, 0x0D22F18CULL };
+        std::vector<M2BotLogic::PointerMatch> matches;
+        M2BotLogic::FindPointerMatchesInBuffer(
+            0x00800000ULL, buf.data(), buf.size(), 4, targets, 0x1000ULL, 64, matches);
+        assert(matches.size() == 1);
+        assert(matches[0].pointedBase == goodPtr);
+        assert(matches[0].offset == 0x100ULL);
+    }
+
+    // 2. IsLikelyValidCoordFloatPair rejects negative X (-6996, -564509) while allowing Metin2 -Y
+    {
+        uint32_t rxBad = 0, ryBad = 0;
+        const float fxBad = -6996.0f, fyBad = -564509.0f;
+        std::memcpy(&rxBad, &fxBad, 4);
+        std::memcpy(&ryBad, &fyBad, 4);
+        assert(!M2BotLogic::IsLikelyValidCoordFloatPair(fxBad, fyBad, rxBad, ryBad));
+
+        uint32_t rxOk = 0, ryOk = 0;
+        const float fxOk = 475123.0f, fyOk = -920456.0f;
+        std::memcpy(&rxOk, &fxOk, 4);
+        std::memcpy(&ryOk, &fyOk, 4);
+        assert(M2BotLogic::IsLikelyValidCoordFloatPair(fxOk, fyOk, rxOk, ryOk));
+    }
+
+    // 3. DetectAutoStructHintsInBuffer never infers MaxHP when knownHpVal == 0, odd OffHP, or overlapping bytes
+    {
+        std::vector<uint8_t> buf(0x1000, 0);
+        const uint32_t bogusMax = 33554431u; // 0x01FFFFFF overlapping 0x7CB/0x7CC
+        std::memcpy(buf.data() + 0x7CC, &bogusMax, 4);
+        const float negX = -6996.0f, negY = -564509.0f;
+        std::memcpy(buf.data() + 0x100, &negX, 4);
+        std::memcpy(buf.data() + 0x104, &negY, 4);
+
+        const auto h1 = M2BotLogic::DetectAutoStructHintsInBuffer(
+            buf.data(), buf.size(), 0x7CBULL, 0, 0u, 0u, 0u);
+        assert(!h1.foundMaxHp);
+        assert(!h1.foundXY);
+
+        // Even with valid aligned HP=1392, bogus 33554431 must be rejected as MaxHP
+        const uint32_t hp = 1392u;
+        std::memcpy(buf.data() + 0x500, &hp, 4);
+        std::memcpy(buf.data() + 0x504, &bogusMax, 4);
+        const auto h2 = M2BotLogic::DetectAutoStructHintsInBuffer(
+            buf.data(), buf.size(), 0x500ULL, 0, hp, 0u, 0u);
+        assert(!h2.foundMaxHp);
+    }
+
+    // 4. DetectPlayerStructFields & DetectPlayerSpFields reject bogus 16.7M SP & negative-X coords
+    {
+        std::vector<M2BotLogic::StructInspectRow> rows;
+        M2BotLogic::StructInspectRow rx{};
+        rx.offset = 0x100ULL;
+        rx.hasSnapshot = true;
+        rx.changedFromSnapshot = true;
+        rx.looksLikeCoordChange = true;
+        rx.f32Value = -6996.0f;
+        rx.prevF32Value = -6850.0f;
+        M2BotLogic::StructInspectRow ry{};
+        ry.offset = 0x104ULL;
+        ry.hasSnapshot = true;
+        ry.changedFromSnapshot = true;
+        ry.looksLikeCoordChange = true;
+        ry.f32Value = -564509.0f;
+        ry.prevF32Value = -564200.0f;
+        M2BotLogic::StructInspectRow spBogus{};
+        spBogus.offset = 0x7C0ULL;
+        spBogus.hasSnapshot = true;
+        spBogus.changedFromSnapshot = true;
+        spBogus.prevU32Value = 16777227u;
+        spBogus.u32Value = 2u;
+        M2BotLogic::StructInspectRow maxSpBogus{};
+        maxSpBogus.offset = 0x7D8ULL;
+        maxSpBogus.hasSnapshot = true;
+        maxSpBogus.changedFromSnapshot = false;
+        maxSpBogus.u32Value = 19486295u;
+        rows = { rx, ry, spBogus, maxSpBogus };
+
+        auto sugg = M2BotLogic::DetectPlayerStructFields(rows, 0x500ULL, 0u);
+        assert(!sugg.foundXY);
+        assert(!sugg.foundMaxHp);
+        M2BotLogic::DetectPlayerSpFields(rows, 0x500ULL, 0ULL, 0ULL, 0ULL, 0ULL, sugg);
+        assert(!sugg.foundSP);
+    }
+
+    // 5. RankAutoHpTracks + ShouldAutoLockHpCandidate reject lastU32==0 timers in favor of live non-zero HP
+    {
+        M2BotLogic::AutoHpTrack deadZero{};
+        deadZero.address = 0x2E42E600ULL;
+        deadZero.detectedType = M2BotLogic::ScanValueType::UInt32;
+        deadZero.initialU32 = 1392u;
+        deadZero.lastU32 = 0u;
+        deadZero.minU32 = 0u;
+        deadZero.maxU32 = 1392u;
+        deadZero.decreaseCount = 2;
+
+        M2BotLogic::AutoHpTrack realHp{};
+        realHp.address = 0x0A302058ULL;
+        realHp.detectedType = M2BotLogic::ScanValueType::UInt32;
+        realHp.initialU32 = 1392u;
+        realHp.lastU32 = 1340u;
+        realHp.minU32 = 1280u;
+        realHp.maxU32 = 1392u;
+        realHp.decreaseCount = 2;
+        realHp.increaseCount = 1;
+
+        M2BotLogic::AutoHpTrack realMaxHp{};
+        realMaxHp.address = 0x0A30205CULL;
+        realMaxHp.detectedType = M2BotLogic::ScanValueType::UInt32;
+        realMaxHp.initialU32 = 1392u;
+        realMaxHp.lastU32 = 1392u;
+        realMaxHp.minU32 = 1392u;
+        realMaxHp.maxU32 = 1392u;
+
+        const auto ranked = M2BotLogic::RankAutoHpTracks({ deadZero, realHp, realMaxHp }, 10);
+        assert(!ranked.empty());
+        assert(ranked[0].track.address == realHp.address);
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(ranked[0]));
+        for (const auto& r : ranked) {
+            if (r.track.address == deadZero.address) {
+                assert(!M2BotLogic::ShouldAutoLockHpCandidate(r));
+            }
+        }
+    }
+
+    // 6. ComputePointerChainComplexityScore strictly favors main EXE & aligned OffHP over DLL + odd offset
+    {
+        M2BotLogic::PointerChainCandidate exeCand{};
+        exeCand.moduleRva = 0x384998ULL;
+        exeCand.chainOffsets = { 0x10ULL };
+        exeCand.structOffset = 0x500ULL;
+        exeCand.verified = true;
+        exeCand.baseStable = true;
+        exeCand.valueStable = true;
+
+        M2BotLogic::PointerChainCandidate dllOddCand = exeCand;
+        dllOddCand.moduleName = "helper.dll";
+        dllOddCand.structOffset = 0x7CBULL;
+        assert(M2BotLogic::ComputePointerChainComplexityScore(exeCand) <
+               M2BotLogic::ComputePointerChainComplexityScore(dllOddCand));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1322,6 +1473,7 @@ int main() {
     TestAutoHpAlignedScanAndSingleDropFallback();
     TestPointerChainMultiModuleAndVolatilityRules();
     TestAnalyticalOneShotDiscoveryEngine();
+    TestImage2RegressionFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

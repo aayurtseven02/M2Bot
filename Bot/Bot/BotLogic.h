@@ -758,6 +758,10 @@ struct PointerChainCandidate {
     bool verified = false;
     bool hasCoordPair = false;
     bool hasSiblingMaxHp = false;
+    bool baseStable = true;
+    bool valueStable = true;
+    uint16_t stabilityHits = 0;
+    uint16_t valueChanges = 0;
 };
 
 struct PlayerStructSuggestion {
@@ -1144,6 +1148,28 @@ inline void FindPointerMatchesInBuffer(uint64_t bufferBaseAddress,
     }
 }
 
+inline bool IsPrintableAsciiQuad(uint32_t raw) noexcept {
+    for (int i = 0; i < 4; ++i) {
+        const uint8_t b = static_cast<uint8_t>((raw >> (i * 8)) & 0xFFu);
+        if (b < 0x20u || b > 0x7Eu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool IsLikelyValidCoordFloatPair(float fx, float fy, uint32_t rawX, uint32_t rawY) noexcept {
+    if (!std::isfinite(fx) || !std::isfinite(fy)) {
+        return false;
+    }
+    if (IsPrintableAsciiQuad(rawX) || IsPrintableAsciiQuad(rawY)) {
+        return false;
+    }
+    return std::abs(fx) >= 1500.0f && std::abs(fx) <= 2000000.0f &&
+           std::abs(fy) >= 1500.0f && std::abs(fy) <= 2000000.0f &&
+           std::abs(fx - fy) > 1.0f;
+}
+
 inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& cand) noexcept {
     uint64_t score = static_cast<uint64_t>(cand.chainOffsets.size()) * 1000000ULL;
     score += cand.structOffset * 10ULL;
@@ -1155,6 +1181,12 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     }
     if (!cand.hasCoordPair) {
         score += 5000000ULL;
+    }
+    if (!cand.valueStable || cand.valueChanges >= 3) {
+        score += 25000000ULL;
+    }
+    if (!cand.baseStable) {
+        score += 50000000ULL;
     }
     if (!cand.verified) {
         score += 100000000ULL;
@@ -1169,12 +1201,13 @@ inline bool HasValidCoordPairInBuffer(const uint8_t* data, size_t size) noexcept
     for (size_t off = 0; off + 8 <= size; off += 4) {
         float fx = 0.0f;
         float fy = 0.0f;
+        uint32_t rx = 0;
+        uint32_t ry = 0;
         std::memcpy(&fx, data + off, sizeof(fx));
         std::memcpy(&fy, data + off + 4, sizeof(fy));
-        if (std::isfinite(fx) && std::isfinite(fy) &&
-            std::abs(fx) >= 1500.0f && std::abs(fx) <= 2000000.0f &&
-            std::abs(fy) >= 1500.0f && std::abs(fy) <= 2000000.0f &&
-            std::abs(fx - fy) > 1.0f) {
+        std::memcpy(&rx, data + off, sizeof(rx));
+        std::memcpy(&ry, data + off + 4, sizeof(ry));
+        if (IsLikelyValidCoordFloatPair(fx, fy, rx, ry)) {
             return true;
         }
     }
@@ -1310,6 +1343,7 @@ struct CoordPairCandidate {
     float lastX = 0.0f;
     float lastY = 0.0f;
     uint32_t pairGap = 4; // 4=(X,Y), 8=(X,Z,Y)
+    bool isStatic = true;
 };
 
 inline void ScanBufferForCoordPairs(uint64_t bufferBaseAddress,
@@ -1324,13 +1358,14 @@ inline void ScanBufferForCoordPairs(uint64_t bufferBaseAddress,
     for (size_t off = 0; off < limit; off += 4) {
         float fx = 0.0f;
         float fy = 0.0f;
+        uint32_t rx = 0;
+        uint32_t ry = 0;
         std::memcpy(&fx, data + off, sizeof(fx));
         std::memcpy(&fy, data + off + 4, sizeof(fy));
-        if (std::isfinite(fx) && std::isfinite(fy) &&
-            std::abs(fx) >= 1500.0f && std::abs(fx) <= 2000000.0f &&
-            std::abs(fy) >= 1500.0f && std::abs(fy) <= 2000000.0f &&
-            std::abs(fx - fy) > 1.0f) {
-            outCandidates.push_back({ bufferBaseAddress + off, fx, fy, fx, fy, 4 });
+        std::memcpy(&rx, data + off, sizeof(rx));
+        std::memcpy(&ry, data + off + 4, sizeof(ry));
+        if (IsLikelyValidCoordFloatPair(fx, fy, rx, ry)) {
+            outCandidates.push_back({ bufferBaseAddress + off, fx, fy, fx, fy, 4, true });
             if (outCandidates.size() >= maxCandidates) {
                 return;
             }
@@ -1353,6 +1388,22 @@ inline bool EvaluateCoordPairMovement(float prevX,
     const float dx = std::abs(currX - prevX);
     const float dy = std::abs(currY - prevY);
     return dx >= 15.0f && dx <= 15000.0f && dy >= 15.0f && dy <= 15000.0f;
+}
+
+inline bool IsCoordPairStatic(float prevX,
+                              float prevY,
+                              float currX,
+                              float currY,
+                              float maxJitter = 0.05f) noexcept {
+    if (!std::isfinite(currX) || !std::isfinite(currY)) {
+        return false;
+    }
+    if (std::abs(currX) < 1500.0f || std::abs(currX) > 2000000.0f ||
+        std::abs(currY) < 1500.0f || std::abs(currY) > 2000000.0f ||
+        std::abs(currX - currY) <= 1.0f) {
+        return false;
+    }
+    return std::abs(currX - prevX) <= maxJitter && std::abs(currY - prevY) <= maxJitter;
 }
 
 inline bool IsPlausibleEntityRecord(uint32_t hp,
@@ -1636,6 +1687,16 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         if (!t.isModuleStatic) {
             score += 25;
         }
+        if ((t.address & 0x3ULL) == 0ULL) {
+            score += 60;
+        } else if ((t.address & 0x1ULL) != 0ULL) {
+            score -= 300;
+        }
+        const uint32_t totalFlips =
+            static_cast<uint32_t>(t.decreaseCount) + static_cast<uint32_t>(t.increaseCount);
+        if (totalFlips >= 15u) {
+            score -= 500;
+        }
 
         AutoHpScoredCandidate item{};
         item.track = t;
@@ -1661,7 +1722,12 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
 }
 
 inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcept {
+    const uint32_t totalFlips =
+        static_cast<uint32_t>(item.track.decreaseCount) + static_cast<uint32_t>(item.track.increaseCount);
+    const bool oddUnaligned = ((item.track.address & 0x1ULL) != 0ULL) && item.siblingMaxHpAddress == 0;
     return !item.track.eliminated &&
+           !oddUnaligned &&
+           totalFlips < 16u &&
            item.track.decreaseCount > 0 &&
            (item.track.decreaseCount >= 2 || item.track.increaseCount > 0 || item.siblingMaxHpAddress != 0) &&
            item.score >= 430;

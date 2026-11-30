@@ -2174,16 +2174,15 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         }
 
         const uint64_t elapsedMs = (nowMs >= m_wizard.autoStartMs) ? (nowMs - m_wizard.autoStartMs) : 0;
-        if (!m_wizard.autoRanked.empty()) {
+        if (!m_wizard.autoRanked.empty() && M2BotLogic::ShouldAutoLockHpCandidate(m_wizard.autoRanked[0])) {
             if (m_wizard.autoFirstSignalMs == 0) {
                 m_wizard.autoFirstSignalMs = nowMs;
             }
             const auto& top = m_wizard.autoRanked[0];
             const uint64_t sinceSignal = (nowMs >= m_wizard.autoFirstSignalMs) ? (nowMs - m_wizard.autoFirstSignalMs) : 0;
-            const bool readyStrong = (top.score >= 700 && sinceSignal >= 2000ULL);
-            const bool readyModerate = (top.score >= 350 && sinceSignal >= 3500ULL);
-            const bool readyFallback = (sinceSignal >= 5000ULL);
-            if (readyStrong || readyModerate || readyFallback) {
+            const bool readyStrong = (top.score >= 750 && sinceSignal >= 2000ULL);
+            const bool readyModerate = (sinceSignal >= 4000ULL);
+            if (readyStrong || readyModerate) {
                 CommitAutoHpDiscovery(memory);
                 break;
             }
@@ -2192,19 +2191,20 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             std::snprintf(
                 msg,
                 sizeof(msg),
-                "[Otomatik Takip] Can hareketi yakalandı! Doğrulanıyor (Skor: %d, Aday: %zu)...",
+                "[Otomatik Takip] HP düşüşü yakalandı! Doğrulanıyor (Skor: %d, Aday: %zu)...",
                 top.score,
                 m_wizard.autoRanked.size());
             m_scanner.statusMessage = msg;
-        } else if (elapsedMs >= 45000ULL) {
+        } else if (elapsedMs >= 60000ULL) {
             CancelAutoHpDiscovery();
-            m_scanner.statusMessage = "45 sn içinde can değişimi görülmedi — oyunda hasar alıp tekrar deneyin.";
+            m_scanner.statusMessage = "60 sn içinde HP düşüşü görülmedi — canavara vurulup tekrar deneyin.";
         } else {
+            m_wizard.autoFirstSignalMs = 0;
             char msg[160]{};
             std::snprintf(
                 msg,
                 sizeof(msg),
-                "[Otomatik Takip %.0fs] %zu adres izleniyor — Oyunda hasar alıp bekleyin...",
+                "[Otomatik Takip %.0fs] %zu adres izleniyor — Oyunda hasar alın (HP düşüşü bekleniyor)...",
                 static_cast<double>(elapsedMs) / 1000.0,
                 m_wizard.autoTracks.size());
             m_scanner.statusMessage = msg;
@@ -2962,11 +2962,11 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 if (m_scanner.phase == ScannerState::ScanPhase::AutoWatch) {
                     const uint64_t nowTick = GetTickCount64();
                     const float p = (m_wizard.autoFirstSignalMs != 0 && nowTick >= m_wizard.autoFirstSignalMs)
-                        ? std::clamp(static_cast<float>(nowTick - m_wizard.autoFirstSignalMs) / 2500.0f, 0.1f, 0.99f)
-                        : std::clamp(static_cast<float>(nowTick >= m_wizard.autoStartMs ? (nowTick - m_wizard.autoStartMs) : 0ULL) / 45000.0f, 0.02f, 0.99f);
-                    const char* overlayTxt = m_wizard.autoRanked.empty()
-                        ? "Hasar bekleniyor..."
-                        : "HP yakalandı, doğrulanıyor...";
+                        ? std::clamp(static_cast<float>(nowTick - m_wizard.autoFirstSignalMs) / 4000.0f, 0.1f, 0.99f)
+                        : std::clamp(static_cast<float>(nowTick >= m_wizard.autoStartMs ? (nowTick - m_wizard.autoStartMs) : 0ULL) / 60000.0f, 0.02f, 0.99f);
+                    const char* overlayTxt = (m_wizard.autoFirstSignalMs == 0)
+                        ? "HP düşüşü bekleniyor (hasar alın)..."
+                        : "HP düşüşü yakalandı, doğrulanıyor...";
                     ImGui::ProgressBar(p, ImVec2(-1.0f, 0.0f), overlayTxt);
                     if (!m_wizard.autoRanked.empty()) {
                         if (ImGui::Button("Şimdi Seç & Devam##WizCommit")) {

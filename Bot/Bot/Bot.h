@@ -263,8 +263,14 @@ private:
 
         uint64_t selectedHpAddress = 0;
         uint64_t autoMaxHpAddress = 0;
+        uint32_t autoInitialTargetU32 = 0;
         bool autoPipelineActive = false;
         size_t autoCandidateIdx = 0;
+        bool hasFallbackChain = false;
+        M2BotLogic::PointerChainCandidate fallbackChain{};
+        uint64_t fallbackHpAddress = 0;
+        uint64_t fallbackMaxHpAddress = 0;
+        int fallbackHpValueType = 0;
         size_t autoCursor = 0;
         uint64_t autoStartMs = 0;
         uint64_t autoFirstSignalMs = 0;

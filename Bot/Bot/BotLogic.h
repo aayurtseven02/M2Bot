@@ -1531,8 +1531,8 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
         const uint32_t sampleVal =
             (track.detectedType == ScanValueType::UInt16) ? (newU32 & 0xFFFFu) : newU32;
         const uint64_t maxAllowed = std::max<uint64_t>(
-            static_cast<uint64_t>(track.initialU32) * 4ULL,
-            static_cast<uint64_t>(track.initialU32) + 50000ULL);
+            static_cast<uint64_t>(track.initialU32) * 2ULL + 500ULL,
+            static_cast<uint64_t>(track.initialU32) + 1000ULL);
         if (static_cast<uint64_t>(sampleVal) > maxAllowed) {
             track.eliminated = true;
             return;
@@ -1557,7 +1557,7 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
     }
 
     if (track.detectedType == ScanValueType::Float64) {
-        const double maxAllowedD = std::max(track.initialF64 * 4.0, track.initialF64 + 50000.0);
+        const double maxAllowedD = std::max(track.initialF64 * 2.0 + 500.0, track.initialF64 + 1000.0);
         if (!std::isfinite(newF64) || newF64 < -1.0 || newF64 > maxAllowedD) {
             track.eliminated = true;
             return;
@@ -1582,7 +1582,7 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
         return;
     }
 
-    const float maxAllowedF = std::max(track.initialF32 * 4.0f, track.initialF32 + 50000.0f);
+    const float maxAllowedF = std::max(track.initialF32 * 2.0f + 500.0f, track.initialF32 + 1000.0f);
     if (!std::isfinite(newF32) || newF32 < -1.0f || newF32 > maxAllowedF) {
         track.eliminated = true;
         return;
@@ -1689,8 +1689,25 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         }
         if ((t.address & 0x3ULL) == 0ULL) {
             score += 60;
+            if (t.detectedType == ScanValueType::UInt32 || t.detectedType == ScanValueType::Float32) {
+                score += 120;
+            }
         } else if ((t.address & 0x1ULL) != 0ULL) {
             score -= 300;
+        }
+        if (t.detectedType == ScanValueType::UInt16 && siblingAddr == 0) {
+            score -= 180;
+        }
+        if (!cappedAtInitial) {
+            score -= 400;
+            const bool roseFarAbove = isIntType
+                ? (t.maxU32 > t.initialU32 + std::max(t.initialU32 / 10u, 50u))
+                : (isF64Type
+                    ? (t.maxF64 > t.initialF64 + std::max(t.initialF64 * 0.10, 50.0))
+                    : (t.maxF32 > t.initialF32 + std::max(t.initialF32 * 0.10f, 50.0f)));
+            if (roseFarAbove) {
+                score -= 450;
+            }
         }
         const uint32_t totalFlips =
             static_cast<uint32_t>(t.decreaseCount) + static_cast<uint32_t>(t.increaseCount);
@@ -1725,10 +1742,28 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
     const uint32_t totalFlips =
         static_cast<uint32_t>(item.track.decreaseCount) + static_cast<uint32_t>(item.track.increaseCount);
     const bool oddUnaligned = ((item.track.address & 0x1ULL) != 0ULL) && item.siblingMaxHpAddress == 0;
+    const bool u16NoSibling = (item.track.detectedType == ScanValueType::UInt16 && item.siblingMaxHpAddress == 0);
+    const bool isIntType =
+        (item.track.detectedType == ScanValueType::UInt32 || item.track.detectedType == ScanValueType::UInt16);
+    const bool isF64Type = (item.track.detectedType == ScanValueType::Float64);
+    const bool exceededMaxHp = isIntType
+        ? (item.track.maxU32 > item.track.initialU32)
+        : (isF64Type ? (item.track.maxF64 > item.track.initialF64 + 0.5) : (item.track.maxF32 > item.track.initialF32 + 0.5f));
+    const bool roseFarAbove = isIntType
+        ? (item.track.maxU32 > item.track.initialU32 + std::max(item.track.initialU32 / 10u, 50u))
+        : (isF64Type
+            ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.10, 50.0))
+            : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
+    // Kardeş MaxHP yoksa tek 1-tick düşüşle kilitlenme (en az 2 düşüş bekle)
+    const bool enoughDrops = (item.siblingMaxHpAddress != 0)
+        ? (item.track.decreaseCount >= 1 && !exceededMaxHp)
+        : (item.track.decreaseCount >= 2);
     return !item.track.eliminated &&
            !oddUnaligned &&
+           !u16NoSibling &&
+           !roseFarAbove &&
            totalFlips < 16u &&
-           item.track.decreaseCount > 0 &&
+           enoughDrops &&
            (item.track.decreaseCount >= 2 || item.track.increaseCount > 0 || item.siblingMaxHpAddress != 0) &&
            item.score >= 430;
 }

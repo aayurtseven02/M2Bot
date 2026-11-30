@@ -1459,6 +1459,114 @@ void TestImage2RegressionFixes() {
     }
 }
 
+void TestImage3RegressionFixes() {
+    // 1. UInt16 wild crash (29333 -> 1 as in image-3.png 0xDB2F374) is eliminated & never chosen over real Int HP
+    {
+        assert(M2BotLogic::IsWildHpStepJump(29333ULL, 1ULL));
+        assert(!M2BotLogic::IsWildHpStepJump(29333ULL, 25000ULL));
+
+        M2BotLogic::ScanCandidate u16CrashCand{};
+        u16CrashCand.address = 0x0DB2F374ULL;
+        u16CrashCand.rawUInt32 = 29333u;
+        u16CrashCand.detectedType = M2BotLogic::ScanValueType::UInt16;
+        auto u16Crash = M2BotLogic::MakeAutoHpTrack(u16CrashCand);
+        M2BotLogic::UpdateAutoHpTrackSample(u16Crash, 1u, 0.0f);
+        assert(u16Crash.eliminated);
+
+        // Even if constructed manually without UpdateAutoHpTrackSample, ranking + lock/fallback must reject tiny crash
+        M2BotLogic::AutoHpTrack u16Tiny = M2BotLogic::MakeAutoHpTrack(u16CrashCand);
+        u16Tiny.lastU32 = 1u;
+        u16Tiny.minU32 = 1u;
+        u16Tiny.decreaseCount = 1;
+
+        M2BotLogic::ScanCandidate u32HpCand{};
+        u32HpCand.address = 0x0D971000ULL;
+        u32HpCand.rawUInt32 = 29333u;
+        u32HpCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto realHp = M2BotLogic::MakeAutoHpTrack(u32HpCand);
+        M2BotLogic::UpdateAutoHpTrackSample(realHp, 29320u, 0.0f); // -13 HP drop (realistic partial hit on 29,333 HP)
+
+        M2BotLogic::ScanCandidate u32MaxCand{};
+        u32MaxCand.address = 0x0D971004ULL;
+        u32MaxCand.rawUInt32 = 29333u;
+        u32MaxCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto realMax = M2BotLogic::MakeAutoHpTrack(u32MaxCand);
+        M2BotLogic::UpdateAutoHpTrackSample(realMax, 29333u, 0.0f);
+
+        // Unrelated nearby UInt16 neighbor overlapping 0x0DB2F374 + 2 (must NOT match as sibling MaxHP)
+        M2BotLogic::ScanCandidate overlapSibCand{};
+        overlapSibCand.address = 0x0DB2F376ULL;
+        overlapSibCand.rawUInt32 = 29333u;
+        overlapSibCand.detectedType = M2BotLogic::ScanValueType::UInt16;
+        auto overlapSib = M2BotLogic::MakeAutoHpTrack(overlapSibCand);
+        M2BotLogic::UpdateAutoHpTrackSample(overlapSib, 29333u, 0.0f);
+
+        const auto ranked = M2BotLogic::RankAutoHpTracks({ u16Tiny, overlapSib, realHp, realMax }, 10);
+        assert(!ranked.empty());
+        assert(ranked[0].track.address == realHp.address);
+        assert(ranked[0].siblingMaxHpAddress == realMax.address);
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(ranked[0]));
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(ranked[0]));
+        for (const auto& r : ranked) {
+            if (r.track.address == u16Tiny.address) {
+                assert(!M2BotLogic::ShouldAutoLockHpCandidate(r));
+                assert(!M2BotLogic::ShouldCommitAutoHpFallback(r));
+            }
+        }
+    }
+
+    // 2. ScoreValueCandidateNeighborhood must NOT let live=1 claim userMaxHp=16370 and must penalize UInt16
+    {
+        std::vector<uint8_t> buf(256, 0);
+        const uint16_t tinyHp = 1u;
+        const uint16_t maxHp = 16370u;
+        std::memcpy(buf.data() + 0x40, &tinyHp, 2);
+        std::memcpy(buf.data() + 0x4A, &maxHp, 2);
+        const auto prof = M2BotLogic::ScoreValueCandidateNeighborhood(
+            0x0DB2F374ULL, 1u, 2, 0x0DB2F334ULL, buf.data(), buf.size(), 16370u, 0u, false, false);
+        assert(!prof.matchedUserMaxHp);
+        assert(prof.analyticScore < 100);
+    }
+
+    // 3. Single-axis movement (North/South or East/West) & (X, Z, Y) +8 coord pairs
+    {
+        assert(M2BotLogic::EvaluateCoordPairMovement(42150.0f, 38420.0f, 42380.0f, 38420.0f));
+        assert(M2BotLogic::EvaluateCoordPairMovement(42150.0f, 38420.0f, 42150.0f, 38640.0f));
+        assert(!M2BotLogic::EvaluateCoordPairMovement(42150.0f, 38420.0f, 42155.0f, 38422.0f));
+
+        std::vector<uint8_t> mem(64, 0);
+        const float px = 51200.0f, pz = 215.0f, py = 64800.0f;
+        std::memcpy(mem.data() + 0x10, &px, 4);
+        std::memcpy(mem.data() + 0x14, &pz, 4);
+        std::memcpy(mem.data() + 0x18, &py, 4);
+        assert(M2BotLogic::HasValidCoordPairInBuffer(mem.data(), mem.size()));
+
+        std::vector<M2BotLogic::CoordPairCandidate> pairs;
+        M2BotLogic::ScanBufferForCoordPairs(0x20001000ULL, mem.data(), mem.size(), 32, pairs);
+        bool foundXzy = false;
+        for (const auto& p : pairs) {
+            if (p.address == 0x20001010ULL && p.pairGap == 8u &&
+                std::abs(p.initialX - px) < 0.1f && std::abs(p.initialY - py) < 0.1f) {
+                foundXzy = true;
+            }
+        }
+        assert(foundXzy);
+
+        // Single-axis movement inside LocalPlayer struct snapshot
+        std::vector<uint8_t> snap(128, 0), live(128, 0);
+        const float pyMoved = 65120.0f;
+        std::memcpy(snap.data() + 0x20, &px, 4);
+        std::memcpy(snap.data() + 0x24, &pz, 4);
+        std::memcpy(snap.data() + 0x28, &py, 4);
+        std::memcpy(live.data() + 0x20, &px, 4);
+        std::memcpy(live.data() + 0x24, &pz, 4);
+        std::memcpy(live.data() + 0x28, &pyMoved, 4);
+        const auto rows = M2BotLogic::DecodeStructRows(live.data(), live.size(), snap.data(), snap.size());
+        const auto sugg = M2BotLogic::DetectPlayerStructFields(rows, 0ULL, 0u);
+        assert(sugg.foundXY && sugg.offPosX == 0x20ULL && sugg.offPosY == 0x28ULL);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1474,6 +1582,7 @@ int main() {
     TestPointerChainMultiModuleAndVolatilityRules();
     TestAnalyticalOneShotDiscoveryEngine();
     TestImage2RegressionFixes();
+    TestImage3RegressionFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

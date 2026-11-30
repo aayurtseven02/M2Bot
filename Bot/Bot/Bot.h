@@ -171,6 +171,7 @@ private:
         int valueType = 0;
         uint64_t siblingMaxHpAddr = 0;
         int analyticScore = 0;
+        uint32_t coordPairGap = 4;
     };
 
     struct Pass1Cluster {
@@ -277,7 +278,7 @@ private:
     };
 
     struct CoordScanState {
-        static constexpr size_t kMaxCoordCandidates = 500000;
+        static constexpr size_t kMaxCoordCandidates = 1200000;
 
         enum class Phase {
             Idle = 0,

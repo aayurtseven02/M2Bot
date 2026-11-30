@@ -1224,7 +1224,7 @@ inline bool IsLikelyValidCoordFloatPair(float fx, float fy, uint32_t rawX, uint3
     if (IsPrintableAsciiQuad(rawX) || IsPrintableAsciiQuad(rawY)) {
         return false;
     }
-    // Metin2 dunya X koordinati pozitif [1500..2000000], Y ise +y veya -y olabilir
+    // Metin2 dunya X koordinati pozitif [1500..2000000], Y ise +y veya -y olabilir (800x600 / 1024x768 UI cozunurlukleri elenir)
     return fx >= 1500.0f && fx <= 2000000.0f &&
            std::abs(fy) >= 1500.0f && std::abs(fy) <= 2000000.0f &&
            std::abs(fx - fy) > 1.0f;
@@ -1274,7 +1274,7 @@ inline bool IsWildHpStepJump(uint64_t prevVal, uint64_t newVal) noexcept {
     if (lo == 0) {
         return hi > 500000ULL;
     }
-    return hi > std::max<uint64_t>(lo * 3ULL, lo + 50000ULL);
+    return hi > std::max<uint64_t>(lo * 8ULL, 1500ULL);
 }
 
 inline bool ShouldMarkVerifyValueVolatile(uint16_t reversals,
@@ -1353,6 +1353,17 @@ inline bool HasValidCoordPairInBuffer(const uint8_t* data, size_t size) noexcept
         if (IsLikelyValidCoordFloatPair(fx, fy, rx, ry)) {
             return true;
         }
+        if (off + 12 <= size) {
+            float fz = fy;
+            float fy8 = 0.0f;
+            uint32_t ry8 = 0;
+            std::memcpy(&fy8, data + off + 8, sizeof(fy8));
+            std::memcpy(&ry8, data + off + 8, sizeof(ry8));
+            if (std::isfinite(fz) && std::abs(fz) <= 100000.0f &&
+                IsLikelyValidCoordFloatPair(fx, fy8, rx, ry8)) {
+                return true;
+            }
+        }
     }
     return false;
 }
@@ -1382,6 +1393,12 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
     } else {
         score -= 220;
     }
+    if (hpValueType == 2) {
+        score -= 350;
+    }
+    if (userMaxHp >= 200u && liveVal < std::max<uint32_t>(10u, userMaxHp / 20u)) {
+        score -= 250;
+    }
     if (selfVolatile) {
         score -= 900;
     } else {
@@ -1397,12 +1414,13 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
         const size_t selfOff = static_cast<size_t>(candidateAddr - bufBase);
 
         // 1. ±128 bayt icinde MaxHP / SP eslesmesi ara
-        const size_t nearStart = (selfOff > 128u) ? (selfOff - 128u) : 0u;
+        size_t nearStart = (selfOff > 128u) ? (selfOff - 128u) : 0u;
+        nearStart = (nearStart + stepBytes - 1u) & ~(stepBytes - 1u);
         const size_t nearEnd = std::min(bufSize, selfOff + 128u + valBytes);
         uint64_t bestMaxDist = 9999u;
         uint64_t bestSpDist = 9999u;
         for (size_t off = nearStart; off + valBytes <= nearEnd; off += stepBytes) {
-            if (off == selfOff) {
+            if (off + valBytes > selfOff && off < selfOff + valBytes) {
                 continue;
             }
             uint32_t sib = 0;
@@ -1410,7 +1428,8 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
                 continue;
             }
             const uint64_t dist = (off > selfOff) ? (off - selfOff) : (selfOff - off);
-            if (userMaxHp > 0 && sib == userMaxHp && sib >= liveVal) {
+            if (userMaxHp > 0 && sib == userMaxHp && sib >= liveVal &&
+                liveVal >= std::max<uint32_t>(20u, userMaxHp / 20u)) {
                 if (!prof.matchedUserMaxHp || dist < bestMaxDist) {
                     prof.matchedUserMaxHp = true;
                     prof.hasSiblingMaxHp = true;
@@ -1418,8 +1437,8 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
                     bestMaxDist = dist;
                 }
             } else if (!prof.matchedUserMaxHp && liveVal >= 30u &&
-                       sib >= liveVal && sib <= 50000000u &&
-                       static_cast<uint64_t>(sib) <= std::max<uint64_t>(static_cast<uint64_t>(liveVal) * 5ULL, 10000ULL)) {
+                       sib >= liveVal && sib <= 5000000u &&
+                       static_cast<uint64_t>(sib) <= static_cast<uint64_t>(liveVal) * 4ULL) {
                 if (!prof.hasSiblingMaxHp || dist < bestMaxDist) {
                     prof.hasSiblingMaxHp = true;
                     prof.siblingMaxHpAddr = bufBase + off;
@@ -1635,19 +1654,16 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
         }
     }
 
-    // 1. Genuine (X, Y) coordinate pair (+4 adjacent or +8 for X,Z,Y) where BOTH moved meaningfully
+    // 1. Genuine (X, Y) coordinate pair (+4 adjacent or +8 for X,Z,Y)
     int bestXyScore = -1;
     for (size_t i = 0; i + 1 < rows.size(); ++i) {
         const auto& rx = rows[i];
-        if (!rx.looksLikeCoordChange) {
-            continue;
-        }
         const float ax = rx.f32Value;
-        if (ax < 1500.0f || ax > 2000000.0f) {
+        if (!std::isfinite(ax) || ax < 1500.0f || ax > 2000000.0f) {
             continue;
         }
-        const float dx = std::abs(rx.f32Value - rx.prevF32Value);
-        if (dx < 15.0f || dx > 15000.0f) {
+        const float dx = rx.hasSnapshot ? std::abs(rx.f32Value - rx.prevF32Value) : 0.0f;
+        if (dx > 25000.0f) {
             continue;
         }
 
@@ -1657,28 +1673,32 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
             if (diffOff != 4ULL && diffOff != 8ULL) {
                 continue;
             }
-            if (!ry.looksLikeCoordChange) {
-                continue;
-            }
             const float ay = std::abs(ry.f32Value);
-            if (ay < 1500.0f || ay > 2000000.0f) {
+            if (!std::isfinite(ay) || ay < 1500.0f || ay > 2000000.0f) {
                 continue;
             }
             if (std::abs(rx.f32Value - ry.f32Value) <= 1.0f) {
                 continue;
             }
-            const float dy = std::abs(ry.f32Value - ry.prevF32Value);
-            if (dy < 15.0f || dy > 15000.0f) {
+            const float dy = ry.hasSnapshot ? std::abs(ry.f32Value - ry.prevF32Value) : 0.0f;
+            if (dy > 25000.0f) {
+                continue;
+            }
+            const float moveDist = std::hypot(dx, dy);
+            if (moveDist < 15.0f) {
                 continue;
             }
 
             const float minMove = std::min(dx, dy);
             const float sumMove = std::min(dx + dy, 5000.0f);
-            int sc = 100 + static_cast<int>(std::min(minMove, 2000.0f)) + static_cast<int>(sumMove / 10.0f);
+            int sc = 100 + static_cast<int>(std::min(moveDist, 2000.0f)) + static_cast<int>(sumMove / 10.0f);
+            if (minMove >= 10.0f) {
+                sc += 300;
+            }
             if (diffOff == 4ULL) {
                 sc += 600;
             }
-            if (ax >= 2500.0f && ay >= 2500.0f) {
+            if (ax >= 1500.0f && ay >= 1500.0f) {
                 sc += 200;
             }
             if (rx.offset >= 0x40ULL && rx.offset <= 0x1000ULL) {
@@ -1860,6 +1880,22 @@ inline void ScanBufferForCoordPairs(uint64_t bufferBaseAddress,
             if (outCandidates.size() >= maxCandidates) {
                 return;
             }
+            continue;
+        }
+        // (X, Z, Y) 3D vektor duzeni (+8 aralik)
+        if (off + 12 <= size) {
+            float fz = fy;
+            float fy8 = 0.0f;
+            uint32_t ry8 = 0;
+            std::memcpy(&fy8, data + off + 8, sizeof(fy8));
+            std::memcpy(&ry8, data + off + 8, sizeof(ry8));
+            if (std::isfinite(fz) && std::abs(fz) <= 100000.0f &&
+                IsLikelyValidCoordFloatPair(fx, fy8, rx, ry8)) {
+                outCandidates.push_back({ bufferBaseAddress + off, fx, fy8, fx, fy8, 8, true });
+                if (outCandidates.size() >= maxCandidates) {
+                    return;
+                }
+            }
         }
     }
 }
@@ -1871,14 +1907,15 @@ inline bool EvaluateCoordPairMovement(float prevX,
     if (!std::isfinite(currX) || !std::isfinite(currY)) {
         return false;
     }
-    if (std::abs(currX) < 1500.0f || std::abs(currX) > 2000000.0f ||
+    if (currX < 1500.0f || currX > 2000000.0f ||
         std::abs(currY) < 1500.0f || std::abs(currY) > 2000000.0f ||
         std::abs(currX - currY) <= 1.0f) {
         return false;
     }
     const float dx = std::abs(currX - prevX);
     const float dy = std::abs(currY - prevY);
-    return dx >= 15.0f && dx <= 15000.0f && dy >= 15.0f && dy <= 15000.0f;
+    const float moveDist = std::hypot(dx, dy);
+    return moveDist >= 15.0f && dx <= 30000.0f && dy <= 30000.0f;
 }
 
 inline bool IsCoordPairStatic(float prevX,
@@ -1889,7 +1926,7 @@ inline bool IsCoordPairStatic(float prevX,
     if (!std::isfinite(currX) || !std::isfinite(currY)) {
         return false;
     }
-    if (std::abs(currX) < 1500.0f || std::abs(currX) > 2000000.0f ||
+    if (currX < 1500.0f || currX > 2000000.0f ||
         std::abs(currY) < 1500.0f || std::abs(currY) > 2000000.0f ||
         std::abs(currX - currY) <= 1.0f) {
         return false;
@@ -2028,6 +2065,11 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
             track.eliminated = true;
             return;
         }
+        if (track.lastU32 >= 100u && sampleVal > 0u &&
+            IsWildHpStepJump(track.lastU32, sampleVal)) {
+            track.eliminated = true;
+            return;
+        }
         if (sampleVal < track.lastU32) {
             if (track.decreaseCount < 0xFFFFu) {
                 ++track.decreaseCount;
@@ -2050,6 +2092,11 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
     if (track.detectedType == ScanValueType::Float64) {
         const double maxAllowedD = std::max(track.initialF64 * 2.0 + 500.0, track.initialF64 + 1000.0);
         if (!std::isfinite(newF64) || newF64 < -1.0 || newF64 > maxAllowedD) {
+            track.eliminated = true;
+            return;
+        }
+        if (track.lastF64 >= 100.0 && newF64 > 0.5 &&
+            IsWildHpStepJump(static_cast<uint64_t>(track.lastF64), static_cast<uint64_t>(newF64))) {
             track.eliminated = true;
             return;
         }
@@ -2078,6 +2125,11 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
         track.eliminated = true;
         return;
     }
+    if (track.lastF32 >= 100.0f && newF32 > 0.5f &&
+        IsWildHpStepJump(static_cast<uint64_t>(track.lastF32), static_cast<uint64_t>(newF32))) {
+        track.eliminated = true;
+        return;
+    }
     constexpr float kEps = 0.05f;
     if (newF32 + kEps < track.lastF32) {
         if (track.decreaseCount < 0xFFFFu) {
@@ -2103,6 +2155,9 @@ inline uint64_t FindUnchangedSiblingMaxHp(const std::vector<AutoHpTrack>& sorted
     if (sortedTracks.empty()) {
         return 0;
     }
+    const size_t valBytes = (target.detectedType == ScanValueType::UInt16)
+        ? 2u
+        : ((target.detectedType == ScanValueType::Float64) ? 8u : 4u);
     const uint64_t lowAddr = (target.address > maxByteDistance) ? (target.address - maxByteDistance) : 0;
     const uint64_t highAddr = target.address + maxByteDistance;
     auto it = std::lower_bound(
@@ -2114,12 +2169,28 @@ inline uint64_t FindUnchangedSiblingMaxHp(const std::vector<AutoHpTrack>& sorted
     uint64_t bestAddr = 0;
     uint64_t bestDist = maxByteDistance + 1;
     for (; it != sortedTracks.end() && it->address <= highAddr; ++it) {
-        if (it->address == target.address ||
+        if ((it->address + valBytes > target.address && it->address < target.address + valBytes) ||
             it->eliminated ||
             it->decreaseCount != 0 ||
             it->increaseCount != 0 ||
             it->detectedType != target.detectedType) {
             continue;
+        }
+        if (target.detectedType == ScanValueType::UInt32 || target.detectedType == ScanValueType::UInt16) {
+            if (it->initialU32 < target.initialU32 ||
+                static_cast<uint64_t>(it->initialU32) > static_cast<uint64_t>(target.initialU32) * 4ULL + 1000ULL) {
+                continue;
+            }
+        } else if (target.detectedType == ScanValueType::Float64) {
+            if (it->initialF64 + 0.5 < target.initialF64 ||
+                it->initialF64 > target.initialF64 * 4.0 + 1000.0) {
+                continue;
+            }
+        } else {
+            if (it->initialF32 + 0.5f < target.initialF32 ||
+                it->initialF32 > target.initialF32 * 4.0f + 1000.0f) {
+                continue;
+            }
         }
         const uint64_t dist = (it->address > target.address)
             ? (it->address - target.address)
@@ -2134,8 +2205,19 @@ inline uint64_t FindUnchangedSiblingMaxHp(const std::vector<AutoHpTrack>& sorted
 
 inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<AutoHpTrack>& sortedTracks,
                                                            size_t maxResults = 16) {
+    const std::vector<AutoHpTrack>* orderedPtr = &sortedTracks;
+    std::vector<AutoHpTrack> sortedCopy;
+    if (!std::is_sorted(sortedTracks.begin(), sortedTracks.end(),
+                        [](const AutoHpTrack& a, const AutoHpTrack& b) { return a.address < b.address; })) {
+        sortedCopy = sortedTracks;
+        std::sort(sortedCopy.begin(), sortedCopy.end(),
+                  [](const AutoHpTrack& a, const AutoHpTrack& b) { return a.address < b.address; });
+        orderedPtr = &sortedCopy;
+    }
+    const auto& orderedTracks = *orderedPtr;
+
     std::vector<AutoHpScoredCandidate> ranked;
-    for (const auto& t : sortedTracks) {
+    for (const auto& t : orderedTracks) {
         if (t.eliminated || (t.decreaseCount == 0 && t.increaseCount == 0)) {
             continue;
         }
@@ -2149,9 +2231,11 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         const bool nonZeroMin = isIntType
             ? (t.minU32 > 0u)
             : (isF64Type ? (t.minF64 > 0.5) : (t.minF32 > 0.5f));
-        const bool nonZeroLast = isIntType
-            ? (t.lastU32 > 0u)
-            : (isF64Type ? (t.lastF64 > 0.5) : (t.lastF32 > 0.5f));
+        const bool droppedToTiny = isIntType
+            ? (t.initialU32 >= 100u && t.lastU32 < std::max<uint32_t>(10u, t.initialU32 / 20u))
+            : (isF64Type
+                ? (t.initialF64 >= 100.0 && t.lastF64 < std::max(10.0, t.initialF64 * 0.05))
+                : (t.initialF32 >= 100.0f && t.lastF32 < std::max(10.0f, t.initialF32 * 0.05f)));
         const bool cappedAtInitial = isIntType
             ? (t.maxU32 <= t.initialU32)
             : (isF64Type ? (t.maxF64 <= t.initialF64 + 0.05) : (t.maxF32 <= t.initialF32 + 0.05f));
@@ -2162,8 +2246,8 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             if (nonZeroMin) {
                 score += 80;
             }
-            if (!nonZeroLast) {
-                score -= 260;
+            if (droppedToTiny) {
+                score -= 600;
             }
         }
         score += std::min<int>(t.decreaseCount, 4) * 40;
@@ -2176,7 +2260,7 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             score += 120 + std::min<int>(t.increaseCount, 3) * 20;
         }
 
-        const uint64_t siblingAddr = FindUnchangedSiblingMaxHp(sortedTracks, t, 128);
+        const uint64_t siblingAddr = FindUnchangedSiblingMaxHp(orderedTracks, t, 128);
         if (siblingAddr != 0) {
             const uint64_t dist = (siblingAddr > t.address) ? (siblingAddr - t.address) : (t.address - siblingAddr);
             score += (dist <= 16) ? 410 : 350;
@@ -2192,8 +2276,13 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         } else if ((t.address & 0x1ULL) != 0ULL) {
             score -= 300;
         }
-        if (t.detectedType == ScanValueType::UInt16 && siblingAddr == 0) {
-            score -= 280;
+        if (t.detectedType == ScanValueType::UInt16) {
+            if (t.initialU32 >= 100u) {
+                score -= 350;
+            }
+            if (siblingAddr == 0) {
+                score -= 280;
+            }
         }
         if (!cappedAtInitial) {
             score -= 400;
@@ -2243,11 +2332,14 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
     const bool isIntType =
         (item.track.detectedType == ScanValueType::UInt32 || item.track.detectedType == ScanValueType::UInt16);
     const bool isF64Type = (item.track.detectedType == ScanValueType::Float64);
-    const bool droppedToZero = isIntType
-        ? (item.track.initialU32 >= 20u && item.track.lastU32 == 0u)
+    const bool droppedToTiny = isIntType
+        ? (item.track.initialU32 >= 100u &&
+           item.track.lastU32 < std::max<uint32_t>(10u, item.track.initialU32 / 20u))
         : (isF64Type
-            ? (item.track.initialF64 >= 20.0 && item.track.lastF64 <= 0.5)
-            : (item.track.initialF32 >= 20.0f && item.track.lastF32 <= 0.5f));
+            ? (item.track.initialF64 >= 100.0 &&
+               item.track.lastF64 < std::max(10.0, item.track.initialF64 * 0.05))
+            : (item.track.initialF32 >= 100.0f &&
+               item.track.lastF32 < std::max(10.0f, item.track.initialF32 * 0.05f)));
     const bool exceededMaxHp = isIntType
         ? (item.track.maxU32 > item.track.initialU32)
         : (isF64Type ? (item.track.maxF64 > item.track.initialF64 + 0.5) : (item.track.maxF32 > item.track.initialF32 + 0.5f));
@@ -2258,19 +2350,22 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
             : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
     const bool droppedSignificant = isIntType
         ? (item.track.initialU32 > item.track.minU32 &&
-           (item.track.initialU32 - item.track.minU32) >= std::max(item.track.initialU32 / 50u, 15u))
+           (item.track.initialU32 - item.track.minU32) >=
+               std::min<uint32_t>(std::max<uint32_t>(item.track.initialU32 / 1000u, 8u), 12u))
         : (isF64Type
             ? (item.track.initialF64 > item.track.minF64 &&
-               (item.track.initialF64 - item.track.minF64) >= std::max(item.track.initialF64 * 0.02, 15.0))
+               (item.track.initialF64 - item.track.minF64) >=
+                   std::min(std::max(item.track.initialF64 * 0.001, 8.0), 12.0))
             : (item.track.initialF32 > item.track.minF32 &&
-               (item.track.initialF32 - item.track.minF32) >= std::max(item.track.initialF32 * 0.02f, 15.0f)));
+               (item.track.initialF32 - item.track.minF32) >=
+                   std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f)));
     // Kardeş MaxHP yoksa tek 1-tick ufak titremeye kilitlenme (en az 2 düşüş VEYA anlamlı düşüş + yenilenme)
     const bool enoughDrops = (item.siblingMaxHpAddress != 0)
         ? (item.track.decreaseCount >= 1 && !exceededMaxHp)
         : (item.track.decreaseCount >= 2 ||
            (item.track.decreaseCount >= 1 && item.track.increaseCount >= 1 && !exceededMaxHp && droppedSignificant));
     return !item.track.eliminated &&
-           !droppedToZero &&
+           !droppedToTiny &&
            !oddUnaligned &&
            !u16NoSibling &&
            !roseFarAbove &&
@@ -2288,6 +2383,14 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
     const bool isIntType =
         (item.track.detectedType == ScanValueType::UInt32 || item.track.detectedType == ScanValueType::UInt16);
     const bool isF64Type = (item.track.detectedType == ScanValueType::Float64);
+    const bool droppedToTiny = isIntType
+        ? (item.track.initialU32 >= 100u &&
+           item.track.lastU32 < std::max<uint32_t>(10u, item.track.initialU32 / 20u))
+        : (isF64Type
+            ? (item.track.initialF64 >= 100.0 &&
+               item.track.lastF64 < std::max(10.0, item.track.initialF64 * 0.05))
+            : (item.track.initialF32 >= 100.0f &&
+               item.track.lastF32 < std::max(10.0f, item.track.initialF32 * 0.05f)));
     const bool roseFarAbove = isIntType
         ? (item.track.maxU32 > item.track.initialU32 + std::max(item.track.initialU32 / 10u, 50u))
         : (isF64Type
@@ -2295,13 +2398,17 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
             : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
     const bool droppedSignificant = isIntType
         ? (item.track.initialU32 > item.track.minU32 &&
-           (item.track.initialU32 - item.track.minU32) >= std::max(item.track.initialU32 / 50u, 15u))
+           (item.track.initialU32 - item.track.minU32) >=
+               std::min<uint32_t>(std::max<uint32_t>(item.track.initialU32 / 1000u, 8u), 12u))
         : (isF64Type
             ? (item.track.initialF64 > item.track.minF64 &&
-               (item.track.initialF64 - item.track.minF64) >= std::max(item.track.initialF64 * 0.02, 15.0))
+               (item.track.initialF64 - item.track.minF64) >=
+                   std::min(std::max(item.track.initialF64 * 0.001, 8.0), 12.0))
             : (item.track.initialF32 > item.track.minF32 &&
-               (item.track.initialF32 - item.track.minF32) >= std::max(item.track.initialF32 * 0.02f, 15.0f)));
+               (item.track.initialF32 - item.track.minF32) >=
+                   std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f)));
     return !item.track.eliminated &&
+           !droppedToTiny &&
            aligned32 &&
            !roseFarAbove &&
            item.track.decreaseCount >= 1 &&

@@ -1015,4 +1015,200 @@ inline std::vector<StructInspectRow> DecodeStructRows(const uint8_t* data,
     return rows;
 }
 
+struct AutoHpTrack {
+    uint64_t address = 0;
+    uint64_t moduleRva = 0;
+    ScanValueType detectedType = ScanValueType::UInt32;
+    bool isModuleStatic = false;
+    bool eliminated = false;
+
+    uint32_t initialU32 = 0;
+    uint32_t lastU32 = 0;
+    uint32_t minU32 = 0;
+    uint32_t maxU32 = 0;
+
+    float initialF32 = 0.0f;
+    float lastF32 = 0.0f;
+    float minF32 = 0.0f;
+    float maxF32 = 0.0f;
+
+    uint16_t decreaseCount = 0;
+    uint16_t increaseCount = 0;
+};
+
+struct AutoHpScoredCandidate {
+    AutoHpTrack track{};
+    uint64_t siblingMaxHpAddress = 0;
+    int score = 0;
+};
+
+inline AutoHpTrack MakeAutoHpTrack(const ScanCandidate& cand) noexcept {
+    AutoHpTrack t{};
+    t.address = cand.address;
+    t.moduleRva = cand.moduleRva;
+    t.detectedType = cand.detectedType;
+    t.isModuleStatic = cand.isModuleStatic;
+    t.initialU32 = cand.rawUInt32;
+    t.lastU32 = cand.rawUInt32;
+    t.minU32 = cand.rawUInt32;
+    t.maxU32 = cand.rawUInt32;
+    t.initialF32 = cand.rawFloat;
+    t.lastF32 = cand.rawFloat;
+    t.minF32 = cand.rawFloat;
+    t.maxF32 = cand.rawFloat;
+    return t;
+}
+
+inline void UpdateAutoHpTrackSample(AutoHpTrack& track, uint32_t newU32, float newF32) noexcept {
+    if (track.eliminated) {
+        return;
+    }
+
+    if (track.detectedType == ScanValueType::UInt32) {
+        const uint64_t maxAllowed = std::max<uint64_t>(
+            static_cast<uint64_t>(track.initialU32) * 4ULL,
+            static_cast<uint64_t>(track.initialU32) + 50000ULL);
+        if (static_cast<uint64_t>(newU32) > maxAllowed) {
+            track.eliminated = true;
+            return;
+        }
+        if (newU32 < track.lastU32) {
+            if (track.decreaseCount < 0xFFFFu) {
+                ++track.decreaseCount;
+            }
+            if (newU32 < track.minU32) {
+                track.minU32 = newU32;
+            }
+        } else if (newU32 > track.lastU32) {
+            if (track.increaseCount < 0xFFFFu) {
+                ++track.increaseCount;
+            }
+            if (newU32 > track.maxU32) {
+                track.maxU32 = newU32;
+            }
+        }
+        track.lastU32 = newU32;
+        return;
+    }
+
+    const float maxAllowedF = std::max(track.initialF32 * 4.0f, track.initialF32 + 50000.0f);
+    if (!std::isfinite(newF32) || newF32 < -1.0f || newF32 > maxAllowedF) {
+        track.eliminated = true;
+        return;
+    }
+    constexpr float kEps = 0.05f;
+    if (newF32 + kEps < track.lastF32) {
+        if (track.decreaseCount < 0xFFFFu) {
+            ++track.decreaseCount;
+        }
+        if (newF32 < track.minF32) {
+            track.minF32 = newF32;
+        }
+    } else if (newF32 > track.lastF32 + kEps) {
+        if (track.increaseCount < 0xFFFFu) {
+            ++track.increaseCount;
+        }
+        if (newF32 > track.maxF32) {
+            track.maxF32 = newF32;
+        }
+    }
+    track.lastF32 = newF32;
+}
+
+inline uint64_t FindUnchangedSiblingMaxHp(const std::vector<AutoHpTrack>& sortedTracks,
+                                          const AutoHpTrack& target,
+                                          uint64_t maxByteDistance = 64) noexcept {
+    if (sortedTracks.empty()) {
+        return 0;
+    }
+    const uint64_t lowAddr = (target.address > maxByteDistance) ? (target.address - maxByteDistance) : 0;
+    const uint64_t highAddr = target.address + maxByteDistance;
+    auto it = std::lower_bound(
+        sortedTracks.begin(),
+        sortedTracks.end(),
+        lowAddr,
+        [](const AutoHpTrack& item, uint64_t addr) { return item.address < addr; });
+
+    uint64_t bestAddr = 0;
+    uint64_t bestDist = maxByteDistance + 1;
+    for (; it != sortedTracks.end() && it->address <= highAddr; ++it) {
+        if (it->address == target.address ||
+            it->eliminated ||
+            it->decreaseCount != 0 ||
+            it->increaseCount != 0 ||
+            it->detectedType != target.detectedType) {
+            continue;
+        }
+        const uint64_t dist = (it->address > target.address)
+            ? (it->address - target.address)
+            : (target.address - it->address);
+        if (dist <= maxByteDistance && dist < bestDist) {
+            bestDist = dist;
+            bestAddr = it->address;
+        }
+    }
+    return bestAddr;
+}
+
+inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<AutoHpTrack>& sortedTracks,
+                                                           size_t maxResults = 16) {
+    std::vector<AutoHpScoredCandidate> ranked;
+    for (const auto& t : sortedTracks) {
+        if (t.eliminated || (t.decreaseCount == 0 && t.increaseCount == 0)) {
+            continue;
+        }
+
+        const bool droppedBelowInitial = (t.detectedType == ScanValueType::UInt32)
+            ? (t.minU32 < t.initialU32)
+            : (t.minF32 + 0.05f < t.initialF32);
+        const bool cappedAtInitial = (t.detectedType == ScanValueType::UInt32)
+            ? (t.maxU32 <= t.initialU32)
+            : (t.maxF32 <= t.initialF32 + 0.05f);
+
+        int score = 0;
+        if (droppedBelowInitial) {
+            score += 350;
+        }
+        score += std::min<int>(t.decreaseCount, 4) * 40;
+        if (t.decreaseCount > 0 && t.increaseCount > 0) {
+            score += 300;
+            if (cappedAtInitial) {
+                score += 100;
+            }
+        } else if (t.increaseCount > 0) {
+            score += 120 + std::min<int>(t.increaseCount, 3) * 20;
+        }
+
+        const uint64_t siblingAddr = FindUnchangedSiblingMaxHp(sortedTracks, t, 64);
+        if (siblingAddr != 0) {
+            const uint64_t dist = (siblingAddr > t.address) ? (siblingAddr - t.address) : (t.address - siblingAddr);
+            score += (dist <= 16) ? 410 : 350;
+        }
+        if (!t.isModuleStatic) {
+            score += 25;
+        }
+
+        AutoHpScoredCandidate item{};
+        item.track = t;
+        item.siblingMaxHpAddress = siblingAddr;
+        item.score = score;
+        ranked.push_back(item);
+    }
+
+    std::sort(ranked.begin(), ranked.end(), [](const AutoHpScoredCandidate& a, const AutoHpScoredCandidate& b) {
+        if (a.score != b.score) {
+            return a.score > b.score;
+        }
+        if ((a.siblingMaxHpAddress != 0) != (b.siblingMaxHpAddress != 0)) {
+            return a.siblingMaxHpAddress != 0;
+        }
+        return a.track.address < b.track.address;
+    });
+
+    if (ranked.size() > maxResults) {
+        ranked.resize(maxResults);
+    }
+    return ranked;
+}
+
 } // namespace M2BotLogic

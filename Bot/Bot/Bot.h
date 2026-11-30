@@ -115,7 +115,7 @@ private:
             AutoWatch = 5
         };
 
-        int valueTypeIdx = 2; // 2 = Oto (UInt32 + Float32)
+        int valueTypeIdx = 2; // 0 = UInt32, 1 = Float32, 2 = Oto (Hepsi: U16/U32/F32/F64)
         int compareModeIdx = 0;
         char valueInput[64] = "100";
         float floatTolerance = 1.0f;
@@ -126,9 +126,11 @@ private:
         bool autoHpMode = false;
         bool hasScannedOnce = false;
         bool hasUnknownSnapshot = false;
+        bool lastNarrowEmpty = false;
+        bool targetHasInt = true;
         uint32_t targetU32 = 0;
         float targetF32 = 0.0f;
-        M2BotLogic::ScanValueType activeScanType = M2BotLogic::ScanValueType::AutoIntAndFloat;
+        M2BotLogic::ScanValueType activeScanType = M2BotLogic::ScanValueType::AutoAll;
 
         std::vector<MemoryRegion> regions;
         size_t regionIdx = 0;
@@ -144,6 +146,7 @@ private:
 
         std::vector<M2BotLogic::ScanCandidate> candidates;
         std::vector<M2BotLogic::ScanCandidate> nextCandidates;
+        std::vector<M2BotLogic::ScanCandidate> undoCandidates;
         std::vector<uint8_t> chunkBuffer;
         M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
@@ -278,6 +281,7 @@ private:
     void CancelAutoHpDiscovery();
     void StartUnknownScan(const MemoryManager& memory);
     void StartNextScan();
+    void RestorePreviousScan();
     void ResetScan();
     void StepValueScan(const MemoryManager& memory, uint64_t nowMs);
     void RefreshTopScanCandidates(const MemoryManager& memory, uint64_t nowMs);
@@ -297,7 +301,8 @@ private:
     void CaptureStructSnapshot(const MemoryManager& memory);
     bool ParseScannerTargetValue(uint32_t& outU32,
                                  float& outF32,
-                                 M2BotLogic::ScanValueType* outEffectiveType = nullptr) const;
+                                 M2BotLogic::ScanValueType* outEffectiveType = nullptr,
+                                 bool* outHasInt = nullptr) const;
 
     static void DispatchKeyDown(HWND hwnd, uint16_t vk, M2BotLogic::InputMethod method);
     static void DispatchKeyUp(HWND hwnd, uint16_t vk, M2BotLogic::InputMethod method);

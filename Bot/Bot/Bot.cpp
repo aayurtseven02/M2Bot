@@ -1550,29 +1550,42 @@ void GameAutomationEngine::RenderRadarTab(MemoryManager& memory) {
     }
 }
 
-bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32, float& outF32) const {
+bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
+                                                     float& outF32,
+                                                     M2BotLogic::ScanValueType* outEffectiveType) const {
     const std::string trimmed = Metin2::TrimCopy(m_scanner.valueInput);
     if (trimmed.empty()) {
         return false;
     }
 
-    if (m_scanner.valueTypeIdx == 0) {
+    if (m_scanner.valueTypeIdx == 0 || m_scanner.valueTypeIdx == 2) {
         uint64_t val = 0;
+        bool parsedInt = false;
         if (trimmed.size() >= 2 && trimmed[0] == '0' && (trimmed[1] == 'x' || trimmed[1] == 'X')) {
-            if (!Metin2::ParseHexUint64(trimmed, val) || val > 0xFFFFFFFFULL) {
+            parsedInt = Metin2::ParseHexUint64(trimmed, val) && val <= 0xFFFFFFFFULL;
+            if (!parsedInt && m_scanner.valueTypeIdx == 2) {
                 return false;
             }
         } else {
             const char* begin = trimmed.data();
             const char* end = trimmed.data() + trimmed.size();
             auto [ptr, ec] = std::from_chars(begin, end, val, 10);
-            if (ec != std::errc{} || ptr != end || val > 0xFFFFFFFFULL) {
-                return false;
-            }
+            parsedInt = (ec == std::errc{} && ptr == end && val <= 0xFFFFFFFFULL);
         }
-        outU32 = static_cast<uint32_t>(val);
-        outF32 = static_cast<float>(outU32);
-        return true;
+
+        if (parsedInt) {
+            outU32 = static_cast<uint32_t>(val);
+            outF32 = static_cast<float>(outU32);
+            if (outEffectiveType) {
+                *outEffectiveType = (m_scanner.valueTypeIdx == 2)
+                    ? M2BotLogic::ScanValueType::AutoIntAndFloat
+                    : M2BotLogic::ScanValueType::UInt32;
+            }
+            return true;
+        }
+        if (m_scanner.valueTypeIdx == 0) {
+            return false;
+        }
     }
 
     char* endPtr = nullptr;
@@ -1582,6 +1595,9 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32, float& outF
     }
     outF32 = parsed;
     outU32 = 0;
+    if (outEffectiveType) {
+        *outEffectiveType = M2BotLogic::ScanValueType::Float32;
+    }
     return true;
 }
 
@@ -1593,7 +1609,8 @@ void GameAutomationEngine::StartFirstScan(const MemoryManager& memory) {
 
     uint32_t u32 = 0;
     float f32 = 0.0f;
-    if (!ParseScannerTargetValue(u32, f32)) {
+    M2BotLogic::ScanValueType effectiveType = static_cast<M2BotLogic::ScanValueType>(m_scanner.valueTypeIdx);
+    if (!ParseScannerTargetValue(u32, f32, &effectiveType)) {
         m_scanner.statusMessage = "Geçersiz arama değeri. Sayı veya 0xHex girin.";
         return;
     }
@@ -1612,6 +1629,7 @@ void GameAutomationEngine::StartFirstScan(const MemoryManager& memory) {
     m_scanner.ReleaseUnknownSnapshot();
     m_scanner.targetU32 = u32;
     m_scanner.targetF32 = f32;
+    m_scanner.activeScanType = effectiveType;
     m_scanner.candidates.clear();
     m_scanner.nextCandidates.clear();
     m_scanner.regionIdx = 0;
@@ -1648,6 +1666,7 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
         m_scanner.totalBytesToScan = ScannerState::kMaxUnknownSnapshotBytes;
     }
 
+    m_scanner.activeScanType = static_cast<M2BotLogic::ScanValueType>(m_scanner.valueTypeIdx);
     m_scanner.regionIdx = 0;
     m_scanner.regionOffset = 0;
     m_scanner.bytesScanned = 0;
@@ -1667,15 +1686,18 @@ void GameAutomationEngine::StartNextScan() {
     }
 
     const auto mode = static_cast<M2BotLogic::ScanCompareMode>(m_scanner.compareModeIdx);
+    m_scanner.activeScanType = static_cast<M2BotLogic::ScanValueType>(m_scanner.valueTypeIdx);
     if (mode == M2BotLogic::ScanCompareMode::Exact) {
         uint32_t u32 = 0;
         float f32 = 0.0f;
-        if (!ParseScannerTargetValue(u32, f32)) {
+        M2BotLogic::ScanValueType effectiveType = m_scanner.activeScanType;
+        if (!ParseScannerTargetValue(u32, f32, &effectiveType)) {
             m_scanner.statusMessage = "Geçersiz arama değeri.";
             return;
         }
         m_scanner.targetU32 = u32;
         m_scanner.targetF32 = f32;
+        m_scanner.activeScanType = effectiveType;
     }
 
     if (m_scanner.hasUnknownSnapshot) {
@@ -1722,7 +1744,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t) 
     const ULONGLONG startTick = GetTickCount64();
     constexpr ULONGLONG kFrameBudgetMs = 12;
 
-    const auto valType = static_cast<M2BotLogic::ScanValueType>(m_scanner.valueTypeIdx);
+    const auto valType = m_scanner.activeScanType;
     const auto cmpMode = static_cast<M2BotLogic::ScanCompareMode>(m_scanner.compareModeIdx);
     const uint64_t modBase = memory.GetModuleBase();
     const uint32_t modSize = memory.GetModuleSize();
@@ -2591,12 +2613,14 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
             ? "Adım 1: Karakter Canını (HP) Bul  [Tamam]###WizStep1"
             : "Adım 1: Karakter Canını (HP) Bul  [Bekliyor]###WizStep1";
         if (ImGui::CollapsingHeader(s1Title, ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::TextWrapped("Oyundaki mevcut canınızı (ör. 7420) yazıp İlk Tara'ya basın; hasar alıp yeni değeri yazarak Daralt'ın.");
-            ImGui::PushItemWidth(115.0f);
+            ImGui::TextWrapped("Full HP'yi (ör. 2872) yazıp İlk Tara'ya basın. Can yenileniyorsa yeni sayı yazmayın: hasar alınca Azaldı, dolarken Arttı (veya sabit MaxHP için Aynı) basın.");
+            ImGui::PushItemWidth(105.0f);
             ImGui::InputText("HP Değeri##WizHP", m_scanner.valueInput, sizeof(m_scanner.valueInput));
             ImGui::SameLine();
-            const char* typeItems[] = { "UInt32", "Float32" };
-            ImGui::Combo("Tip##WizType", &m_scanner.valueTypeIdx, typeItems, 2);
+            const char* typeItems[] = { "UInt32", "Float32", "Oto (Int+Float)" };
+            ImGui::PushItemWidth(122.0f);
+            ImGui::Combo("Tip##WizType", &m_scanner.valueTypeIdx, typeItems, 3);
+            ImGui::PopItemWidth();
             ImGui::PopItemWidth();
 
             if (m_scanner.scanning) {
@@ -2648,6 +2672,11 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                     m_scanner.compareModeIdx = 1;
                     StartNextScan();
                 }
+                ImGui::SameLine();
+                if (ImGui::Button("Aynı##Wiz")) {
+                    m_scanner.compareModeIdx = 2;
+                    StartNextScan();
+                }
                 ImGui::EndDisabled();
             }
 
@@ -2672,10 +2701,13 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::TableSetColumnIndex(0);
                         ImGui::Text("0x%llX", static_cast<unsigned long long>(c.address));
                         ImGui::TableSetColumnIndex(1);
-                        if (m_scanner.valueTypeIdx == 0) {
-                            ImGui::Text("%u", c.rawUInt32);
+                        const auto dispType = (m_scanner.valueTypeIdx == 2)
+                            ? c.detectedType
+                            : static_cast<M2BotLogic::ScanValueType>(m_scanner.valueTypeIdx);
+                        if (dispType == M2BotLogic::ScanValueType::UInt32) {
+                            ImGui::Text("%u (Int)", c.rawUInt32);
                         } else {
-                            ImGui::Text("%.1f", c.rawFloat);
+                            ImGui::Text("%.1f (F32)", c.rawFloat);
                         }
                         ImGui::TableSetColumnIndex(2);
                         if (ImGui::SmallButton("HP Adresi Seç")) {
@@ -2812,9 +2844,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 if (ImGui::BeginTable("WizStructTable", 4,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                         ImVec2(0.0f, 108.0f))) {
-                    ImGui::TableSetupColumn("+Ofset", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-                    ImGui::TableSetupColumn("UInt32", ImGuiTableColumnFlags_WidthFixed, 82.0f);
-                    ImGui::TableSetupColumn("Float", ImGuiTableColumnFlags_WidthFixed, 64.0f);
+                    ImGui::TableSetupColumn("+Ofset", ImGuiTableColumnFlags_WidthFixed, 46.0f);
+                    ImGui::TableSetupColumn("UInt32", ImGuiTableColumnFlags_WidthFixed, 62.0f);
+                    ImGui::TableSetupColumn("Float", ImGuiTableColumnFlags_WidthFixed, 54.0f);
                     ImGui::TableSetupColumn("Ata", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableHeadersRow();
 
@@ -2840,8 +2872,10 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::TextDisabled("--");
                         }
                         ImGui::TableSetColumnIndex(3);
-                        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 3.0f));
+                        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 3.0f));
                         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3.0f, 2.0f));
+                        if (ImGui::SmallButton("HP")) { m_offsets.offHP = row.offset; SyncOffsetBuffersFromConfig(); }
+                        ImGui::SameLine();
                         if (ImGui::SmallButton("Max")) { m_offsets.offMaxHP = row.offset; SyncOffsetBuffersFromConfig(); }
                         ImGui::SameLine();
                         if (ImGui::SmallButton("X")) { m_offsets.offPosX = row.offset; SyncOffsetBuffersFromConfig(); }
@@ -2949,9 +2983,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
 void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memory) {
     // 1. Deger Tarayici
     ImGui::Text("Değer Tarama (Bilinmeyen Değer + 2M Sonuç)");
-    const char* typeItems[] = { "UInt32 (HP/VID)", "Float32 (X/Y)" };
+    const char* typeItems[] = { "UInt32 (HP/VID)", "Float32 (X/Y)", "Oto (Int + Float)" };
     ImGui::PushItemWidth(152.0f);
-    ImGui::Combo("Tip##ScanType", &m_scanner.valueTypeIdx, typeItems, 2);
+    ImGui::Combo("Tip##ScanType", &m_scanner.valueTypeIdx, typeItems, 3);
     ImGui::PopItemWidth();
     ImGui::SameLine();
     ImGui::PushItemWidth(115.0f);
@@ -3037,7 +3071,10 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
             }
 
             ImGui::TableSetColumnIndex(1);
-            if (m_scanner.valueTypeIdx == 0) {
+            const auto dispType = (m_scanner.valueTypeIdx == 2)
+                ? cand.detectedType
+                : static_cast<M2BotLogic::ScanValueType>(m_scanner.valueTypeIdx);
+            if (dispType == M2BotLogic::ScanValueType::UInt32) {
                 ImGui::Text("%u", cand.rawUInt32);
             } else {
                 ImGui::Text("%.2f", cand.rawFloat);

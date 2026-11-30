@@ -571,6 +571,40 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(!M2BotLogic::IsPlausibleEntityRecord(4500, 5000, 12345, true, 142100.f, 38100.f, 42000.f, 38000.f, 50000.f));
         assert(!M2BotLogic::IsPlausibleEntityRecord(20000, 5000, 12345, true, 42100.f, 38100.f, 42000.f, 38000.f, 50000.f));
     }
+
+    // 7. AutoIntAndFloat scan & regenerating HP narrowing (e.g. 2872 -> hit -> regen)
+    {
+        std::vector<uint8_t> mem(32, 0);
+        const uint32_t hpInt = 2872u;
+        const float hpFloat = 2872.0f;
+        const uint32_t maxHpFixed = 2872u;
+        std::memcpy(mem.data() + 0x04, &hpInt, 4);
+        std::memcpy(mem.data() + 0x08, &maxHpFixed, 4);
+        std::memcpy(mem.data() + 0x10, &hpFloat, 4);
+
+        std::vector<M2BotLogic::ScanCandidate> autoCands;
+        M2BotLogic::ScanBufferForCandidates(
+            0x10000000ULL, mem.data(), mem.size(),
+            M2BotLogic::ScanValueType::AutoIntAndFloat,
+            2872u, 2872.0f, 1.0f,
+            0x400000ULL, 0x10000u, 100, autoCands);
+        assert(autoCands.size() == 3);
+        assert(autoCands[0].address == 0x10000004ULL && autoCands[0].detectedType == M2BotLogic::ScanValueType::UInt32);
+        assert(autoCands[1].address == 0x10000008ULL && autoCands[1].detectedType == M2BotLogic::ScanValueType::UInt32);
+        assert(autoCands[2].address == 0x10000010ULL && autoCands[2].detectedType == M2BotLogic::ScanValueType::Float32);
+
+        // Hasar alindi (2540 / 2540.0f) -> Azaldi ile hem UInt32 hem Float32 daralir, sabit MaxHP elenir
+        assert(M2BotLogic::EvaluateScanCandidate(autoCands[0], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Decreased, 2540u, 0.0f, 0u, 0.0f, 1.0f));
+        assert(!M2BotLogic::EvaluateScanCandidate(autoCands[1], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Decreased, 2872u, 0.0f, 0u, 0.0f, 1.0f));
+        assert(M2BotLogic::EvaluateScanCandidate(autoCands[1], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Unchanged, 2872u, 0.0f, 0u, 0.0f, 1.0f));
+        assert(M2BotLogic::EvaluateScanCandidate(autoCands[2], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Decreased, 0u, 2540.0f, 0u, 0.0f, 1.0f));
+
+        // Can kendi yenileniyor (2540 -> 2695) -> Artti daraltmasi iki tipte de gecer
+        autoCands[0].rawUInt32 = 2540u;
+        autoCands[2].rawFloat = 2540.0f;
+        assert(M2BotLogic::EvaluateScanCandidate(autoCands[0], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Increased, 2695u, 0.0f, 0u, 0.0f, 1.0f));
+        assert(M2BotLogic::EvaluateScanCandidate(autoCands[2], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Increased, 0u, 2695.0f, 0u, 0.0f, 1.0f));
+    }
 }
 
 } // namespace

@@ -135,8 +135,11 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 
 1. **Süreç Bağlantısı:** **Ofsetler & Ayarlar** sekmesinde `Süreç Adı` alanının oyun exe/bin adıyla (ör. `metin2client.bin`) aynı olduğundan emin olup **Uygula**'ya basın. Üstte `Bağlı: ...` yazısını görmelisiniz.
 2. **Adım 1 — Karakter Canını (HP) Bul:**
-   * Oyundaki mevcut canınızı (ör. `7420`) yazıp **`İlk Tara`**'ya basın. (Bar tam sayı göstermiyorsa **`Bilinmeyen İlk`** kullanabilirsiniz.)
-   * Oyunda biraz hasar alın veya pot basın; yeni HP değerini yazıp **`Daralt (Tam)`** / **`Azaldı`** / **`Arttı`** butonlarıyla sonucu `1–3` adrese düşürün.
+   * Varsayılan **`Oto (Int+Float)`** tipi hem tam sayı hem ondalıklı HP kullanan sunucuları tek seferde tarar. Oyundaki **Full HP** değerinizi (ör. `2872`) yazıp **`İlk Tara`**'ya basın.
+   * **Can sabit kalmayıp kendi kendine yenileniyorsa** kutuya yeni sayı yazmanıza gerek yoktur:
+     1. Tek bir vuruş/hasar alıp can düştüğü anda **`Azaldı`** butonuna basın.
+     2. Can kendi kendine yükselirken **`Arttı`** butonuna basın (birkaç saniye arayla `Azaldı` / `Arttı` tekrarlayarak sonucu `1–3` satıra indirin).
+     3. *Alternatif (Sabit `MaxHP` yöntemi):* Hasar aldığınız sırada **`Aynı`** butonuna basarsanız sabit kalan `MaxHP` (`2872`) bulunur; bu adresten Adım 2'yi tamamlayıp Adım 3'te **`MaxHP / HP Adayı`** listesindeki hareketli satıra **`HP`** butonuyla atama yapabilirsiniz.
    * Çıkan satırda **`HP Adresi Seç`** butonuna tıklayın (adres otomatik Adım 2'ye kopyalanır).
 3. **Adım 2 — `LocalPlayer` & Pointer Zincirini Otomatik Bul:**
    * **`LocalPlayer Pointer Bul`** butonuna basın. Bot `1–3` seviyeli statik modül işaretçilerini otomatik bulup yeşil renkle listeler (`(Doğrudan)` veya `0x18, ...` zinciri).
@@ -144,7 +147,7 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 4. **Adım 3 — `MaxHP`, `X`, `Y`, `VID` ve `MP` (Hareket Yakalayıcı):**
    * Karakter sabitken **`1. Snapshot Al`** butonuna basın.
    * Oyunda birkaç adım yürüyüp **`2. Yürüdüm -> X/Y Göster`**'e basın. Sadece koordinat gibi değişen float alanları listelenir; **`X`** ve **`Y`** butonlarıyla atayın.
-   * **`MaxHP / HP Adayı`** butonundan **`Max`**, **`VID`** ve **`MP`** alanlarını tek tıkla atayın. (`Yapı İnceleyici` alt sekmesindeki **`+`** menüsüyle `OffType`, `OffIsDead`, `OffAttackSpeed` ve `OffWallhack` da atanabilir.)
+   * **`MaxHP / HP Adayı`** butonundan **`HP`**, **`Max`**, **`VID`** ve **`MP`** alanlarını tek tıkla atayın. (`Yapı İnceleyici` alt sekmesindeki **`+`** menüsüyle `OffType`, `OffIsDead`, `OffAttackSpeed` ve `OffWallhack` da atanabilir.)
 5. **Adım 4 — Canavar Listesi (`EntityListBase`) Bul & Kaydet:**
    * **`EntityListBase Otomatik Bul`** butonuna basın. Bot karakterinizi ve etraftaki canlı varlıkları içeren statik listeyi (gerekirse 1 seviye yönetici zinciriyle `EntityListChain`) otomatik bulur.
    * **`EL Ata`** (isteğe bağlı olarak alttaki **`VID ... Tara`** butonlarıyla `TargetVIDOffset`) sonrası **`Tüm Ofsetleri Kaydet (offsets.ini + Profil)`** butonuna basın. Artık aynı oyun derlemesi her açıldığında `profiles/` altından ofsetler **otomatik yüklenecektir**.
@@ -200,7 +203,7 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 </p>
 
 * **`Kolay Sihirbaz`:** Hiç ofset bilgisi olmadan 4 adımda (`HP Bul` → `LocalPlayer Pointer Zinciri` → `Hareket Yakalayıcı ile MaxHP/X/Y/VID` → `EntityListBase Otomatik Bul & Kaydet`) botu tamamen hazırlar.
-* **`Gelişmiş Tarayıcı`:** `2.000.000` sonuç kapasiteli `UInt32` / `Float32` tarayıcı, **"Bilinmeyen İlk"** anlık bellek yakalama ve `1–3` seviyeli bağımsız **Pointer Zinciri Tarayıcı** (`TargetVIDOffset` / `LocalPlayer`) sunar.
+* **`Gelişmiş Tarayıcı`:** `2.000.000` sonuç kapasiteli **`UInt32` / `Float32` / `Oto (Int + Float)`** tarayıcı, **"Bilinmeyen İlk"** anlık bellek yakalama ve `1–3` seviyeli bağımsız **Pointer Zinciri Tarayıcı** (`TargetVIDOffset` / `LocalPlayer`) sunar.
 * **`Yapı İnceleyici`:** `512 / 1024 / 2048 B` yapı alanlarını canlı okur; **Snapshot Al**, **Değişenler**, **X/Y Adayı**, **HP/Max Adayı**, **Hız (≈1.0)** filtreleri ve `[+]` menüsüyle tüm ofsetleri (`OffMP`, `OffMaxMP`, `OffType`, `OffIsDead`, `OffAttackSpeed`, `OffWallhack`) atar.
 
 ### 4. `Ofsetler & Ayarlar` Sekmesi

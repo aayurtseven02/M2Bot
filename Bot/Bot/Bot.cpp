@@ -1143,10 +1143,12 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
         m_wizard.hpProbeVolatile = false;
         m_wizard.hpProbeHasLast = false;
         m_wizard.hpProbeFlipCount = 0;
+        m_wizard.hpProbePrevDir = 0;
     } else {
         if (m_wizard.hpProbeAddr != m_wizard.selectedHpAddress) {
             m_wizard.hpProbeAddr = m_wizard.selectedHpAddress;
             m_wizard.hpProbeFlipCount = 0;
+            m_wizard.hpProbePrevDir = 0;
             m_wizard.hpProbeWindowStartMs = nowMs;
             m_wizard.hpProbeLastTickMs = 0;
             m_wizard.hpProbeVolatile = false;
@@ -1156,7 +1158,7 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
         if (m_wizard.hpProbeLastTickMs == 0 || nowMs < m_wizard.hpProbeLastTickMs || (nowMs - m_wizard.hpProbeLastTickMs) >= 150ULL) {
             m_wizard.hpProbeLastTickMs = nowMs;
             if (m_wizard.hpProbeWindowStartMs == 0 || nowMs < m_wizard.hpProbeWindowStartMs || (nowMs - m_wizard.hpProbeWindowStartMs) >= 2000ULL) {
-                m_wizard.hpProbeVolatile = (!m_wizard.hpProbeReadable || m_wizard.hpProbeFlipCount >= 8u);
+                m_wizard.hpProbeVolatile = (!m_wizard.hpProbeReadable || m_wizard.hpProbeFlipCount >= 5u);
                 m_wizard.hpProbeFlipCount = 0;
                 m_wizard.hpProbeWindowStartMs = nowMs;
             }
@@ -1169,9 +1171,12 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
                 m_wizard.hpProbeReadable = true;
                 m_wizard.hpProbeLiveVal = pv;
                 if (m_wizard.hpProbeHasLast && pv != m_wizard.hpProbeLastVal) {
-                    if (m_wizard.hpProbeFlipCount < 0xFFFFu) {
+                    const int8_t dir = (pv > m_wizard.hpProbeLastVal) ? 1 : -1;
+                    if (m_wizard.hpProbePrevDir != 0 && dir != m_wizard.hpProbePrevDir &&
+                        m_wizard.hpProbeFlipCount < 0xFFFFu) {
                         ++m_wizard.hpProbeFlipCount;
                     }
+                    m_wizard.hpProbePrevDir = dir;
                     if (M2BotLogic::IsWildHpStepJump(m_wizard.hpProbeLastVal, pv)) {
                         m_wizard.hpProbeVolatile = true;
                     }
@@ -2467,6 +2472,7 @@ void GameAutomationEngine::StartFirstScan(const MemoryManager& memory) {
     m_scanner.targetF32 = f32;
     m_scanner.initialTargetU32 = hasInt ? u32 : 0u;
     m_scanner.initialTargetF32 = f32;
+    CopyStringToBuffer(m_scanner.valueInput, m_scanner.initialTargetInput, sizeof(m_scanner.initialTargetInput));
     m_scanner.activeScanType = effectiveType;
     m_scanner.candidates.clear();
     m_scanner.nextCandidates.clear();
@@ -3016,6 +3022,7 @@ void GameAutomationEngine::ResetScan() {
     m_scanner.hasScannedOnce = false;
     m_scanner.initialTargetU32 = 0;
     m_scanner.initialTargetF32 = 0.0f;
+    m_scanner.initialTargetInput[0] = '\0';
     m_scanner.ClearCandidateLiveStats();
     m_scanner.ReleaseUnknownSnapshot();
     m_wizard.ReleaseAutoTracks();
@@ -3965,6 +3972,7 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
             m_scanner.candVolatileFlags.assign(limit, 0);
             m_scanner.candLastLiveU32.assign(limit, 0);
             m_scanner.candFlipCounts.assign(limit, 0);
+            m_scanner.candPrevDir.assign(limit, 0);
         }
         for (size_t i = 0; i < limit; ++i) {
             auto& cand = m_scanner.candidates[i];
@@ -4002,11 +4010,14 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
                     if (firstInit) {
                         m_scanner.candLastLiveU32[i] = curScalar;
                     } else if (curScalar != m_scanner.candLastLiveU32[i]) {
-                        if (m_scanner.candFlipCounts[i] < 0xFFFFu) {
+                        const int8_t dir = (curScalar > m_scanner.candLastLiveU32[i]) ? 1 : -1;
+                        if (m_scanner.candPrevDir[i] != 0 && dir != m_scanner.candPrevDir[i] &&
+                            m_scanner.candFlipCounts[i] < 0xFFFFu) {
                             ++m_scanner.candFlipCounts[i];
                         }
+                        m_scanner.candPrevDir[i] = dir;
                         if (M2BotLogic::IsWildHpStepJump(m_scanner.candLastLiveU32[i], curScalar) ||
-                            m_scanner.candFlipCounts[i] >= 5u) {
+                            m_scanner.candFlipCounts[i] >= 4u) {
                             m_scanner.candVolatileFlags[i] = 1;
                         }
                         m_scanner.candLastLiveU32[i] = curScalar;
@@ -6759,7 +6770,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f),
                                    "ADIM 1 / 4: HP (Can) & LocalPlayer Bul");
                 ImGui::TextWrapped(
-                    "1) Mevcut HP değerinizi yazıp '1. HP İlk Tara'ya basın.  2) Hasar alın ve 'Yeni HP' kutusuna düşen yeni canınızı yazıp daraltın (sayı görünmüyorsa '< Başlangıç' veya 'Azaldı' kullanın).");
+                    "Sürekli yenileniyorsa sayı yazmaya gerek yok:  1) Full candayken '1. HP İlk Tara'ya basın.  2) Hasar alınca 'Hasar Aldım (<)' basın.  3) Can dolarken 'Doluyor (Arttı)' veya full olunca 'Tekrar Full Oldu' basın!");
 
                 ImGui::PushItemWidth(100.0f);
                 ImGui::InputText("Başlangıç HP##S1Val", m_scanner.valueInput, sizeof(m_scanner.valueInput));
@@ -6811,26 +6822,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         StartUnknownScan(memory);
                     }
                 } else {
-                    ImGui::PushItemWidth(100.0f);
-                    ImGui::InputTextWithHint("Yeni HP##S1NewVal", "Yeni can...", m_wizard.step1NewHpInput, sizeof(m_wizard.step1NewHpInput));
-                    ImGui::PopItemWidth();
-                    ImGui::SameLine();
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.56f, 0.30f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.38f, 1.0f));
-                    if (ImGui::Button("2. Yeni HP ile Daralt (En Kesin)##S1NextExact")) {
-                        if (Metin2::TrimCopy(m_wizard.step1NewHpInput).empty()) {
-                            m_scanner.statusMessage = "Önce 'Yeni HP' kutusuna hasar aldıktan sonraki canınızı yazın (ör. 2740) veya 'Azaldı' kullanın.";
-                        } else {
-                            CopyStringToBuffer(m_wizard.step1NewHpInput, m_scanner.valueInput, sizeof(m_scanner.valueInput));
-                            m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Exact);
-                            StartNextScan();
-                        }
-                    }
-                    ImGui::PopStyleColor(2);
-
                     if (m_scanner.initialTargetU32 > 0u) {
                         char belowLabel[64]{};
-                        std::snprintf(belowLabel, sizeof(belowLabel), "< Başlangıç (%u)##S1Below", m_scanner.initialTargetU32);
+                        std::snprintf(belowLabel, sizeof(belowLabel), "2. Hasar Aldım (< %u)##S1Below", m_scanner.initialTargetU32);
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.46f, 0.78f, 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.56f, 0.90f, 1.0f));
                         if (ImGui::Button(belowLabel)) {
@@ -6840,13 +6834,29 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::PopStyleColor(2);
                         ImGui::SameLine();
                     }
-                    if (ImGui::Button("Azaldı##S1Dec")) {
-                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Decreased);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.54f, 0.58f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.66f, 0.72f, 1.0f));
+                    if (ImGui::Button("3a. Doluyor (Arttı)##S1Inc")) {
+                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Increased);
                         StartNextScan();
                     }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Arttı##S1Inc")) {
-                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Increased);
+                    ImGui::PopStyleColor(2);
+                    if (m_scanner.initialTargetInput[0] != '\0') {
+                        ImGui::SameLine();
+                        char fullLabel[96]{};
+                        std::snprintf(fullLabel, sizeof(fullLabel), "3b. Tekrar Full Oldu (== %s)##S1BackFull", m_scanner.initialTargetInput);
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.56f, 0.30f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.38f, 1.0f));
+                        if (ImGui::Button(fullLabel)) {
+                            CopyStringToBuffer(m_scanner.initialTargetInput, m_scanner.valueInput, sizeof(m_scanner.valueInput));
+                            m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Exact);
+                            StartNextScan();
+                        }
+                        ImGui::PopStyleColor(2);
+                    }
+
+                    if (ImGui::Button("Azaldı##S1Dec")) {
+                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Decreased);
                         StartNextScan();
                     }
                     ImGui::SameLine();
@@ -6871,6 +6881,20 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         m_wizard.selectedHpAddress = 0;
                         m_wizard.step1NewHpInput[0] = '\0';
                         ResetPointerScan();
+                    }
+
+                    ImGui::PushItemWidth(100.0f);
+                    ImGui::InputTextWithHint("Yeni HP (Ops.)##S1NewVal", "Sabitse yaz...", m_wizard.step1NewHpInput, sizeof(m_wizard.step1NewHpInput));
+                    ImGui::PopItemWidth();
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Yeni HP ile Daralt##S1NextExact")) {
+                        if (Metin2::TrimCopy(m_wizard.step1NewHpInput).empty()) {
+                            m_scanner.statusMessage = "Sürekli doluyorsa yukarıdaki '2. Hasar Aldım' -> '3a. Doluyor' veya '3b. Tekrar Full Oldu' butonlarını kullanın!";
+                        } else {
+                            CopyStringToBuffer(m_wizard.step1NewHpInput, m_scanner.valueInput, sizeof(m_scanner.valueInput));
+                            m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Exact);
+                            StartNextScan();
+                        }
                     }
                 }
 
@@ -6903,7 +6927,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 if (singleIsVolatileWarning) {
                     ImGui::TextColored(
                         ImVec4(0.98f, 0.35f, 0.28f, 1.0f),
-                        "UYARI: Kalan son aday OYNAK / YANLIŞ (%u)! 'Geri Al' basıp 'Yeni HP' kutusuna gerçek canınızı yazın veya '< Başlangıç' deneyin.",
+                        "UYARI: Kalan son aday OYNAK / YANLIŞ (%u)! 'Geri Al' basıp 'Hasar Aldım (<)' -> 'Doluyor (Arttı)' veya 'Tekrar Full Oldu' kullanın.",
                         m_scanner.candidates[0].rawUInt32);
                 }
 
@@ -6915,7 +6939,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 }
 
                 if (!m_scanner.candidates.empty() && !m_scanner.scanning) {
-                    ImGui::TextDisabled("Bulunan HP Adayı: %zu (1-10 kalana kadar daraltın, sonra Sabit olana 'HP Seç' deyin)",
+                    ImGui::TextDisabled("Bulunan HP Adayı: %zu (1-10 kalana kadar daraltın, sonra Sabit/Doluyor olana 'HP Seç' deyin)",
                                         m_scanner.candidates.size());
                     if (m_scanner.candidates.size() <= 500 && !m_scanner.candVolatileFlags.empty()) {
                         ImGui::SameLine();
@@ -6942,7 +6966,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::TableSetupColumn("Adres", ImGuiTableColumnFlags_WidthFixed, 92.0f);
                         ImGui::TableSetupColumn("Canlı Değer", ImGuiTableColumnFlags_WidthStretch);
                         ImGui::TableSetupColumn("Tip", ImGuiTableColumnFlags_WidthFixed, 62.0f);
-                        ImGui::TableSetupColumn("Durum", ImGuiTableColumnFlags_WidthFixed, 64.0f);
+                        ImGui::TableSetupColumn("Durum", ImGuiTableColumnFlags_WidthFixed, 68.0f);
                         ImGui::TableSetupColumn("Seç", ImGuiTableColumnFlags_WidthFixed, 72.0f);
                         ImGui::TableHeadersRow();
 
@@ -6953,6 +6977,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ? c.detectedType
                                 : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
                             const bool isVol = (i < m_scanner.candVolatileFlags.size() && m_scanner.candVolatileFlags[i] != 0);
+                            const int8_t dir = (i < m_scanner.candPrevDir.size()) ? m_scanner.candPrevDir[i] : 0;
                             ImGui::PushID(21000 + static_cast<int>(i));
                             ImGui::TableNextRow();
                             ImGui::TableSetColumnIndex(0);
@@ -6973,10 +6998,15 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 : (dispType == M2BotLogic::ScanValueType::UInt16 ? "UInt16"
                                 : (dispType == M2BotLogic::ScanValueType::Float64 ? "Float64" : "Float32")));
                             ImGui::TableSetColumnIndex(3);
-                            ImGui::TextColored(
-                                isVol ? ImVec4(0.98f, 0.35f, 0.28f, 1.0f) : ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
-                                "%s",
-                                isVol ? "OYNAK!" : "Sabit");
+                            if (isVol) {
+                                ImGui::TextColored(ImVec4(0.98f, 0.35f, 0.28f, 1.0f), "OYNAK!");
+                            } else if (dir > 0) {
+                                ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "Doluyor");
+                            } else if (dir < 0) {
+                                ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.28f, 1.0f), "Düşüyor");
+                            } else {
+                                ImGui::TextColored(ImVec4(0.32f, 0.95f, 0.50f, 1.0f), "Sabit");
+                            }
                             ImGui::TableSetColumnIndex(4);
                             const bool sel = (m_wizard.selectedHpAddress == c.address);
                             if (sel) {
@@ -7210,7 +7240,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f),
                                    "ADIM 2 / 4: SP (Mana) Bul");
                 ImGui::TextWrapped(
-                    "1) Mevcut SP değerinizi yazıp '1. SP İlk Tara'ya basın.  2) Oyunda 1 skill atın, yeni SP'yi yazıp '2. Yeni SP ile Daralt'a basın.");
+                    "Sürekli yenileniyorsa sayı yazmaya gerek yok:  1) Full SP'deyken '1. SP İlk Tara' basın.  2) 1 skill atıp '2. Skill Attım (<)' basın.  3) SP dolarken '3a. Doluyor (Arttı)' veya full olunca '3b. Tekrar Full Oldu' basın!");
 
                 ImGui::PushItemWidth(100.0f);
                 ImGui::InputText("Başlangıç SP##S2Val", m_wizard.spManualInput, sizeof(m_wizard.spManualInput));
@@ -7254,38 +7284,41 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                     }
                     ImGui::PopStyleColor(2);
                 } else {
-                    ImGui::PushItemWidth(100.0f);
-                    ImGui::InputTextWithHint("Yeni SP##S2NewVal", "Yeni SP...", m_wizard.step2NewSpInput, sizeof(m_wizard.step2NewSpInput));
-                    ImGui::PopItemWidth();
-                    ImGui::SameLine();
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.46f, 0.78f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.56f, 0.90f, 1.0f));
-                    if (ImGui::Button("2. Yeni SP ile Daralt##S2NextExact")) {
-                        if (Metin2::TrimCopy(m_wizard.step2NewSpInput).empty()) {
-                            m_scanner.statusMessage = "Önce 'Yeni SP' kutusuna skill attıktan sonraki SP değerinizi yazın veya 'Azaldı' kullanın.";
-                        } else {
-                            CopyStringToBuffer(m_wizard.step2NewSpInput, m_scanner.valueInput, sizeof(m_scanner.valueInput));
-                            m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Exact);
-                            StartNextScan();
-                        }
-                    }
-                    ImGui::PopStyleColor(2);
                     if (m_scanner.initialTargetU32 > 0u) {
                         char belowSpLabel[64]{};
-                        std::snprintf(belowSpLabel, sizeof(belowSpLabel), "< Başlangıç (%u)##S2Below", m_scanner.initialTargetU32);
+                        std::snprintf(belowSpLabel, sizeof(belowSpLabel), "2. Skill Attım (< %u)##S2Below", m_scanner.initialTargetU32);
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.46f, 0.78f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.56f, 0.90f, 1.0f));
                         if (ImGui::Button(belowSpLabel)) {
                             m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::BelowTarget);
                             StartNextScan();
                         }
+                        ImGui::PopStyleColor(2);
                         ImGui::SameLine();
                     }
-                    if (ImGui::Button("Azaldı##S2Dec")) {
-                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Decreased);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.54f, 0.58f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.66f, 0.72f, 1.0f));
+                    if (ImGui::Button("3a. SP Doluyor (Arttı)##S2Inc")) {
+                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Increased);
                         StartNextScan();
                     }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Arttı##S2Inc")) {
-                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Increased);
+                    ImGui::PopStyleColor(2);
+                    if (m_scanner.initialTargetInput[0] != '\0') {
+                        ImGui::SameLine();
+                        char fullSpLabel[96]{};
+                        std::snprintf(fullSpLabel, sizeof(fullSpLabel), "3b. Tekrar Full Oldu (== %s)##S2BackFull", m_scanner.initialTargetInput);
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.56f, 0.30f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.38f, 1.0f));
+                        if (ImGui::Button(fullSpLabel)) {
+                            CopyStringToBuffer(m_scanner.initialTargetInput, m_scanner.valueInput, sizeof(m_scanner.valueInput));
+                            m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Exact);
+                            StartNextScan();
+                        }
+                        ImGui::PopStyleColor(2);
+                    }
+
+                    if (ImGui::Button("Azaldı##S2Dec")) {
+                        m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Decreased);
                         StartNextScan();
                     }
                     ImGui::SameLine();
@@ -7300,6 +7333,20 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         m_wizard.selectedSpAddress = 0;
                         m_wizard.step2NewSpInput[0] = '\0';
                         ResetPointerScan();
+                    }
+
+                    ImGui::PushItemWidth(100.0f);
+                    ImGui::InputTextWithHint("Yeni SP (Ops.)##S2NewVal", "Sabitse yaz...", m_wizard.step2NewSpInput, sizeof(m_wizard.step2NewSpInput));
+                    ImGui::PopItemWidth();
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Yeni SP ile Daralt##S2NextExact")) {
+                        if (Metin2::TrimCopy(m_wizard.step2NewSpInput).empty()) {
+                            m_scanner.statusMessage = "Sürekli doluyorsa '2. Skill Attım (<)' -> '3a. SP Doluyor' veya '3b. Tekrar Full Oldu' butonlarını kullanın!";
+                        } else {
+                            CopyStringToBuffer(m_wizard.step2NewSpInput, m_scanner.valueInput, sizeof(m_scanner.valueInput));
+                            m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Exact);
+                            StartNextScan();
+                        }
                     }
                 }
 
@@ -7322,7 +7369,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImVec2(0.0f, 96.0f))) {
                         ImGui::TableSetupColumn("Adres", ImGuiTableColumnFlags_WidthFixed, 92.0f);
                         ImGui::TableSetupColumn("Canlı SP", ImGuiTableColumnFlags_WidthStretch);
-                        ImGui::TableSetupColumn("Durum", ImGuiTableColumnFlags_WidthFixed, 64.0f);
+                        ImGui::TableSetupColumn("Durum", ImGuiTableColumnFlags_WidthFixed, 68.0f);
                         ImGui::TableSetupColumn("Seç", ImGuiTableColumnFlags_WidthFixed, 76.0f);
                         ImGui::TableHeadersRow();
 
@@ -7333,6 +7380,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ? c.detectedType
                                 : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
                             const bool isVol = (i < m_scanner.candVolatileFlags.size() && m_scanner.candVolatileFlags[i] != 0);
+                            const int8_t dir = (i < m_scanner.candPrevDir.size()) ? m_scanner.candPrevDir[i] : 0;
                             const bool insideLp =
                                 (m_playerBaseAddress != 0 && c.address >= m_playerBaseAddress &&
                                  (c.address - m_playerBaseAddress) < 0x10000ULL);
@@ -7349,10 +7397,15 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ImGui::Text("%u %s", c.rawUInt32, insideLp ? "[LP İçi]" : "");
                             }
                             ImGui::TableSetColumnIndex(2);
-                            ImGui::TextColored(
-                                isVol ? ImVec4(0.98f, 0.35f, 0.28f, 1.0f) : ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
-                                "%s",
-                                isVol ? "OYNAK!" : "Sabit");
+                            if (isVol) {
+                                ImGui::TextColored(ImVec4(0.98f, 0.35f, 0.28f, 1.0f), "OYNAK!");
+                            } else if (dir > 0) {
+                                ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "Doluyor");
+                            } else if (dir < 0) {
+                                ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.28f, 1.0f), "Düşüyor");
+                            } else {
+                                ImGui::TextColored(ImVec4(0.32f, 0.95f, 0.50f, 1.0f), "Sabit");
+                            }
                             ImGui::TableSetColumnIndex(3);
                             const bool sel = (m_wizard.selectedSpAddress == c.address);
                             if (sel) {

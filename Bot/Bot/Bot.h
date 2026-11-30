@@ -138,6 +138,7 @@ private:
         float targetF32 = 0.0f;
         uint32_t initialTargetU32 = 0;
         float initialTargetF32 = 0.0f;
+        char initialTargetInput[64] = "";
         M2BotLogic::ScanValueType activeScanType = M2BotLogic::ScanValueType::AutoIntAndFloat;
 
         std::vector<MemoryRegion> regions;
@@ -158,6 +159,7 @@ private:
         std::vector<uint8_t> candVolatileFlags;
         std::vector<uint32_t> candLastLiveU32;
         std::vector<uint16_t> candFlipCounts;
+        std::vector<int8_t> candPrevDir;
         std::vector<uint8_t> chunkBuffer;
         M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
@@ -166,6 +168,7 @@ private:
             candVolatileFlags.clear();
             candLastLiveU32.clear();
             candFlipCounts.clear();
+            candPrevDir.clear();
         }
 
         void ReleaseUnknownSnapshot() {
@@ -366,6 +369,7 @@ private:
         uint32_t hpProbeLastVal = 0;
         uint32_t hpProbeLiveVal = 0;
         uint16_t hpProbeFlipCount = 0;
+        int8_t hpProbePrevDir = 0;
         uint64_t hpProbeWindowStartMs = 0;
         uint64_t hpProbeLastTickMs = 0;
         bool hpProbeReadable = false;

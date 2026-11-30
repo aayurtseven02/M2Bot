@@ -1837,6 +1837,64 @@ void TestImage4RegressionFixes() {
     assert(M2BotLogic::IsWildHpStepJump(2908u, 57393u));
 }
 
+void TestImage5RegressionFixes() {
+    // 1. Integer target 2908 in AutoIntAndFloat / Wizard must NOT match 2907.4, 2907.5, 2907.9 (image-5.png)
+    const float tolAuto = M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::AutoIntAndFloat, 1.0f, true, true, false, 2908u);
+    assert(tolAuto <= 0.011f);
+
+    const float tolAdvFloat = M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::Float32, 1.0f, true, false, false, 2908u);
+    assert(std::abs(tolAdvFloat - 1.0f) < 1e-4f);
+
+    std::vector<uint8_t> mem(64, 0);
+    const float f2907_5 = 2907.5f;
+    const float f2907_4 = 2907.4f;
+    const float f2907_9 = 2907.9f;
+    const float f2908_0 = 2908.0f;
+    const uint32_t u2908 = 2908u;
+    std::memcpy(mem.data() + 0x04, &f2907_5, 4);
+    std::memcpy(mem.data() + 0x08, &f2907_4, 4);
+    std::memcpy(mem.data() + 0x0C, &f2907_9, 4);
+    std::memcpy(mem.data() + 0x10, &f2908_0, 4);
+    std::memcpy(mem.data() + 0x20, &u2908, 4);
+
+    std::vector<M2BotLogic::ScanCandidate> hits;
+    M2BotLogic::ScanBufferForCandidates(
+        0x09E34800ULL, mem.data(), mem.size(),
+        M2BotLogic::ScanValueType::AutoIntAndFloat,
+        2908u, 2908.0f, tolAuto, 0ULL, 0u, 1000u, hits, true, true);
+    assert(hits.size() == 2); // Only exact 2908.0f and UInt32 2908; 2907.4/2907.5/2907.9 rejected!
+
+    // 2. SortScanCandidatesForDisplay puts dynamic UInt32 first above Float32 & static matches
+    M2BotLogic::SortScanCandidatesForDisplay(hits, true);
+    assert(hits[0].detectedType == M2BotLogic::ScanValueType::UInt32 && hits[0].address == 0x09E34820ULL);
+    assert(hits[1].detectedType == M2BotLogic::ScanValueType::Float32 && hits[1].address == 0x09E34810ULL);
+
+    // 3. ExtractCandidateScalar decodes Float32 2908.0f -> 2908 (never raw IEEE-754 bits)
+    assert(M2BotLogic::ExtractCandidateScalar(hits[1], M2BotLogic::ScanValueType::Float32) == 2908ULL);
+    assert(M2BotLogic::ExtractCandidateScalar(hits[0], M2BotLogic::ScanValueType::UInt32) == 2908ULL);
+
+    // 4. BelowTarget rejects static floats near 2908 that didn't drop, while keeping real dropped/regen HP
+    M2BotLogic::ScanCandidate static2907_9{};
+    static2907_9.rawFloat = 2907.9f;
+    static2907_9.detectedType = M2BotLogic::ScanValueType::Float32;
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        static2907_9, M2BotLogic::ScanValueType::Float32, M2BotLogic::ScanCompareMode::BelowTarget,
+        0u, 2907.9f, 2908u, 2908.0f, 1.0f));
+
+    M2BotLogic::ScanCandidate realFloatHp{};
+    realFloatHp.rawFloat = 2908.0f;
+    realFloatHp.detectedType = M2BotLogic::ScanValueType::Float32;
+    assert(M2BotLogic::EvaluateScanCandidate(
+        realFloatHp, M2BotLogic::ScanValueType::Float32, M2BotLogic::ScanCompareMode::BelowTarget,
+        0u, 2740.0f, 2908u, 2908.0f, 1.0f));
+    realFloatHp.rawFloat = 2740.0f;
+    assert(M2BotLogic::EvaluateScanCandidate(
+        realFloatHp, M2BotLogic::ScanValueType::Float32, M2BotLogic::ScanCompareMode::BelowTarget,
+        0u, 2775.0f, 2908u, 2908.0f, 1.0f));
+}
+
 } // namespace
 
 int main() {
@@ -1856,6 +1914,7 @@ int main() {
     TestAutoHpDamageAndFallbackImprovements();
     TestNoIdleFalseLockOrBogusMaxHpSp();
     TestImage4RegressionFixes();
+    TestImage5RegressionFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

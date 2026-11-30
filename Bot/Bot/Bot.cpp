@@ -3026,7 +3026,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
     case ScannerState::ScanPhase::ExactFirst: {
         const float effTolerance =
             (m_scanner.autoHpMode && m_scanner.targetHasInt)
-                ? std::min(m_scanner.floatTolerance, 0.5f)
+                ? std::min(m_scanner.floatTolerance, 0.99f)
                 : m_scanner.floatTolerance;
         const ULONGLONG exactBudgetMs = m_scanner.autoHpMode ? 36ULL : kFrameBudgetMs;
         while (m_scanner.regionIdx < m_scanner.regions.size()) {
@@ -3117,11 +3117,16 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_scanner.regionOffset += advanced;
             m_scanner.bytesScanned += advanced;
 
-            if (m_scanner.autoHpMode && m_scanner.candidates.size() >= 600000) {
-                // Yuksek heap'teki gercek oyuncuya ulasmak icin hizasiz/16-bit fazlaligi buda
+            if (m_scanner.autoHpMode && m_scanner.candidates.size() >= 1200000) {
+                // Yuksek heap'teki gercek oyuncuya ulasmak icin once hizasiz, sonra 16-bit fazlaligi buda
                 std::erase_if(m_scanner.candidates, [](const M2BotLogic::ScanCandidate& c) {
-                    return (c.address & 0x3ULL) != 0ULL || c.detectedType == M2BotLogic::ScanValueType::UInt16;
+                    return (c.address & 0x3ULL) != 0ULL;
                 });
+                if (m_scanner.candidates.size() >= 1400000) {
+                    std::erase_if(m_scanner.candidates, [](const M2BotLogic::ScanCandidate& c) {
+                        return c.detectedType == M2BotLogic::ScanValueType::UInt16;
+                    });
+                }
                 if (m_scanner.candidates.size() >= 1600000) {
                     std::erase_if(m_scanner.candidates, [](const M2BotLogic::ScanCandidate& c) {
                         return c.isModuleStatic;
@@ -3425,16 +3430,19 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 break;
             }
 
+            auto trackReadBytes = [](M2BotLogic::ScanValueType t) -> uint64_t {
+                if (t == M2BotLogic::ScanValueType::Float64) return 8ULL;
+                if (t == M2BotLogic::ScanValueType::UInt16) return 2ULL;
+                return 4ULL;
+            };
             const size_t groupStart = m_wizard.autoCursor;
             const uint64_t readStart = m_wizard.autoTracks[groupStart].address;
-            uint64_t readEnd = readStart +
-                ((m_wizard.autoTracks[groupStart].detectedType == M2BotLogic::ScanValueType::Float64) ? 8ULL : 4ULL);
+            uint64_t readEnd = readStart + trackReadBytes(m_wizard.autoTracks[groupStart].detectedType);
             size_t groupEnd = groupStart + 1;
 
             while (groupEnd < m_wizard.autoTracks.size()) {
                 const auto& next = m_wizard.autoTracks[groupEnd];
-                const uint64_t itemEnd = next.address +
-                    ((next.detectedType == M2BotLogic::ScanValueType::Float64) ? 8ULL : 4ULL);
+                const uint64_t itemEnd = next.address + trackReadBytes(next.detectedType);
                 if (itemEnd <= readEnd) {
                     ++groupEnd;
                     continue;
@@ -3457,15 +3465,22 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     if (tr.eliminated) {
                         continue;
                     }
+                    const size_t needBytes = static_cast<size_t>(trackReadBytes(tr.detectedType));
                     const size_t off = static_cast<size_t>(tr.address - readStart);
-                    if (off + 4 <= batchLen) {
+                    if (off + needBytes <= batchLen) {
                         uint32_t u32 = 0;
                         float f32 = 0.0f;
                         double f64 = 0.0;
-                        std::memcpy(&u32, m_scanner.chunkBuffer.data() + off, sizeof(u32));
-                        std::memcpy(&f32, m_scanner.chunkBuffer.data() + off, sizeof(f32));
-                        if (tr.detectedType == M2BotLogic::ScanValueType::Float64 && (off + 8 <= batchLen)) {
-                            std::memcpy(&f64, m_scanner.chunkBuffer.data() + off, sizeof(f64));
+                        if (needBytes == 2u) {
+                            uint16_t u16 = 0;
+                            std::memcpy(&u16, m_scanner.chunkBuffer.data() + off, sizeof(u16));
+                            u32 = u16;
+                        } else {
+                            std::memcpy(&u32, m_scanner.chunkBuffer.data() + off, sizeof(u32));
+                            std::memcpy(&f32, m_scanner.chunkBuffer.data() + off, sizeof(f32));
+                            if (needBytes == 8u) {
+                                std::memcpy(&f64, m_scanner.chunkBuffer.data() + off, sizeof(f64));
+                            }
                         }
                         M2BotLogic::UpdateAutoHpTrackSample(tr, u32, f32, f64);
                     }
@@ -3478,12 +3493,16 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                         continue;
                     }
                     uint64_t raw8 = 0;
-                    const size_t readSz = (tr.detectedType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
+                    const size_t readSz = static_cast<size_t>(trackReadBytes(tr.detectedType));
                     if (memory.ReadBytes(tr.address, &raw8, readSz)) {
-                        uint32_t u32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
+                        uint32_t u32 = (readSz == 2u)
+                            ? static_cast<uint32_t>(raw8 & 0xFFFFULL)
+                            : static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
                         float f32 = 0.0f;
                         double f64 = 0.0;
-                        std::memcpy(&f32, &raw8, sizeof(f32));
+                        if (readSz >= 4u) {
+                            std::memcpy(&f32, &raw8, sizeof(f32));
+                        }
                         if (readSz == 8u) {
                             std::memcpy(&f64, &raw8, sizeof(f64));
                         }
@@ -3498,21 +3517,34 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             }
         }
 
-        // Bir tam tarama turu tamamlandi: ilk 2 sn kendi kendine oynayan parazit sayaclarini ele, adaylari puanla
+        // Bir tam tarama turu tamamlandi: istatistikleri topla, adaylari puanla, komsuluk sinyallerini ekle
         m_wizard.autoCursor = 0;
-        const uint64_t passElapsedMs = (nowMs >= m_wizard.autoStartMs) ? (nowMs - m_wizard.autoStartMs) : 0;
-        if (passElapsedMs <= 2000ULL) {
-            for (auto& tr : m_wizard.autoTracks) {
-                if (tr.eliminated) {
-                    continue;
-                }
-                const uint32_t flips = static_cast<uint32_t>(tr.decreaseCount) + static_cast<uint32_t>(tr.increaseCount);
-                if (flips >= 5u || (tr.increaseCount >= 2u && tr.decreaseCount == 0u)) {
-                    tr.eliminated = true;
-                }
+        size_t droppedTrackCount = 0;
+        size_t increasedOnlyTrackCount = 0;
+        size_t eliminatedTrackCount = 0;
+        for (const auto& tr : m_wizard.autoTracks) {
+            if (tr.eliminated) {
+                ++eliminatedTrackCount;
+            } else if (tr.decreaseCount > 0) {
+                ++droppedTrackCount;
+            } else if (tr.increaseCount > 0) {
+                ++increasedOnlyTrackCount;
             }
         }
         m_wizard.autoRanked = M2BotLogic::RankAutoHpTracks(m_wizard.autoTracks, 24);
+        {
+            char dv[192]{};
+            std::snprintf(
+                dv,
+                sizeof(dv),
+                "İzlenen: %zu | Düşen: %zu | Artan: %zu | Elenen: %zu | En iyi: %zu",
+                m_wizard.autoTracks.size(),
+                droppedTrackCount,
+                increasedOnlyTrackCount,
+                eliminatedTrackCount,
+                m_wizard.autoRanked.size());
+            m_wizard.diagValueSummary = dv;
+        }
         if (!m_wizard.autoRanked.empty()) {
             std::vector<uint8_t> neighBuf(0x1800, 0);
             for (auto& item : m_wizard.autoRanked) {
@@ -3661,15 +3693,18 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             } else {
                 CancelAutoHpDiscovery();
                 m_scanner.lastNarrowEmpty = true;
-                char msg[240]{};
+                char msg[280]{};
                 std::snprintf(
                     msg,
                     sizeof(msg),
                     wasSp
-                        ? "60 sn içinde %zu adreste (%u) SP düşüşü görülmedi. Skill basıp tekrar veya '3. Skill Bastım -> SP Bul' deneyin."
-                        : "60 sn içinde %zu adreste (%u) HP düşüşü görülmedi. Tarama başlarken hasar almayın; değer şifreliyse 'Bilinmeyen İlk -> Değişti' veya 'Yürüyerek X/Y Otonom' deneyin.",
+                        ? "60 sn içinde %zu adreste (%u) SP düşüşü görülmedi (Düşen:%zu Artan:%zu Elenen:%zu). Skill basıp tekrar veya '3. Skill Bastım -> SP Bul' deneyin."
+                        : "60 sn içinde %zu adreste (%u) HP düşüşü görülmedi (Düşen:%zu Artan:%zu Elenen:%zu). Değer şifreliyse 'Yürüyerek X/Y Otonom' veya 'Bilinmeyen İlk -> Değişti' deneyin.",
                     watchedCount,
-                    m_wizard.autoInitialTargetU32);
+                    m_wizard.autoInitialTargetU32,
+                    droppedTrackCount,
+                    increasedOnlyTrackCount,
+                    eliminatedTrackCount);
                 m_scanner.statusMessage = msg;
                 m_wizard.diagStageSummary = msg;
             }

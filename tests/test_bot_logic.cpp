@@ -1199,6 +1199,115 @@ void TestPointerChainMultiModuleAndVolatilityRules() {
     std::remove(modIniPath.c_str());
 }
 
+void TestAnalyticalOneShotDiscoveryEngine() {
+    // 1. FindPointerMatchesInBuffer with stride=4 catches 4-byte aligned 64-bit pointers + 0x8000 offsets
+    {
+        std::vector<uint8_t> buf(32, 0);
+        const uint64_t baseObj = 0x7FF620000000ULL;
+        // Place 64-bit pointer at +0x04 (4-byte aligned, NOT 8-byte aligned!) and at +0x0D (unaligned noise)
+        std::memcpy(buf.data() + 0x04, &baseObj, 8);
+        std::memcpy(buf.data() + 0x0D, &baseObj, 8);
+
+        const std::vector<uint64_t> targets = { baseObj + 0x6200ULL };
+        std::vector<M2BotLogic::PointerMatch> matches;
+        M2BotLogic::FindPointerMatchesInBuffer(
+            0x7FF610000000ULL, buf.data(), buf.size(), 8, targets, 0x8000ULL, 32, matches, 4);
+        assert(matches.size() == 1);
+        assert(matches[0].pointerAddress == 0x7FF610000004ULL);
+        assert(matches[0].offset == 0x6200ULL);
+    }
+
+    // 2. ScoreValueCandidateNeighborhood prefers real player struct (MaxHP + SP + X/Y) over bare value
+    {
+        std::vector<uint8_t> playerBuf(0x1000, 0);
+        const uint64_t bufBase = 0x20000000ULL;
+        const uint64_t hpAddr = bufBase + 0x500ULL;
+        const uint32_t hpVal = 2450u;
+        const uint32_t maxHpVal = 2872u;
+        const uint32_t spVal = 1140u;
+        const float px = 42150.0f;
+        const float py = 38420.0f;
+        std::memcpy(playerBuf.data() + 0x500, &hpVal, 4);
+        std::memcpy(playerBuf.data() + 0x504, &maxHpVal, 4);
+        std::memcpy(playerBuf.data() + 0x518, &spVal, 4);
+        std::memcpy(playerBuf.data() + 0x640, &px, 4);
+        std::memcpy(playerBuf.data() + 0x644, &py, 4);
+
+        const auto playerProf = M2BotLogic::ScoreValueCandidateNeighborhood(
+            hpAddr, hpVal, 0, bufBase, playerBuf.data(), playerBuf.size(), maxHpVal, spVal, false, true);
+        assert(playerProf.matchedUserMaxHp);
+        assert(playerProf.siblingMaxHpAddr == bufBase + 0x504ULL);
+        assert(playerProf.matchedUserSp);
+        assert(playerProf.siblingSpAddr == bufBase + 0x518ULL);
+        assert(playerProf.hasCoordPair);
+
+        std::vector<uint8_t> dummyBuf(0x200, 0);
+        std::memcpy(dummyBuf.data() + 0x100, &hpVal, 4);
+        const auto dummyProf = M2BotLogic::ScoreValueCandidateNeighborhood(
+            0x30000100ULL, hpVal, 0, 0x30000000ULL, dummyBuf.data(), dummyBuf.size(), maxHpVal, spVal, false, false);
+        assert(!dummyProf.matchedUserMaxHp && !dummyProf.matchedUserSp && !dummyProf.hasCoordPair);
+        assert(playerProf.analyticScore > dummyProf.analyticScore + 1500);
+    }
+
+    // 3. ScorePass1ObjectBase & ComputePointerChainComplexityScore prioritize Vtable + Multi-Ref + XY + MaxHP
+    {
+        const uint16_t vtableObjScore = M2BotLogic::ScorePass1ObjectBase(
+            0x20000100ULL, 0x500ULL, 4, 3, true, true, true);
+        const uint16_t strayOffsetScore = M2BotLogic::ScorePass1ObjectBase(
+            0x20000104ULL, 0x3800ULL, 4, 1, false, false, false);
+        assert(vtableObjScore > strayOffsetScore + 1500u);
+
+        M2BotLogic::PointerChainCandidate vtableCand{};
+        vtableCand.moduleRva = 0x123400ULL;
+        vtableCand.chainOffsets = { 0x10ULL };
+        vtableCand.structOffset = 0x500ULL;
+        vtableCand.verified = true;
+        vtableCand.baseStable = true;
+        vtableCand.valueStable = true;
+        vtableCand.hasVtable = true;
+        vtableCand.refCount = 3;
+        vtableCand.hasCoordPair = true;
+        vtableCand.hasSiblingMaxHp = true;
+
+        M2BotLogic::PointerChainCandidate noVtableCand = vtableCand;
+        noVtableCand.hasVtable = false;
+        noVtableCand.refCount = 1;
+        assert(M2BotLogic::ComputePointerChainComplexityScore(vtableCand) <
+               M2BotLogic::ComputePointerChainComplexityScore(noVtableCand));
+    }
+
+    // 4. DetectAutoStructHintsInBuffer immediately discovers MaxHP, SP, and X/Y around OffHP
+    {
+        std::vector<uint8_t> structBuf(0x1000, 0);
+        const uint32_t hp = 2450u;
+        const uint32_t maxHp = 2872u;
+        const uint32_t sp = 1140u;
+        const uint32_t maxSp = 1240u;
+        const float px = 42150.0f;
+        const float py = 38420.0f;
+        std::memcpy(structBuf.data() + 0x500, &hp, 4);
+        std::memcpy(structBuf.data() + 0x504, &maxHp, 4);
+        std::memcpy(structBuf.data() + 0x508, &sp, 4);
+        std::memcpy(structBuf.data() + 0x50C, &maxSp, 4);
+        std::memcpy(structBuf.data() + 0x620, &px, 4);
+        std::memcpy(structBuf.data() + 0x624, &py, 4);
+
+        const auto hints = M2BotLogic::DetectAutoStructHintsInBuffer(
+            structBuf.data(), structBuf.size(), 0x500ULL, 0, hp, maxHp, sp);
+        assert(hints.foundXY && hints.offPosX == 0x620ULL && hints.offPosY == 0x624ULL);
+        assert(hints.foundMaxHp && hints.offMaxHP == 0x504ULL && hints.sampleMaxHp == maxHp);
+        assert(hints.foundSP && hints.offMP == 0x508ULL && hints.sampleMP == sp);
+    }
+
+    // 5. ShouldMarkVerifyValueVolatile allows rapid combat changes when struct evidence (XY/MaxHP) exists,
+    // while still rejecting wild multi-entity jumps
+    {
+        assert(!M2BotLogic::ShouldMarkVerifyValueVolatile(4u, 5u, false, true, false, true));
+        assert(M2BotLogic::ShouldMarkVerifyValueVolatile(4u, 5u, false, true, false, false));
+        assert(M2BotLogic::ShouldMarkVerifyValueVolatile(2u, 3u, true, true, false, true));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1212,6 +1321,7 @@ int main() {
     TestSpManaDetectionAndOffsets();
     TestAutoHpAlignedScanAndSingleDropFallback();
     TestPointerChainMultiModuleAndVolatilityRules();
+    TestAnalyticalOneShotDiscoveryEngine();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

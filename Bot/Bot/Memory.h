@@ -4,6 +4,7 @@
 #endif
 #include <Windows.h>
 #include <TlHelp32.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
@@ -300,6 +301,60 @@ public:
             }
         }
         return 0;
+    }
+
+    bool IsInsideAnyGameModule(uint64_t address, bool includeGameDlls = true) const noexcept {
+        if (m_moduleBase != 0 && m_moduleSize != 0 &&
+            address >= m_moduleBase && address < (m_moduleBase + static_cast<uint64_t>(m_moduleSize))) {
+            return true;
+        }
+        if (!includeGameDlls) {
+            return false;
+        }
+        for (const auto& mod : m_cachedModules) {
+            if (!mod.isMainModule && !mod.isSystemModule &&
+                mod.base != 0 && mod.size != 0 &&
+                address >= mod.base && address < (mod.base + static_cast<uint64_t>(mod.size))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::vector<MemoryRegion> QueryStaticModuleRegions(bool includeGameDlls, bool includeReadOnly = true) const {
+        std::vector<MemoryRegion> outRegs;
+        if (!IsAttached() || m_moduleBase == 0 || m_moduleSize == 0) {
+            return outRegs;
+        }
+        const auto allRegs = QueryReadableRegions(!includeReadOnly);
+        auto addModuleRange = [&](uint64_t mBase, uint32_t mSize) {
+            if (mBase == 0 || mSize == 0) {
+                return;
+            }
+            const uint64_t mEnd = mBase + static_cast<uint64_t>(mSize);
+            bool added = false;
+            for (const auto& r : allRegs) {
+                const uint64_t rEnd = r.baseAddress + static_cast<uint64_t>(r.size);
+                const uint64_t clipStart = std::max(r.baseAddress, mBase);
+                const uint64_t clipEnd = std::min(rEnd, mEnd);
+                if (clipEnd > clipStart) {
+                    outRegs.push_back({ clipStart, static_cast<size_t>(clipEnd - clipStart), r.isWritable });
+                    added = true;
+                }
+            }
+            if (!added) {
+                outRegs.push_back({ mBase, static_cast<size_t>(mSize), false });
+            }
+        };
+        addModuleRange(m_moduleBase, m_moduleSize);
+        if (includeGameDlls) {
+            for (const auto& mod : m_cachedModules) {
+                if (!mod.isMainModule && !mod.isSystemModule) {
+                    addModuleRange(mod.base, mod.size);
+                }
+            }
+        }
+        return outRegs;
     }
     const ModuleFingerprint& GetFingerprint() const noexcept { return m_fingerprint; }
     DWORD GetPid() const noexcept { return m_pid; }

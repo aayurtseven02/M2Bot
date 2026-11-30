@@ -166,29 +166,54 @@ private:
         }
     };
 
+    struct PointerTargetSpec {
+        uint64_t address = 0;
+        int valueType = 0;
+        uint64_t siblingMaxHpAddr = 0;
+        int analyticScore = 0;
+    };
+
+    struct Pass1Cluster {
+        uint64_t pointedBase = 0;
+        uint64_t ptrAddress = 0;
+        uint64_t structOffset = 0;
+        int32_t rootTargetIdx = 0;
+        uint16_t refCount = 1;
+        uint16_t objectScore = 0;
+        bool hasVtable = false;
+        bool hasCoordPair = false;
+        bool hasSiblingMaxHp = false;
+    };
+
     struct PointerScannerState {
-        static constexpr size_t kMaxFrontier1 = 32768;
+        static constexpr size_t kMaxFrontier1 = 65536;
+        static constexpr size_t kMaxPass2Targets = 8192;
         static constexpr size_t kMaxFrontier2 = 65536;
         static constexpr size_t kMaxFrontier3 = 65536;
-        static constexpr size_t kMaxChainResults = 6000;
+        static constexpr size_t kMaxFrontier4 = 65536;
+        static constexpr size_t kMaxChainResults = 8000;
 
         enum class Phase {
             Idle = 0,
             Pass1 = 1,
-            Pass2 = 2,
-            Pass3 = 3,
-            Pass4 = 4,
-            VerifyStability = 5
+            AnalyzePass1 = 2,
+            Pass2 = 3,
+            Pass3 = 4,
+            Pass4 = 5,
+            Pass5 = 6,
+            VerifyStability = 7
         };
 
         char targetAddressInput[32] = "";
         uint64_t targetAddress = 0;
-        int maxStructOffset = 0x2000;
+        int maxStructOffset = 0x4000;
         int maxChainOffset = 0x1000;
-        int maxDepth = 3; // 1, 2, 3 or 4
+        int maxDepth = 3; // 1..5
+        int activeDepth = 3;
         int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset, 2 = CoordBase, 3 = ManaBase + OffMP
         bool includeGameDlls = true;
         bool autoEscalatedDepth = false;
+        bool autoExpandedOffset = false;
 
         Phase phase = Phase::Idle;
         bool scanning = false;
@@ -205,11 +230,21 @@ private:
         std::vector<uint16_t> verifyReversals;
         std::vector<uint8_t> verifyWildJumps;
 
+        std::vector<PointerTargetSpec> targetSpecs;
         std::vector<uint64_t> sortedTargets;
         std::vector<size_t> targetToFrontierIdx;
+        std::vector<Pass1Cluster> pass1Clusters;
+        size_t analyzePass1Cursor = 0;
+        size_t pass1RawMatches = 0;
+        size_t pass1UniqueBases = 0;
+        size_t pass1VtableBases = 0;
+        size_t pass1FilteredTargets = 0;
+        size_t lastRawChainsFound = 0;
+        size_t lastStableChainsFound = 0;
         std::vector<M2BotLogic::PointerFrontierNode> frontier1;
         std::vector<M2BotLogic::PointerFrontierNode> frontier2;
         std::vector<M2BotLogic::PointerFrontierNode> frontier3;
+        std::vector<M2BotLogic::PointerFrontierNode> frontier4;
         std::vector<M2BotLogic::PointerChainCandidate> results;
         std::vector<M2BotLogic::PointerMatch> passMatches;
         std::vector<uint8_t> chunkBuffer;
@@ -254,6 +289,9 @@ private:
         Phase phase = Phase::Idle;
         bool scanning = false;
         bool showWalkFinder = false;
+        bool autoWalkActive = false;
+        int autoWalkStage = 0; // 0=idle, 1=wait walk 4s, 2=wait static 1.5s, 3=batch ptr
+        uint64_t autoWalkStageStartMs = 0;
         uint64_t selectedPairAddress = 0;
         std::vector<MemoryRegion> regions;
         size_t regionIdx = 0;
@@ -274,10 +312,15 @@ private:
         uint64_t selectedHpAddress = 0;
         uint64_t autoMaxHpAddress = 0;
         uint32_t autoInitialTargetU32 = 0;
+        uint32_t userMaxHpHint = 0;
+        uint32_t userSpHint = 0;
         int autoDiscoveryKind = 0; // 0 = HP (LocalPlayer), 1 = SP/Mana (ManaBase/OffMP)
         bool showSpFinder = false;
+        char maxHpInput[64] = "";
         char spValueInput[64] = "100";
+        char optionalSpInput[64] = "";
         bool autoPipelineActive = false;
+        bool autoBatchPtrMode = false;
         size_t autoCandidateIdx = 0;
         size_t autoMaxRawChainsSeen = 0;
         bool hasFallbackChain = false;
@@ -289,6 +332,10 @@ private:
         uint64_t autoStartMs = 0;
         uint64_t autoFirstSignalMs = 0;
         uint64_t autoFirstDropAnyMs = 0;
+        bool autoStructProbeActive = false;
+        uint64_t autoStructStartMs = 0;
+        uint64_t autoStructLastProbeMs = 0;
+        bool autoEntityQueued = false;
         uint64_t hpProbeAddr = 0;
         uint32_t hpProbeLastVal = 0;
         uint32_t hpProbeLiveVal = 0;
@@ -298,10 +345,21 @@ private:
         bool hpProbeReadable = false;
         bool hpProbeVolatile = false;
         bool hpProbeHasLast = false;
+        uint64_t profLastSampleMs = 0;
+        size_t profCandidateCountSnapshot = 0;
+        int profRound = 0;
+        size_t diagTotalExactMatches = 0;
+        size_t diagStableCands = 0;
+        size_t diagVolatileRejected = 0;
+        std::string diagStageSummary;
+        std::string diagValueSummary;
+        std::string diagPointerSummary;
+        std::string diagStructSummary;
         M2BotLogic::CooldownTimer autoWatchTimer;
         std::vector<M2BotLogic::AutoHpTrack> autoTracks;
         std::vector<M2BotLogic::AutoHpScoredCandidate> autoRanked;
         std::vector<M2BotLogic::AutoHpScoredCandidate> autoBackupCandidates;
+        std::vector<M2BotLogic::CandidateAnalyticalProfile> candidateProfiles;
         std::string statusMessage;
 
         void ReleaseAutoTracks() {
@@ -356,6 +414,9 @@ private:
     void RefreshTopScanCandidates(const MemoryManager& memory, uint64_t nowMs);
 
     void StartPointerScan(const MemoryManager& memory, uint64_t targetAddr, int assignPurpose);
+    void StartMultiPointerScan(const MemoryManager& memory,
+                               std::vector<PointerTargetSpec> targets,
+                               int assignPurpose);
     void ResetPointerScan();
     void StepPointerScan(const MemoryManager& memory, uint64_t nowMs);
     void ApplyPointerChainAsLocalPlayer(const MemoryManager& memory,
@@ -369,8 +430,12 @@ private:
     void StartCoordPairFirstScan(const MemoryManager& memory);
     void StartCoordPairNarrowScan();
     void StartCoordPairStaticFilter();
+    void StartAutonomousWalkDiscovery(const MemoryManager& memory);
     void ResetCoordPairScan();
     void StepCoordPairScan(const MemoryManager& memory, uint64_t nowMs);
+    void StepAutonomousOrchestration(const MemoryManager& memory, uint64_t nowMs);
+    void StepCandidateProfiler(const MemoryManager& memory, uint64_t nowMs);
+    void RunImmediateAutoStructAnalysis(const MemoryManager& memory);
     void ResetTelemetryStabilityStats() noexcept;
 
     uint64_t GetPlayerCoordBase() const noexcept {

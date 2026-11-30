@@ -744,8 +744,13 @@ struct PointerMatch {
 
 struct PointerFrontierNode {
     uint64_t ptrAddress = 0;
+    uint64_t pointedBase = 0;
     uint64_t offsetToChild = 0;
     int32_t childIndex = -1;
+    int32_t rootTargetIdx = 0;
+    uint16_t refCount = 1;
+    uint16_t objectScore = 0;
+    bool hasVtable = false;
 };
 
 struct PointerChainCandidate {
@@ -763,6 +768,28 @@ struct PointerChainCandidate {
     uint16_t stabilityHits = 0;
     uint16_t valueChanges = 0;
     std::string moduleName; // Bos = ana .exe modulu, dolu = ikincil oyun DLL'i (or. GameLib.dll)
+    uint64_t targetAddress = 0;
+    int valueType = 0;
+    uint16_t refCount = 1;
+    bool hasVtable = false;
+};
+
+struct CandidateAnalyticalProfile {
+    uint64_t address = 0;
+    bool probed = false;
+    bool readable = true;
+    bool selfVolatile = false;
+    bool hasSiblingMaxHp = false;
+    bool matchedUserMaxHp = false;
+    bool matchedUserSp = false;
+    bool hasCoordPair = false;
+    bool hasVtableBase = false;
+    bool hasStaticOrHeapPtr = false;
+    uint64_t siblingMaxHpAddr = 0;
+    uint64_t siblingSpAddr = 0;
+    uint64_t siblingMaxSpAddr = 0;
+    uint32_t liveVal = 0;
+    int analyticScore = 0;
 };
 
 struct PlayerStructSuggestion {
@@ -1131,17 +1158,19 @@ inline void FindPointerMatchesInBuffer(uint64_t bufferBaseAddress,
                                        const std::vector<uint64_t>& sortedTargets,
                                        uint64_t maxOffset,
                                        size_t maxMatches,
-                                       std::vector<PointerMatch>& outMatches) {
+                                       std::vector<PointerMatch>& outMatches,
+                                       size_t stride = 4) {
     if (!data || (pointerSize != 4 && pointerSize != 8) || size < pointerSize ||
         sortedTargets.empty() || outMatches.size() >= maxMatches) {
         return;
     }
 
+    const size_t step = (stride == 4 || stride == 8) ? stride : 4u;
     const uint64_t minTarget = sortedTargets.front();
     const uint64_t maxTarget = sortedTargets.back();
     const size_t limit = size - pointerSize + 1;
 
-    for (size_t off = 0; off < limit; off += pointerSize) {
+    for (size_t off = 0; off < limit; off += step) {
         uint64_t val = 0;
         if (pointerSize == 4) {
             uint32_t v32 = 0;
@@ -1208,6 +1237,12 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     if (!cand.moduleName.empty()) {
         score += 300000ULL;
     }
+    if (cand.structOffset > 0 && !cand.hasVtable) {
+        score += 900000ULL;
+    }
+    if (cand.refCount <= 1u) {
+        score += 80000ULL;
+    }
     if (!cand.hasSiblingMaxHp) {
         score += 2500000ULL;
     }
@@ -1241,14 +1276,60 @@ inline bool ShouldMarkVerifyValueVolatile(uint16_t reversals,
                                           uint16_t valueChanges,
                                           bool sawWildJump,
                                           bool isHpOrSp,
-                                          bool isCoord) noexcept {
+                                          bool isCoord,
+                                          bool hasStructEvidence = false) noexcept {
     if (isHpOrSp) {
+        if (hasStructEvidence) {
+            return sawWildJump;
+        }
         return reversals >= 4u || (reversals >= 3u && sawWildJump);
     }
     if (isCoord) {
         return false;
     }
     return valueChanges >= 3u;
+}
+
+inline uint16_t ScorePass1ObjectBase(uint64_t baseAddr,
+                                     uint64_t structOffset,
+                                     size_t pointerSize,
+                                     uint16_t refCount,
+                                     bool hasVtable,
+                                     bool hasCoordPair,
+                                     bool hasSiblingMaxHp) noexcept {
+    uint32_t score = 100u;
+    const uint64_t alignMask = (pointerSize == 8) ? 7ULL : 3ULL;
+    if ((baseAddr & alignMask) == 0ULL) {
+        score += 120u;
+    }
+    if ((structOffset & 3ULL) == 0ULL) {
+        score += 80u;
+    }
+    if (structOffset <= 0x200ULL) {
+        score += 320u;
+    } else if (structOffset <= 0x1000ULL) {
+        score += 220u;
+    } else if (structOffset <= 0x2000ULL) {
+        score += 120u;
+    } else if (structOffset <= 0x4000ULL) {
+        score += 40u;
+    }
+    if (hasVtable) {
+        score += 650u;
+    }
+    if (refCount >= 2u) {
+        score += static_cast<uint32_t>(std::min<uint16_t>(refCount, 8u)) * 120u;
+    }
+    if (hasCoordPair) {
+        score += 550u;
+    }
+    if (hasSiblingMaxHp) {
+        score += 450u;
+    }
+    if (structOffset > 0x2000ULL && !hasVtable && refCount < 2u && !hasCoordPair && !hasSiblingMaxHp) {
+        score = (score > 80u) ? (score - 80u) : 10u;
+    }
+    return static_cast<uint16_t>(std::min<uint32_t>(score, 65000u));
 }
 
 inline bool HasValidCoordPairInBuffer(const uint8_t* data, size_t size) noexcept {
@@ -1269,6 +1350,255 @@ inline bool HasValidCoordPairInBuffer(const uint8_t* data, size_t size) noexcept
         }
     }
     return false;
+}
+
+inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
+    uint64_t candidateAddr,
+    uint32_t liveVal,
+    int hpValueType,
+    uint64_t bufBase,
+    const uint8_t* bufData,
+    size_t bufSize,
+    uint32_t userMaxHp = 0,
+    uint32_t userSp = 0,
+    bool selfVolatile = false,
+    bool hasStaticOrHeapPtr = false) noexcept {
+    CandidateAnalyticalProfile prof{};
+    prof.address = candidateAddr;
+    prof.probed = true;
+    prof.readable = (bufData != nullptr && bufSize >= 4);
+    prof.liveVal = liveVal;
+    prof.selfVolatile = selfVolatile;
+    prof.hasStaticOrHeapPtr = hasStaticOrHeapPtr;
+
+    int score = 100;
+    if ((candidateAddr & 0x3ULL) == 0ULL) {
+        score += 120;
+    } else {
+        score -= 220;
+    }
+    if (selfVolatile) {
+        score -= 900;
+    } else {
+        score += 280;
+    }
+    if (hasStaticOrHeapPtr) {
+        score += 350;
+    }
+
+    if (bufData && bufSize >= 4 && candidateAddr >= bufBase && candidateAddr < (bufBase + bufSize)) {
+        const size_t valBytes = HpEncodingByteSize(hpValueType);
+        const size_t stepBytes = (hpValueType == 2) ? 2u : 4u;
+        const size_t selfOff = static_cast<size_t>(candidateAddr - bufBase);
+
+        // 1. ±128 bayt icinde MaxHP / SP eslesmesi ara
+        const size_t nearStart = (selfOff > 128u) ? (selfOff - 128u) : 0u;
+        const size_t nearEnd = std::min(bufSize, selfOff + 128u + valBytes);
+        uint64_t bestMaxDist = 9999u;
+        uint64_t bestSpDist = 9999u;
+        for (size_t off = nearStart; off + valBytes <= nearEnd; off += stepBytes) {
+            if (off == selfOff) {
+                continue;
+            }
+            uint32_t sib = 0;
+            if (!DecodeHpFromBytes(bufData + off, valBytes, hpValueType, sib)) {
+                continue;
+            }
+            const uint64_t dist = (off > selfOff) ? (off - selfOff) : (selfOff - off);
+            if (userMaxHp > 0 && sib == userMaxHp && sib >= liveVal) {
+                if (!prof.matchedUserMaxHp || dist < bestMaxDist) {
+                    prof.matchedUserMaxHp = true;
+                    prof.hasSiblingMaxHp = true;
+                    prof.siblingMaxHpAddr = bufBase + off;
+                    bestMaxDist = dist;
+                }
+            } else if (!prof.matchedUserMaxHp && liveVal >= 30u &&
+                       sib >= liveVal && sib <= 50000000u &&
+                       static_cast<uint64_t>(sib) <= std::max<uint64_t>(static_cast<uint64_t>(liveVal) * 5ULL, 10000ULL)) {
+                if (!prof.hasSiblingMaxHp || dist < bestMaxDist) {
+                    prof.hasSiblingMaxHp = true;
+                    prof.siblingMaxHpAddr = bufBase + off;
+                    bestMaxDist = dist;
+                }
+            }
+            if (userSp > 0 && sib == userSp && (bufBase + off) != prof.siblingMaxHpAddr) {
+                if (!prof.matchedUserSp || dist < bestSpDist) {
+                    prof.matchedUserSp = true;
+                    prof.siblingSpAddr = bufBase + off;
+                    bestSpDist = dist;
+                }
+            }
+        }
+
+        // ±256 bayt icinde SP aramasi (eger ±128 icinde bulunamadiysa)
+        if (userSp > 0 && !prof.matchedUserSp) {
+            const size_t spStart = (selfOff > 256u) ? (selfOff - 256u) : 0u;
+            const size_t spEnd = std::min(bufSize, selfOff + 256u + valBytes);
+            for (size_t off = spStart; off + valBytes <= spEnd; off += stepBytes) {
+                if (off == selfOff || (bufBase + off) == prof.siblingMaxHpAddr) {
+                    continue;
+                }
+                uint32_t sib = 0;
+                if (DecodeHpFromBytes(bufData + off, valBytes, hpValueType, sib) && sib == userSp) {
+                    prof.matchedUserSp = true;
+                    prof.siblingSpAddr = bufBase + off;
+                    break;
+                }
+            }
+        }
+
+        if (prof.matchedUserMaxHp) {
+            score += (bestMaxDist <= 16u) ? 720 : 620;
+        } else if (prof.hasSiblingMaxHp) {
+            score += (bestMaxDist <= 16u) ? 400 : 320;
+        }
+        if (prof.matchedUserSp) {
+            score += 560;
+        }
+
+        // 2. Genis cevrede gecerli (X, Y) koordinat cifti var mi?
+        if (HasValidCoordPairInBuffer(bufData, bufSize)) {
+            prof.hasCoordPair = true;
+            score += 450;
+        }
+    }
+
+    prof.analyticScore = score;
+    return prof;
+}
+
+inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
+    const uint8_t* data,
+    size_t size,
+    uint64_t knownOffHp,
+    int hpValueType,
+    uint32_t knownHpVal,
+    uint32_t hintMaxHp = 0,
+    uint32_t hintSp = 0) noexcept {
+    PlayerStructSuggestion out{};
+    if (!data || size < 16) {
+        return out;
+    }
+
+    // 1. Tek temiz (X, Y) koordinat ciftini ara
+    int coordCount = 0;
+    uint64_t bestCoordOff = 0;
+    float bestX = 0.0f;
+    float bestY = 0.0f;
+    int bestCoordScore = -1;
+    for (size_t off = 0; off + 8 <= size && off <= 0x3000u; off += 4) {
+        float fx = 0.0f;
+        float fy = 0.0f;
+        uint32_t rx = 0;
+        uint32_t ry = 0;
+        std::memcpy(&fx, data + off, sizeof(fx));
+        std::memcpy(&fy, data + off + 4, sizeof(fy));
+        std::memcpy(&rx, data + off, sizeof(rx));
+        std::memcpy(&ry, data + off + 4, sizeof(ry));
+        if (!IsLikelyValidCoordFloatPair(fx, fy, rx, ry)) {
+            continue;
+        }
+        ++coordCount;
+        int sc = 100;
+        if (off >= 0x40u && off <= 0x1000u) sc += 120;
+        if (std::abs(fx) >= 5000.0f && std::abs(fy) >= 5000.0f) sc += 80;
+        if (sc > bestCoordScore) {
+            bestCoordScore = sc;
+            bestCoordOff = static_cast<uint64_t>(off);
+            bestX = fx;
+            bestY = fy;
+        }
+    }
+    if (coordCount >= 1 && coordCount <= 3) {
+        out.foundXY = true;
+        out.offPosX = bestCoordOff;
+        out.offPosY = bestCoordOff + 4ULL;
+        out.sampleX = bestX;
+        out.sampleY = bestY;
+    }
+
+    // 2. OffMaxHP (knownOffHp +/- 0x80 icinde)
+    if (knownOffHp < size) {
+        const size_t valBytes = HpEncodingByteSize(hpValueType);
+        const size_t stepBytes = (hpValueType == 2) ? 2u : 4u;
+        const size_t hpOff = static_cast<size_t>(knownOffHp);
+        const size_t lo = (hpOff > 0x80u) ? (hpOff - 0x80u) : 0u;
+        const size_t hi = std::min(size, hpOff + 0x80u + valBytes);
+        int bestMaxSc = -1;
+        for (size_t off = lo; off + valBytes <= hi; off += stepBytes) {
+            if (off == hpOff || (out.foundXY && (off == out.offPosX || off == out.offPosY))) {
+                continue;
+            }
+            uint32_t v = 0;
+            if (!DecodeHpFromBytes(data + off, valBytes, hpValueType, v) || v < 50u || v > 50000000u) {
+                continue;
+            }
+            if (knownHpVal > 0 && (v < knownHpVal || static_cast<uint64_t>(v) > static_cast<uint64_t>(knownHpVal) * 5ULL)) {
+                continue;
+            }
+            const size_t dist = (off > hpOff) ? (off - hpOff) : (hpOff - off);
+            int sc = (dist <= 8u) ? 300 : ((dist <= 24u) ? 200 : 100);
+            if (hintMaxHp > 0) {
+                if (v != hintMaxHp) {
+                    continue;
+                }
+                sc += 600;
+            } else if (knownHpVal > 0 && v == knownHpVal && dist <= 16u) {
+                sc += 180;
+            }
+            if (sc > bestMaxSc) {
+                bestMaxSc = sc;
+                out.foundMaxHp = true;
+                out.offMaxHP = static_cast<uint64_t>(off);
+                out.sampleMaxHp = v;
+            }
+        }
+
+        // 3. Eger kullanici SP ipucu verdiyse OffMP + OffMaxMP bul
+        if (hintSp > 0) {
+            const size_t spLo = (hpOff > 0x100u) ? (hpOff - 0x100u) : 0u;
+            const size_t spHi = std::min(size, hpOff + 0x100u + valBytes);
+            int bestSpSc = -1;
+            for (size_t off = spLo; off + valBytes <= spHi; off += stepBytes) {
+                if (off == hpOff || (out.foundMaxHp && off == out.offMaxHP) ||
+                    (out.foundXY && (off == out.offPosX || off == out.offPosY))) {
+                    continue;
+                }
+                uint32_t v = 0;
+                if (!DecodeHpFromBytes(data + off, valBytes, hpValueType, v) || v != hintSp) {
+                    continue;
+                }
+                const size_t dist = (off > hpOff) ? (off - hpOff) : (hpOff - off);
+                int sc = (dist <= 32u) ? 300 : 150;
+                uint64_t maxMpOff = 0;
+                uint32_t maxMpVal = 0;
+                const size_t sibLo = (off > 0x20u) ? (off - 0x20u) : 0u;
+                const size_t sibHi = std::min(size, off + 0x20u + valBytes);
+                for (size_t sOff = sibLo; sOff + valBytes <= sibHi; sOff += stepBytes) {
+                    if (sOff == off || sOff == hpOff || (out.foundMaxHp && sOff == out.offMaxHP)) {
+                        continue;
+                    }
+                    uint32_t sv = 0;
+                    if (DecodeHpFromBytes(data + sOff, valBytes, hpValueType, sv) &&
+                        sv >= v && sv <= std::max<uint32_t>(v * 5u, 100000u)) {
+                        maxMpOff = static_cast<uint64_t>(sOff);
+                        maxMpVal = sv;
+                        sc += 250;
+                        break;
+                    }
+                }
+                if (sc > bestSpSc) {
+                    bestSpSc = sc;
+                    out.foundSP = true;
+                    out.offMP = static_cast<uint64_t>(off);
+                    out.offMaxMP = maxMpOff;
+                    out.sampleMP = v;
+                    out.sampleMaxMP = maxMpVal;
+                }
+            }
+        }
+    }
+    return out;
 }
 
 inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructInspectRow>& rows,

@@ -12,7 +12,7 @@
 ### Arayüz Genel Önizlemesi
 
 ![M2Bot Arayüz Genel Önizlemesi](m2bot_ui_preview.png)
-*(Soldan sağa: `Kontrol`, etkileşimli `Radar & Teleport` ve dahili `Tarayıcı & Yapı İnceleyici` sekmeleri)*
+*(Soldan sağa: `Kontrol`, yeni 4 adımlı `Tarayıcı -> Kolay Sihirbaz` ve `Gelişmiş Değer + Pointer Zinciri Tarayıcı` sekmeleri)*
 
 ---
 
@@ -42,7 +42,9 @@ M2Bot/
 ├── docs/images/                # Sekme bazlı arayüz ekran görüntüleri
 │   ├── tab_kontrol.png
 │   ├── tab_radar.png
-│   ├── tab_tarayici.png
+│   ├── tab_tarayici.png        # 4 adımlı Kolay Ofset Sihirbazı
+│   ├── tab_tarayici_gelismis.png # Değer + Bilinmeyen İlk + 3-seviye Pointer Tarayıcı
+│   ├── tab_yapi.png            # Snapshot karşılaştırmalı Yapı İnceleyici
 │   └── tab_ofsetler.png
 ├── tests/
 │   └── test_bot_logic.cpp      # Saf C++20 otomasyon, scanner, profil ve INI birim testleri
@@ -67,9 +69,10 @@ M2Bot/
 * **PE Parmak İziyle Otomatik İstemci Profili (`Offsets.h` + `Memory.h`):**
   * Bağlanılan oyun istemcisinin PE başlığından `TimeDateStamp` + `SizeOfImage` bilgisini okuyarak benzersiz istemci kimliği üretir (ör. `65A1B2C3_01234000`).
   * `profiles/<surec>_<timestamp>_<size>.ini` dosyası mevcutsa bağlantı anında ofsetleri **otomatik yükler**.
-* **Dahili Değer Tarayıcı & Yapı İnceleyici (`Tarayıcı` Sekmesi):**
-  * Harici program açmadan `UInt32` (HP, MaxHP, MP, VID) ve `Float32` (PosX, PosY) taraması (`Tam`, `Değişti`, `Aynı`, `Arttı`, `Azaldı`) yapar.
-  * Ana modül içindeki statik adresleri yeşil vurgular (`+0xRVA`), tek tıkla **`LP`** (`LocalPlayer`), **`EL`** (`EntityListBase`) veya Yapı İnceleyici üzerinden **`HP`**, **`Max`**, **`MP`**, **`X`**, **`Y`**, **`VID`** ataması yapar.
+* **Sıfır Bilgiyle Adım Adım Ofset Bulma Aracı (`Tarayıcı` Sekmesi):**
+  * **Kolay Sihirbaz (`Kolay Sihirbaz` alt sekmesi):** Hiç bellek veya tersine mühendislik bilgisi olmayan kullanıcılar için 4 adımlı rehberli akış: *(1)* HP bul → *(2)* **3-seviyeli otomatik Pointer Zinciri Tarayıcı** ile statik `LocalPlayer + PlayerChain + OffHP` bul → *(3)* **Snapshot / Hareket Yakalayıcı** ile sadece karakteri yürüterek `X`, `Y`, `MaxHP`, `VID`, `MP` ofsetlerini tek tıkla ata → *(4)* **`EntityListBase` Otomatik Bulucu** (isteğe bağlı 1 seviye yönetici işaretçisi + `EntityListChain` dahil) ile canavar listesini otomatik bulup kaydet.
+  * **Gelişmiş Tarayıcı (`Gelişmiş Tarayıcı` alt sekmesi):** `2.000.000` aday kapasiteli `UInt32` / `Float32` tarayıcı, **"Bilinmeyen İlk" (Unknown Initial Value)** anlık görüntü (256 MB'a kadar) taraması ve bağımsız `1–3` seviyeli statik pointer zinciri bulucu (`LocalPlayer` / `TargetVIDOffset` atamalı).
+  * **Yapı İnceleyici (`Yapı İnceleyici` alt sekmesi):** `512 / 1024 / 2048 B` yapı inceleme, **Snapshot Al + Değişim / X-Y Adayı / HP Adayı / Hız (~1.0)** filtreleri ve `[+]` menüsüyle tüm ofsetlere (`OffMP`, `OffMaxMP`, `OffType`, `OffIsDead`, `OffAttackSpeed`, `OffWallhack`) tek tıkla atama.
 * **Tam Kapsamlı Otomasyon Özellikleri (`BotLogic.h` + `Bot.cpp`):**
   * **Oto Kasma (`autoFarm`) + Hedef Önceliği:** Canavar, Metin Taşı ve Boss hedeflerini filtreler; `En Yakın`, `Önce Metin Taşı`, `Önce Boss`, `Önce Metin & Boss` önceliği sunar ve isteğe bağlı hedefe adım adım yaklaşır.
   * **Toplu Çekme & Alan İçi Çoklu Vuruş (AoE):** Yarıçap içindeki mobları karakterin önüne toplar (Metin taşları hariç tutulabilir) ve `Etki Alanı Yarıçapı` içindeki tüm hedefler arasında `TargetVID` kilitlemesini döngüyle kaydırarak toplu vuruş sağlar.
@@ -98,7 +101,7 @@ M2Bot/
      * **Pot Bitiş Koruması (`PotionDepletionTracker`):** Her HP potu denemesinde önceki HP ile karşılaştırma yapılır. Ardışık `Boş Pot Deneme Limiti` kadar artmama tespit edilirse `outOfPots = true` olur ve saldırı durdurulur.
    * `ProcessMemoryMods`: `Wallhack` ve `Vuruş Hızı` ofsetleri aktifse uygular, kapatıldığında eski/varsayılan değerini belleğe geri yazar.
    * `ProcessAutomation`: Potlar, AoE/tekli `TargetVID` kilitleme + saldırı, alan toplama, 4 slotlu skill rotasyonu ve oto mesaj sırayla çalıştırılır.
-   * `StepValueScan`: Değer tarayıcı açıksa UI donmasın diye her karede en fazla **12 ms** bütçe kullanarak 1 MB bloklar halinde artımlı tarama yapar.
+   * `StepValueScan` / `StepPointerScan` / `StepEntityListScan`: Tarama ve pointer zinciri analizi sırasında arayüz donmasın diye her karede en fazla **12 ms** bütçe kullanarak 1 MB bloklar halinde artımlı bellek taraması yürütür.
 
 ### Tuş ve Mesaj Gönderimi (Bloklamayan Kuyruk)
 
@@ -126,22 +129,25 @@ M2Bot/
 * **Çekme (Magnet), AoE `TargetVID` kilitleme, Teleport, Wallhack ve Bellek Vuruş Hızı** gibi belleğe yazma özellikleri için `Bot.exe`'ye sağ tıklayıp **Yönetici olarak çalıştır** seçin.
 * `Bot/Bot/offsets.example.ini` dosyasını `Bot.exe` ile aynı klasöre **`offsets.ini`** adıyla kopyalayın.
 
-### Adım 3: Dahili `Tarayıcı` ile Hızlı Ofset Bulma (İlk Kurulum)
+### Adım 3: Sıfır Bilgiyle Ofset Bulma (`Tarayıcı -> Kolay Sihirbaz`)
 
-Ofsetleri bilmiyorsanız harici araç açmadan şu sırayı izleyin:
+Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`Tarayıcı -> Kolay Sihirbaz`** sekmesindeki 4 adımı sırayla izleyin (her adım tamamlandığında başlığında yeşil **`[Tamam]`** etiketi görünür):
 
-1. **Süreç Adı:** **Ofsetler & Ayarlar** sekmesinde `Süreç Adı` alanının oyun exe/bin adıyla (ör. `metin2client.bin`) aynı olduğundan emin olup **Uygula**'ya basın. Üstte `Bağlı: ...` yazısını görmelisiniz.
-2. **HP Adresini Bulma:**
-   * **`Tarayıcı`** sekmesine geçin.
-   * Tip: `UInt32 (HP/VID)` seçin, oyundaki mevcut canınızı (ör. `7420`) yazıp **İlk Tara**'ya basın.
-   * Oyunda hasar alın veya pot basın; yeni HP değerini yazıp **Sonraki Tarama** (`Tam` veya `Azaldı`/`Arttı`) ile sonucu 1–2 adrese düşürün.
-3. **Yapı Ofsetlerini Tek Tıkla Atama:**
-   * Bulunan sonucun yanındaki **`İncele`** butonuna basın. Alt tarafta **Yapı İnceleyici** açılır.
-   * Aynı tabloda gördüğünüz HP değerinin satırında **`HP`**, hemen altındaki MaxHP satırında **`Max`**, MP satırında **`MP`**, hareket ettikçe değişen X/Y float satırlarında **`X`** ve **`Y`**, VID satırında **`VID`** butonlarına basın.
-4. **Statik Taban Adresi (`LP` / `EL`) & Profil Kaydı:**
-   * Tarayıcıda yeşil renkte (`+0x...` RVA) görünen adreslerde **`LP`** (`LocalPlayer`) veya **`EL`** (`EntityListBase`) butonlarıyla ana işaretçiyi atayın.
-   * İşiniz bitince **`Ofsetler & Ayarlar`** sekmesine gidip **Kaydet (offsets.ini)** ve ardından **"Bu İstemci İçin Otomatik Profil Kaydet (profiles/)"** butonuna basın.
-   * Artık aynı oyun derlemesi her açıldığında `profiles/` altından ofsetler **otomatik yüklenecektir**.
+1. **Süreç Bağlantısı:** **Ofsetler & Ayarlar** sekmesinde `Süreç Adı` alanının oyun exe/bin adıyla (ör. `metin2client.bin`) aynı olduğundan emin olup **Uygula**'ya basın. Üstte `Bağlı: ...` yazısını görmelisiniz.
+2. **Adım 1 — Karakter Canını (HP) Bul:**
+   * Oyundaki mevcut canınızı (ör. `7420`) yazıp **`İlk Tara`**'ya basın. (Bar tam sayı göstermiyorsa **`Bilinmeyen İlk`** kullanabilirsiniz.)
+   * Oyunda biraz hasar alın veya pot basın; yeni HP değerini yazıp **`Daralt (Tam)`** / **`Azaldı`** / **`Arttı`** butonlarıyla sonucu `1–3` adrese düşürün.
+   * Çıkan satırda **`HP Adresi Seç`** butonuna tıklayın (adres otomatik Adım 2'ye kopyalanır).
+3. **Adım 2 — `LocalPlayer` & Pointer Zincirini Otomatik Bul:**
+   * **`LocalPlayer Pointer Bul`** butonuna basın. Bot `1–3` seviyeli statik modül işaretçilerini otomatik bulup yeşil renkle listeler (`(Doğrudan)` veya `0x18, ...` zinciri).
+   * En üstteki yeşil satırda **`LP Ata`** butonuna basın (`LocalPlayer`, `PlayerChain` ve `OffHP` otomatik dolar!).
+4. **Adım 3 — `MaxHP`, `X`, `Y`, `VID` ve `MP` (Hareket Yakalayıcı):**
+   * Karakter sabitken **`1. Snapshot Al`** butonuna basın.
+   * Oyunda birkaç adım yürüyüp **`2. Yürüdüm -> X/Y Göster`**'e basın. Sadece koordinat gibi değişen float alanları listelenir; **`X`** ve **`Y`** butonlarıyla atayın.
+   * **`MaxHP / HP Adayı`** butonundan **`Max`**, **`VID`** ve **`MP`** alanlarını tek tıkla atayın. (`Yapı İnceleyici` alt sekmesindeki **`+`** menüsüyle `OffType`, `OffIsDead`, `OffAttackSpeed` ve `OffWallhack` da atanabilir.)
+5. **Adım 4 — Canavar Listesi (`EntityListBase`) Bul & Kaydet:**
+   * **`EntityListBase Otomatik Bul`** butonuna basın. Bot karakterinizi ve etraftaki canlı varlıkları içeren statik listeyi (gerekirse 1 seviye yönetici zinciriyle `EntityListChain`) otomatik bulur.
+   * **`EL Ata`** (isteğe bağlı olarak alttaki **`VID ... Tara`** butonlarıyla `TargetVIDOffset`) sonrası **`Tüm Ofsetleri Kaydet (offsets.ini + Profil)`** butonuna basın. Artık aynı oyun derlemesi her açıldığında `profiles/` altından ofsetler **otomatik yüklenecektir**.
 
 ---
 
@@ -185,11 +191,17 @@ Ofsetleri bilmiyorsanız harici araç açmadan şu sırayı izleyin:
 * **Tıklayarak Teleport:** İmleci radar üzerinde gezdirince dünya `(X, Y)` koordinatı görünür. **`Tıklayınca Işınlan`** işaretliyken harita üzerinde tıkladığınız yere (veya sağ taraftaki `X` / `Y` kutularından **`Koordinata Işınlan`** butonuyla) karakter ışınlanır.
 * **Canlı Varlık Tablosu:** Yakındaki hedeflerin `VID`, `HP`, `Mesafe` ve `Kategori` (`Canavar`, `Metin`, `Boss`) bilgilerini listeler.
 
-### 3. `Tarayıcı` Sekmesi
+### 3. `Tarayıcı` Sekmesi (Kolay Sihirbaz, Gelişmiş Tarayıcı & Yapı İnceleyici)
 
-<img src="docs/images/tab_tarayici.png" alt="Dahili Değer Tarayıcı ve Yapı İnceleyici" width="380" />
+<p float="left">
+  <img src="docs/images/tab_tarayici.png" alt="Kolay Sihirbaz" width="280" />
+  <img src="docs/images/tab_tarayici_gelismis.png" alt="Gelişmiş Değer ve Pointer Tarayıcı" width="280" />
+  <img src="docs/images/tab_yapi.png" alt="Snapshot Karşılaştırmalı Yapı İnceleyici" width="280" />
+</p>
 
-* Üstte artımlı **Değer Tarayıcı**, altta canlı **Yapı İnceleyici (Struct Dissector)** bulunur.
+* **`Kolay Sihirbaz`:** Hiç ofset bilgisi olmadan 4 adımda (`HP Bul` → `LocalPlayer Pointer Zinciri` → `Hareket Yakalayıcı ile MaxHP/X/Y/VID` → `EntityListBase Otomatik Bul & Kaydet`) botu tamamen hazırlar.
+* **`Gelişmiş Tarayıcı`:** `2.000.000` sonuç kapasiteli `UInt32` / `Float32` tarayıcı, **"Bilinmeyen İlk"** anlık bellek yakalama ve `1–3` seviyeli bağımsız **Pointer Zinciri Tarayıcı** (`TargetVIDOffset` / `LocalPlayer`) sunar.
+* **`Yapı İnceleyici`:** `512 / 1024 / 2048 B` yapı alanlarını canlı okur; **Snapshot Al**, **Değişenler**, **X/Y Adayı**, **HP/Max Adayı**, **Hız (≈1.0)** filtreleri ve `[+]` menüsüyle tüm ofsetleri (`OffMP`, `OffMaxMP`, `OffType`, `OffIsDead`, `OffAttackSpeed`, `OffWallhack`) atar.
 
 ### 4. `Ofsetler & Ayarlar` Sekmesi
 
@@ -209,7 +221,7 @@ Ofsetleri bilmiyorsanız harici araç açmadan şu sırayı izleyin:
 | :--- | :--- | :--- |
 | `ProcessName` | `[Target]` | Hedef oyun süreci (ör. `metin2client.bin`) |
 | `LocalPlayer` / `PlayerChain` | `[Addresses]` | Oyuncu taban RVA'sı ve opsiyonel pointer zinciri (`0x10, 0x4`) |
-| `EntityListBase` | `[Addresses]` | Varlık listesi işaretçisinin modül RVA'sı |
+| `EntityListBase` / `EntityListChain` | `[Addresses]` | Varlık listesi işaretçisinin modül RVA'sı ve opsiyonel yönetici zinciri (`0x18`) |
 | `TargetVIDOffset` / `TargetVIDChain` | `[Addresses]` | Seçili hedef VID adresi ve opsiyonel pointer zinciri |
 | `OffHP` / `OffMaxHP` | `[EntityOffsets]` | Can ve maksimum can ofseti |
 | `OffMP` / `OffMaxMP` | `[EntityOffsets]` | Mana (SP) ve maksimum mana ofseti (opsiyonel) |
@@ -251,7 +263,7 @@ Ofsetleri bilmiyorsanız harici araç açmadan şu sırayı izleyin:
 | **Canavarlar yerine NPC'lere/oyunculara yöneliyor** | `Tip Filtresi (OffType ile)` kapalı veya `MonsterTypeId` / `MetinTypeId` yanlış | `Ofsetler & Ayarlar`dan `OffType` değerini girin, `Tip Filtresi`'ni açın ve Canavar/Metin/Boss ID'lerini tanımlayın. |
 | **Metin taşlarını da çekmeye çalışıp bozuyor** | `Metin Taşlarını Çekme Hariç Tut` kapalı veya `MetinTypeId` tanımlı değil | `Kontrol -> Bölüm 3` altından **`Metin Taşlarını Çekme Hariç Tut`** kutusunu işaretleyin ve `OffType` / `MetinTypeId` değerlerini girin. |
 | **Arka planda oyun tuşları ve oto mesaj işlemiyor** | Oyun penceresi odak dışı `PostMessageW` mesajlarını yoksayıyor olabilir | `Ofsetler & Ayarlar` sekmesinden `Tuş Yöntemi`ni **`Ön Plan (SendInput)`** yapın (oyun penceresi ön plandayken çalışır). |
-| **Değer Tarayıcı `Sonuç limiti (50000) doldu` uyarısı veriyor** | Çok yaygın bir değer (ör. `0` veya `100`) arandı | Uyarı normaldir; oyunda aradığınız değeri değiştirin (hasar alın / hareket edin), tip/değeri güncelleyip **`Sonraki Tarama`** ile (`Değişti`, `Azaldı`, `Tam`) daraltın. |
+| **Değer Tarayıcı `Sonuç limiti (2.000.000) doldu` uyarısı veriyor** | Çok yaygın bir değer (ör. `0` veya `100`) arandı | Uyarı normaldir; oyunda aradığınız değeri değiştirin (hasar alın / hareket edin), **`Sonraki`** veya **`Daralt`** (`Değişti`, `Azaldı`, `Tam`) ile daraltın. |
 | **Overlay modunda arka plandaki oyuna tıklanmıyor** | Menü penceresi oyun ekranının tam üstünü kapatıyor veya açık bir açılır liste var | **`INSERT`** tuşuyla overlay menüsünü geçici gizleyin veya menü başlığından kenara sürükleyin. |
 
 ---
@@ -266,11 +278,11 @@ g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 tests/test_bot_logic.cpp -o 
 ```
 
 **Test Kapsamı:**
-* Hex ve pointer zinciri ayrıştırma / biçimlendirme (`Offsets.h`)
+* Hex ve pointer zinciri ayrıştırma / biçimlendirme (`Offsets.h`, `EntityListChain` dahil)
 * UTF-8 / Türkçe karakterli dosya yolları (`Masaüstü` dahil) ve `profiles/` otomatik dizin oluşturma + INI gidiş-dönüş doğrulaması
 * `Bot/Bot/offsets.example.ini` şablon doğrulaması
 * Cooldown zamanlayıcıları, ölü karakter pot koruması, HP/MP yüzde hesapları ve `EntitySliceLayout` toplu okuma ofset çıkarımı
 * Canavar / Metin / Boss sınıflandırması, öncelik sıralaması ve AoE etki alanı döngü seçimi
 * Pot bitiş koruması, ölüm → yeniden kalkma → iyileşme → devam etme durum makinesi
 * Etkileşimli radar piksel → dünya koordinatı dönüşümü ve adım yaklaşma matematiği
-* Artımlı değer tarama (`UInt32` / `Float32`, RVA hesaplama, tüm daraltma modları) ve Yapı İnceleyici çözümlemesi
+* Artımlı değer tarama (`UInt32` / `Float32`, **Bilinmeyen İlk** fark tarama `ScanBufferUnknownDiff`, 32/64-bit ters-BFS pointer eşleştirme `FindPointerMatchesInBuffer`, karmaşıklık puanlama, varlık tutarlılık filtresi `IsPlausibleEntityRecord`) ve snapshot karşılaştırmalı Yapı İnceleyici çözümlemesi (`DecodeStructRows`)

@@ -698,6 +698,19 @@ struct PointerChainCandidate {
     uint32_t liveUInt32 = 0;
     float liveFloat = 0.0f;
     bool verified = false;
+    bool hasCoordPair = false;
+};
+
+struct PlayerStructSuggestion {
+    bool foundXY = false;
+    uint64_t offPosX = 0;
+    uint64_t offPosY = 0;
+    float sampleX = 0.0f;
+    float sampleY = 0.0f;
+
+    bool foundMaxHp = false;
+    uint64_t offMaxHP = 0;
+    uint32_t sampleMaxHp = 0;
 };
 
 struct EntityListCandidate {
@@ -1078,10 +1091,152 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     for (uint64_t off : cand.chainOffsets) {
         score += off;
     }
+    if (!cand.hasCoordPair) {
+        score += 5000000ULL;
+    }
     if (!cand.verified) {
         score += 100000000ULL;
     }
     return score;
+}
+
+inline bool HasValidCoordPairInBuffer(const uint8_t* data, size_t size) noexcept {
+    if (!data || size < 8) {
+        return false;
+    }
+    for (size_t off = 0; off + 8 <= size; off += 4) {
+        float fx = 0.0f;
+        float fy = 0.0f;
+        std::memcpy(&fx, data + off, sizeof(fx));
+        std::memcpy(&fy, data + off + 4, sizeof(fy));
+        if (std::isfinite(fx) && std::isfinite(fy) &&
+            std::abs(fx) >= 100.0f && std::abs(fx) <= 2000000.0f &&
+            std::abs(fy) >= 100.0f && std::abs(fy) <= 2000000.0f &&
+            std::abs(fx - fy) > 1.0f) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructInspectRow>& rows,
+                                                       uint64_t knownOffHp,
+                                                       uint32_t knownHpValue = 0) noexcept {
+    PlayerStructSuggestion out{};
+    if (rows.size() < 2) {
+        return out;
+    }
+
+    uint32_t refHp = knownHpValue;
+    if (refHp == 0 && knownOffHp != 0) {
+        for (const auto& r : rows) {
+            if (r.offset == knownOffHp) {
+                refHp = r.u32Value;
+                break;
+            }
+        }
+    }
+
+    // 1. Consecutive float (X, Y) pair that both look like world coordinate changes
+    int bestXyScore = -1;
+    for (size_t i = 0; i + 1 < rows.size(); ++i) {
+        const auto& rx = rows[i];
+        const auto& ry = rows[i + 1];
+        if (ry.offset != rx.offset + 4) {
+            continue;
+        }
+        if (!rx.looksLikeCoordChange || !ry.looksLikeCoordChange) {
+            continue;
+        }
+        const float ax = std::abs(rx.f32Value);
+        const float ay = std::abs(ry.f32Value);
+        if (ax < 100.0f || ax > 2000000.0f || ay < 100.0f || ay > 2000000.0f) {
+            continue;
+        }
+        if (std::abs(rx.f32Value - ry.f32Value) <= 0.5f) {
+            continue;
+        }
+
+        const float dx = std::abs(rx.f32Value - rx.prevF32Value);
+        const float dy = std::abs(ry.f32Value - ry.prevF32Value);
+        int sc = 100;
+        if (dx >= 15.0f && dx <= 15000.0f && dy >= 15.0f && dy <= 15000.0f) {
+            sc += 50;
+        }
+        if (rx.offset >= 0x40ULL && rx.offset <= 0x800ULL) {
+            sc += 20;
+        }
+        if (sc > bestXyScore) {
+            bestXyScore = sc;
+            out.foundXY = true;
+            out.offPosX = rx.offset;
+            out.offPosY = ry.offset;
+            out.sampleX = rx.f32Value;
+            out.sampleY = ry.f32Value;
+        }
+    }
+
+    // Fallback: two non-adjacent rows with coord changes >= 100
+    if (!out.foundXY) {
+        std::vector<size_t> cands;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].looksLikeCoordChange &&
+                std::abs(rows[i].f32Value) >= 100.0f &&
+                std::abs(rows[i].f32Value) <= 2000000.0f) {
+                cands.push_back(i);
+            }
+        }
+        if (cands.size() >= 2) {
+            out.foundXY = true;
+            out.offPosX = rows[cands[0]].offset;
+            out.offPosY = rows[cands[1]].offset;
+            out.sampleX = rows[cands[0]].f32Value;
+            out.sampleY = rows[cands[1]].f32Value;
+        }
+    }
+
+    // 2. MaxHP integer candidate near OffHP (unchanged & >= current HP)
+    int bestMaxScore = -1;
+    for (const auto& r : rows) {
+        if (r.offset == knownOffHp) {
+            continue;
+        }
+        if (out.foundXY && (r.offset == out.offPosX || r.offset == out.offPosY)) {
+            continue;
+        }
+        if (r.u32Value < 50u || r.u32Value > 50000000u) {
+            continue;
+        }
+        if (refHp > 0 && (r.u32Value < refHp || static_cast<uint64_t>(r.u32Value) > static_cast<uint64_t>(refHp) * 5ULL)) {
+            continue;
+        }
+
+        const uint64_t dist = (knownOffHp != 0)
+            ? ((r.offset > knownOffHp) ? (r.offset - knownOffHp) : (knownOffHp - r.offset))
+            : 9999ULL;
+        if (knownOffHp != 0 && dist > 0x100ULL) {
+            continue;
+        }
+
+        int sc = 0;
+        if (dist <= 0x08ULL) sc += 200;
+        else if (dist <= 0x20ULL) sc += 140;
+        else sc += 60;
+        if (!r.hasSnapshot || !r.changedFromSnapshot) {
+            sc += 100;
+        }
+        if (refHp > 0 && r.u32Value == refHp) {
+            sc += 80;
+        }
+        if (sc > bestMaxScore) {
+            bestMaxScore = sc;
+            out.foundMaxHp = true;
+            out.offMaxHP = r.offset;
+            out.sampleMaxHp = r.u32Value;
+        }
+    }
+
+    return out;
 }
 
 inline bool IsPlausibleEntityRecord(uint32_t hp,

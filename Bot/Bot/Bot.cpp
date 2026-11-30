@@ -2412,7 +2412,8 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         m_ptrScanner.regions.clear();
         m_ptrScanner.passMatches.clear();
 
-        // Canli dogrulama & siralama & tekrar temizleme
+        // Canli dogrulama & yapi koordinat kontrolu & siralama & tekrar temizleme
+        std::vector<uint8_t> structProbeBuf(2048, 0);
         for (auto& res : m_ptrScanner.results) {
             if (res.chainOffsets.empty() && res.structOffset == 0 &&
                 M2BotLogic::IsInsideModule(modBase + res.moduleRva, modBase, modSize) &&
@@ -2435,6 +2436,11 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     res.liveUInt32 = v;
                     std::memcpy(&res.liveFloat, &v, sizeof(float));
                     res.verified = true;
+                    if (res.structOffset > 0 &&
+                        memory.ReadBytes(baseAddr, structProbeBuf.data(), structProbeBuf.size())) {
+                        res.hasCoordPair = M2BotLogic::HasValidCoordPairInBuffer(
+                            structProbeBuf.data(), structProbeBuf.size());
+                    }
                 }
             }
         }
@@ -2451,7 +2457,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             });
 
         std::vector<M2BotLogic::PointerChainCandidate> uniqueRes;
-        uniqueRes.reserve(m_ptrScanner.results.size());
+        uniqueRes.reserve(std::min<size_t>(m_ptrScanner.results.size(), 80));
         for (const auto& r : m_ptrScanner.results) {
             bool dup = false;
             for (const auto& u : uniqueRes) {
@@ -2464,7 +2470,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             }
             if (!dup) {
                 uniqueRes.push_back(r);
-                if (uniqueRes.size() >= PointerScannerState::kMaxChainResults) {
+                if (uniqueRes.size() >= 80) {
                     break;
                 }
             }
@@ -2969,8 +2975,11 @@ void GameAutomationEngine::CaptureStructSnapshot(const MemoryManager& memory) {
     if (memory.ReadBytes(m_inspector.baseAddress, snap.data(), size)) {
         m_inspector.snapshotBuffer = std::move(snap);
         m_inspector.hasSnapshot = true;
+        m_inspector.frozenFilterOffsets.clear();
+        m_inspector.suggestion = {};
+        m_inspector.filterMode = 0;
         RefreshStructInspector(memory, GetTickCount64(), true);
-        m_inspector.statusMessage = "Anlık görüntü kaydedildi. Şimdi oyunda hareket edip filtreleyin.";
+        m_inspector.statusMessage = "Anlık görüntü alındı! Şimdi birkaç adım yürüyüp '2. Yürüdüm'e basın.";
     }
 }
 
@@ -2978,7 +2987,7 @@ void GameAutomationEngine::RefreshStructInspector(const MemoryManager& memory, u
     if (m_inspector.baseAddress == 0) {
         return;
     }
-    if (!force && !m_inspector.refreshTimer.TryConsume(nowMs, 200)) {
+    if (!force && (m_inspector.freezeLiveValues || !m_inspector.refreshTimer.TryConsume(nowMs, 250))) {
         return;
     }
 
@@ -2997,6 +3006,54 @@ void GameAutomationEngine::RefreshStructInspector(const MemoryManager& memory, u
     if (!m_inspector.hasSnapshot) {
         m_inspector.statusMessage.clear();
     }
+}
+
+void GameAutomationEngine::LockStructInspectorFilter(const MemoryManager& memory, int filterMode) {
+    m_inspector.filterMode = filterMode;
+    m_inspector.frozenFilterOffsets.clear();
+    RefreshStructInspector(memory, GetTickCount64(), true);
+
+    if (filterMode == 2) {
+        m_inspector.suggestion = M2BotLogic::DetectPlayerStructFields(m_inspector.rows, m_offsets.offHP);
+    } else if (filterMode == 3) {
+        const auto s = M2BotLogic::DetectPlayerStructFields(m_inspector.rows, m_offsets.offHP);
+        if (s.foundMaxHp) {
+            m_inspector.suggestion.foundMaxHp = true;
+            m_inspector.suggestion.offMaxHP = s.offMaxHP;
+            m_inspector.suggestion.sampleMaxHp = s.sampleMaxHp;
+        }
+    }
+
+    if (filterMode == 0) {
+        return;
+    }
+
+    for (const auto& row : m_inspector.rows) {
+        bool match = false;
+        if (filterMode == 1) match = row.changedFromSnapshot;
+        else if (filterMode == 2) match = row.looksLikeCoordChange;
+        else if (filterMode == 3) match = (row.u32Value >= 20u && row.u32Value <= 50000000U);
+        else if (filterMode == 4) match = (std::isfinite(row.f32Value) && row.f32Value >= 0.8f && row.f32Value <= 2.5f);
+
+        if (!match && m_inspector.suggestion.foundXY &&
+            (row.offset == m_inspector.suggestion.offPosX || row.offset == m_inspector.suggestion.offPosY)) {
+            match = true;
+        }
+        if (!match && m_inspector.suggestion.foundMaxHp && row.offset == m_inspector.suggestion.offMaxHP) {
+            match = true;
+        }
+        if (match) {
+            m_inspector.frozenFilterOffsets.push_back(row.offset);
+        }
+    }
+
+    char msg[128]{};
+    std::snprintf(
+        msg,
+        sizeof(msg),
+        "Liste kilitlendi (%zu satır sabitlendi; değerler kaymadan seçebilirsiniz).",
+        m_inspector.frozenFilterOffsets.size());
+    m_inspector.statusMessage = msg;
 }
 
 void GameAutomationEngine::RenderScannerTab(const MemoryManager& memory) {
@@ -3183,15 +3240,29 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::Text("%.1f (F32)", c.rawFloat);
                         }
                         ImGui::TableSetColumnIndex(2);
-                        if (ImGui::SmallButton("HP Seç")) {
+                        const bool isSelectedHp = (m_wizard.selectedHpAddress != 0 && m_wizard.selectedHpAddress == c.address);
+                        if (isSelectedHp) {
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.34f, 1.0f));
+                        }
+                        if (ImGui::SmallButton(isSelectedHp ? "Seçildi *" : "HP Seç")) {
                             m_wizard.selectedHpAddress = c.address;
                             CopyStringToBuffer(Metin2::FormatHex(c.address), m_ptrScanner.targetAddressInput, sizeof(m_ptrScanner.targetAddressInput));
                             m_wizard.statusMessage = "HP adresi seçildi: " + Metin2::FormatHex(c.address);
+                        }
+                        if (isSelectedHp) {
+                            ImGui::PopStyleColor(2);
                         }
                         ImGui::PopID();
                     }
                     ImGui::EndTable();
                 }
+            }
+            if (m_wizard.selectedHpAddress != 0) {
+                ImGui::TextColored(
+                    ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
+                    "Adım 1 Seçili HP: 0x%llX (Adım 2'ye geçebilirsiniz)",
+                    static_cast<unsigned long long>(m_wizard.selectedHpAddress));
             }
         }
 
@@ -3239,42 +3310,74 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
             }
 
             if (!m_ptrScanner.statusMessage.empty()) {
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.95f, 1.0f), "%s", m_ptrScanner.statusMessage.c_str());
+                ImGui::PopTextWrapPos();
             }
 
             if (!m_ptrScanner.results.empty()) {
                 if (ImGui::BeginTable("WizPtrTable", 4,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
-                        ImVec2(0.0f, 96.0f))) {
+                        ImVec2(0.0f, 108.0f))) {
                     ImGui::TableSetupColumn("RVA", ImGuiTableColumnFlags_WidthFixed, 76.0f);
-                    ImGui::TableSetupColumn("Zincir", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableSetupColumn("OffHP", ImGuiTableColumnFlags_WidthFixed, 56.0f);
-                    ImGui::TableSetupColumn("İşlem", ImGuiTableColumnFlags_WidthFixed, 86.0f);
+                    ImGui::TableSetupColumn("Zincir [+XY]", ImGuiTableColumnFlags_WidthStretch);
+                    ImGui::TableSetupColumn("OffHP", ImGuiTableColumnFlags_WidthFixed, 54.0f);
+                    ImGui::TableSetupColumn("İşlem", ImGuiTableColumnFlags_WidthFixed, 76.0f);
                     ImGui::TableHeadersRow();
 
-                    const size_t rCount = std::min<size_t>(m_ptrScanner.results.size(), 40);
+                    const size_t rCount = std::min<size_t>(m_ptrScanner.results.size(), 50);
                     for (size_t i = 0; i < rCount; ++i) {
                         const auto& res = m_ptrScanner.results[i];
+                        const bool isAssignedLp =
+                            (m_offsets.localPlayer != 0 &&
+                             m_offsets.localPlayer == res.moduleRva &&
+                             m_offsets.playerChain == res.chainOffsets &&
+                             (res.structOffset == 0 || m_offsets.offHP == res.structOffset));
+
                         ImGui::PushID(30000 + static_cast<int>(i));
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
                         ImGui::TextColored(
-                            res.verified ? ImVec4(0.32f, 0.95f, 0.50f, 1.0f) : ImVec4(0.85f, 0.85f, 0.85f, 1.0f),
+                            res.hasCoordPair
+                                ? ImVec4(0.32f, 0.95f, 0.50f, 1.0f)
+                                : (res.verified ? ImVec4(0.45f, 0.85f, 0.95f, 1.0f) : ImVec4(0.75f, 0.75f, 0.75f, 1.0f)),
                             "0x%llX",
                             static_cast<unsigned long long>(res.moduleRva));
                         ImGui::TableSetColumnIndex(1);
                         const std::string chainStr = Metin2::FormatPointerChain(res.chainOffsets);
-                        ImGui::TextUnformatted(chainStr.empty() ? "(Doğrudan)" : chainStr.c_str());
+                        if (res.hasCoordPair) {
+                            ImGui::TextColored(
+                                ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
+                                "%s [+XY]",
+                                chainStr.empty() ? "(Doğrudan)" : chainStr.c_str());
+                        } else {
+                            ImGui::TextUnformatted(chainStr.empty() ? "(Doğrudan)" : chainStr.c_str());
+                        }
                         ImGui::TableSetColumnIndex(2);
                         ImGui::Text("+0x%llX", static_cast<unsigned long long>(res.structOffset));
                         ImGui::TableSetColumnIndex(3);
-                        if (ImGui::SmallButton("LP Ata")) {
+                        if (isAssignedLp) {
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.34f, 1.0f));
+                        }
+                        if (ImGui::SmallButton(isAssignedLp ? "Atandı *" : "LP Ata")) {
                             ApplyPointerChainAsLocalPlayer(memory, res);
+                        }
+                        if (isAssignedLp) {
+                            ImGui::PopStyleColor(2);
                         }
                         ImGui::PopID();
                     }
                     ImGui::EndTable();
                 }
+            }
+            if (m_offsets.localPlayer != 0) {
+                ImGui::TextColored(
+                    ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
+                    "Atanan LP: 0x%llX | OffHP: +0x%llX | Taban: 0x%llX",
+                    static_cast<unsigned long long>(m_offsets.localPlayer),
+                    static_cast<unsigned long long>(m_offsets.offHP),
+                    static_cast<unsigned long long>(m_playerBaseAddress));
             }
         }
 
@@ -3291,43 +3394,123 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                Metin2::FormatHex(m_offsets.offPosY).c_str(),
                                Metin2::FormatHex(m_offsets.offVID).c_str());
 
+            if (m_telemetry.playerValid) {
+                ImGui::TextColored(
+                    ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
+                    "Canlı Doğrulama: HP %u/%u | Konum (%.1f, %.1f) [OK]",
+                    m_telemetry.currentHP,
+                    m_telemetry.maxHP,
+                    m_telemetry.posX,
+                    m_telemetry.posY);
+            } else if (m_offsets.localPlayer != 0 && m_offsets.offHP != 0) {
+                ImGui::TextColored(
+                    ImVec4(1.0f, 0.72f, 0.25f, 1.0f),
+                    "Canlı Doğrulama: X, Y ve Max atanınca aktifleşir.");
+            }
+
             if (ImGui::Button("1. Snapshot Al")) {
                 if (m_inspector.baseAddress == 0 && m_playerBaseAddress != 0) {
                     m_inspector.baseAddress = m_playerBaseAddress;
                     CopyStringToBuffer(Metin2::FormatHex(m_playerBaseAddress), m_inspector.baseAddressInput, sizeof(m_inspector.baseAddressInput));
+                } else if (m_inspector.baseAddress == 0 && m_offsets.localPlayer != 0 && m_moduleBase != 0) {
+                    uint64_t lpBase = 0;
+                    if (memory.ReadPointerChainAddress(m_moduleBase + m_offsets.localPlayer, m_offsets.playerChain, lpBase) && lpBase != 0) {
+                        m_playerBaseAddress = lpBase;
+                        m_inspector.baseAddress = lpBase;
+                        CopyStringToBuffer(Metin2::FormatHex(lpBase), m_inspector.baseAddressInput, sizeof(m_inspector.baseAddressInput));
+                    }
                 }
                 CaptureStructSnapshot(memory);
             }
             ImGui::SameLine();
-            if (ImGui::Button("2. Yürüdüm -> X/Y Göster")) {
-                m_inspector.filterMode = 2;
-                RefreshStructInspector(memory, GetTickCount64(), true);
+            if (ImGui::Button("2. Yürüdüm -> X/Y Bul")) {
+                LockStructInspectorFilter(memory, 2);
             }
-            if (ImGui::Button("MaxHP / HP Adayı")) {
-                m_inspector.filterMode = 3;
-                RefreshStructInspector(memory, GetTickCount64(), true);
+            if (ImGui::Button("MaxHP Adayı")) {
+                LockStructInspectorFilter(memory, 3);
             }
             ImGui::SameLine();
-            if (ImGui::Button("Tüm Satırlar")) {
-                m_inspector.filterMode = 0;
-                RefreshStructInspector(memory, GetTickCount64(), true);
+            if (ImGui::Button("Tümü")) {
+                LockStructInspectorFilter(memory, 0);
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Dondur##WizFreeze", &m_inspector.freezeLiveValues);
+
+            if (!m_inspector.statusMessage.empty()) {
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.95f, 1.0f), "%s", m_inspector.statusMessage.c_str());
+                ImGui::PopTextWrapPos();
+            }
+
+            if (m_inspector.suggestion.foundXY || m_inspector.suggestion.foundMaxHp) {
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextColored(
+                    ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
+                    "Öneri: X=+0x%llX (%.0f) Y=+0x%llX (%.0f) | MaxHP=+0x%llX (%u)",
+                    static_cast<unsigned long long>(m_inspector.suggestion.offPosX),
+                    m_inspector.suggestion.sampleX,
+                    static_cast<unsigned long long>(m_inspector.suggestion.offPosY),
+                    m_inspector.suggestion.sampleY,
+                    static_cast<unsigned long long>(m_inspector.suggestion.offMaxHP),
+                    m_inspector.suggestion.sampleMaxHp);
+                ImGui::PopTextWrapPos();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.55f, 0.28f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.68f, 0.36f, 1.0f));
+                if (ImGui::Button("Önerilen X / Y / MaxHP Tek Tıkla Ata##WizAutoXY", ImVec2(-1.0f, 0.0f))) {
+                    if (m_inspector.suggestion.foundXY) {
+                        m_offsets.offPosX = m_inspector.suggestion.offPosX;
+                        m_offsets.offPosY = m_inspector.suggestion.offPosY;
+                    }
+                    if (m_inspector.suggestion.foundMaxHp) {
+                        m_offsets.offMaxHP = m_inspector.suggestion.offMaxHP;
+                    }
+                    SyncOffsetBuffersFromConfig();
+                    m_inspector.statusMessage = "Önerilen X, Y ve MaxHP atandı!";
+                    AddLog(m_inspector.statusMessage);
+                }
+                ImGui::PopStyleColor(2);
             }
 
             if (!m_inspector.rows.empty()) {
                 if (ImGui::BeginTable("WizStructTable", 4,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
-                        ImVec2(0.0f, 108.0f))) {
-                    ImGui::TableSetupColumn("+Ofset", ImGuiTableColumnFlags_WidthFixed, 46.0f);
-                    ImGui::TableSetupColumn("UInt32", ImGuiTableColumnFlags_WidthFixed, 62.0f);
-                    ImGui::TableSetupColumn("Float", ImGuiTableColumnFlags_WidthFixed, 54.0f);
+                        ImVec2(0.0f, 118.0f))) {
+                    ImGui::TableSetupColumn("+Ofset", ImGuiTableColumnFlags_WidthFixed, 50.0f);
+                    ImGui::TableSetupColumn("UInt32", ImGuiTableColumnFlags_WidthFixed, 74.0f);
+                    ImGui::TableSetupColumn("Float", ImGuiTableColumnFlags_WidthFixed, 56.0f);
                     ImGui::TableSetupColumn("Ata", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableHeadersRow();
 
+                    auto renderAssignBtn = [&](const char* label, uint64_t& targetField, uint64_t rowOff) {
+                        const bool active = (targetField != 0 && targetField == rowOff);
+                        if (active) {
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.34f, 1.0f));
+                        }
+                        if (ImGui::SmallButton(label)) {
+                            targetField = rowOff;
+                            SyncOffsetBuffersFromConfig();
+                        }
+                        if (active) {
+                            ImGui::PopStyleColor(2);
+                        }
+                    };
+
+                    const bool useLockedList = (m_inspector.filterMode != 0 && !m_inspector.frozenFilterOffsets.empty());
                     for (size_t i = 0; i < m_inspector.rows.size(); ++i) {
                         const auto& row = m_inspector.rows[i];
-                        if (m_inspector.filterMode == 1 && !row.changedFromSnapshot) continue;
-                        if (m_inspector.filterMode == 2 && !row.looksLikeCoordChange) continue;
-                        if (m_inspector.filterMode == 3 && (row.u32Value == 0 || row.u32Value > 50000000U)) continue;
+                        if (useLockedList) {
+                            if (!std::binary_search(
+                                    m_inspector.frozenFilterOffsets.begin(),
+                                    m_inspector.frozenFilterOffsets.end(),
+                                    row.offset)) {
+                                continue;
+                            }
+                        } else {
+                            if (m_inspector.filterMode == 1 && !row.changedFromSnapshot) continue;
+                            if (m_inspector.filterMode == 2 && !row.looksLikeCoordChange) continue;
+                            if (m_inspector.filterMode == 3 && (row.u32Value == 0 || row.u32Value > 50000000U)) continue;
+                        }
 
                         ImGui::PushID(40000 + static_cast<int>(i));
                         ImGui::TableNextRow();
@@ -3347,17 +3530,17 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::TableSetColumnIndex(3);
                         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 3.0f));
                         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3.0f, 2.0f));
-                        if (ImGui::SmallButton("HP")) { m_offsets.offHP = row.offset; SyncOffsetBuffersFromConfig(); }
+                        renderAssignBtn("HP", m_offsets.offHP, row.offset);
                         ImGui::SameLine();
-                        if (ImGui::SmallButton("Max")) { m_offsets.offMaxHP = row.offset; SyncOffsetBuffersFromConfig(); }
+                        renderAssignBtn("Max", m_offsets.offMaxHP, row.offset);
                         ImGui::SameLine();
-                        if (ImGui::SmallButton("X")) { m_offsets.offPosX = row.offset; SyncOffsetBuffersFromConfig(); }
+                        renderAssignBtn("X", m_offsets.offPosX, row.offset);
                         ImGui::SameLine();
-                        if (ImGui::SmallButton("Y")) { m_offsets.offPosY = row.offset; SyncOffsetBuffersFromConfig(); }
+                        renderAssignBtn("Y", m_offsets.offPosY, row.offset);
                         ImGui::SameLine();
-                        if (ImGui::SmallButton("VID")) { m_offsets.offVID = row.offset; SyncOffsetBuffersFromConfig(); }
+                        renderAssignBtn("VID", m_offsets.offVID, row.offset);
                         ImGui::SameLine();
-                        if (ImGui::SmallButton("MP")) { m_offsets.offMP = row.offset; SyncOffsetBuffersFromConfig(); }
+                        renderAssignBtn("MP", m_offsets.offMP, row.offset);
                         ImGui::PopStyleVar(2);
                         ImGui::PopID();
                     }
@@ -3383,7 +3566,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 }
             }
             if (!m_elFinder.statusMessage.empty()) {
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.95f, 1.0f), "%s", m_elFinder.statusMessage.c_str());
+                ImGui::PopTextWrapPos();
             }
 
             if (!m_elFinder.results.empty()) {
@@ -3393,11 +3578,15 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                     ImGui::TableSetupColumn("RVA", ImGuiTableColumnFlags_WidthFixed, 76.0f);
                     ImGui::TableSetupColumn("Zincir", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableSetupColumn("Varlık", ImGuiTableColumnFlags_WidthFixed, 68.0f);
-                    ImGui::TableSetupColumn("Ata", ImGuiTableColumnFlags_WidthFixed, 65.0f);
+                    ImGui::TableSetupColumn("Ata", ImGuiTableColumnFlags_WidthFixed, 74.0f);
                     ImGui::TableHeadersRow();
 
                     for (size_t i = 0; i < m_elFinder.results.size(); ++i) {
                         const auto& el = m_elFinder.results[i];
+                        const bool isAssignedEl =
+                            (m_offsets.entityListBase != 0 &&
+                             m_offsets.entityListBase == el.moduleRva &&
+                             m_offsets.entityListChain == el.chainOffsets);
                         ImGui::PushID(50000 + static_cast<int>(i));
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
@@ -3411,11 +3600,18 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::TableSetColumnIndex(2);
                         ImGui::Text("%d %s", el.validEntityCount, el.containsPlayer ? "(+LP)" : "");
                         ImGui::TableSetColumnIndex(3);
-                        if (ImGui::SmallButton("EL Ata")) {
+                        if (isAssignedEl) {
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.28f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.34f, 1.0f));
+                        }
+                        if (ImGui::SmallButton(isAssignedEl ? "Atandı *" : "EL Ata")) {
                             m_offsets.entityListBase = el.moduleRva;
                             m_offsets.entityListChain = el.chainOffsets;
                             SyncOffsetBuffersFromConfig();
                             AddLog("EntityListBase atandı: " + Metin2::FormatHex(el.moduleRva));
+                        }
+                        if (isAssignedEl) {
+                            ImGui::PopStyleColor(2);
                         }
                         ImGui::PopID();
                     }
@@ -3706,12 +3902,14 @@ void GameAutomationEngine::RenderStructInspectorSubTab(const MemoryManager& memo
         CaptureStructSnapshot(memory);
     }
     ImGui::SameLine();
-    ImGui::PushItemWidth(116.0f);
+    ImGui::PushItemWidth(96.0f);
     const char* filterItems[] = { "Tümü", "Değişenler", "X/Y Adayı", "HP/Max Adayı", "Hız (≈1.0)" };
-    ImGui::Combo("Filtre##StructFilter", &m_inspector.filterMode, filterItems, 5);
+    if (ImGui::Combo("Filtre##StructFilter", &m_inspector.filterMode, filterItems, 5)) {
+        LockStructInspectorFilter(memory, m_inspector.filterMode);
+    }
     ImGui::PopItemWidth();
     ImGui::SameLine();
-    ImGui::PushItemWidth(82.0f);
+    ImGui::PushItemWidth(84.0f);
     const char* sizeLabels[] = { "512 B", "1024 B", "2048 B" };
     int sizeIdx = (m_inspector.byteCount >= 2048) ? 2 : (m_inspector.byteCount >= 1024 ? 1 : 0);
     if (ImGui::Combo("Boyut##StructSz", &sizeIdx, sizeLabels, 3)) {
@@ -3719,9 +3917,12 @@ void GameAutomationEngine::RenderStructInspectorSubTab(const MemoryManager& memo
         RefreshStructInspector(memory, GetTickCount64(), true);
     }
     ImGui::PopItemWidth();
+    ImGui::Checkbox("Değerleri Dondur##StructFreeze", &m_inspector.freezeLiveValues);
 
     if (!m_inspector.statusMessage.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.95f, 1.0f), "%s", m_inspector.statusMessage.c_str());
+        ImGui::PopTextWrapPos();
     }
 
     if (ImGui::BeginTable("StructInspectorTable", 4,
@@ -3733,12 +3934,38 @@ void GameAutomationEngine::RenderStructInspectorSubTab(const MemoryManager& memo
         ImGui::TableSetupColumn("Hızlı Ata", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableHeadersRow();
 
+        auto renderInspBtn = [&](const char* label, uint64_t& targetField, uint64_t rowOff, const char* logPrefix) {
+            const bool active = (targetField != 0 && targetField == rowOff);
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.58f, 0.28f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.34f, 1.0f));
+            }
+            if (ImGui::SmallButton(label)) {
+                targetField = rowOff;
+                SyncOffsetBuffersFromConfig();
+                AddLog(std::string(logPrefix) + " atandı: " + Metin2::FormatHex(rowOff));
+            }
+            if (active) {
+                ImGui::PopStyleColor(2);
+            }
+        };
+
+        const bool useLockedInsp = (m_inspector.filterMode != 0 && !m_inspector.frozenFilterOffsets.empty());
         for (size_t i = 0; i < m_inspector.rows.size(); ++i) {
             const auto& row = m_inspector.rows[i];
-            if (m_inspector.filterMode == 1 && !row.changedFromSnapshot) continue;
-            if (m_inspector.filterMode == 2 && !row.looksLikeCoordChange) continue;
-            if (m_inspector.filterMode == 3 && (row.u32Value == 0 || row.u32Value > 50000000U)) continue;
-            if (m_inspector.filterMode == 4 && (!std::isfinite(row.f32Value) || row.f32Value < 0.8f || row.f32Value > 2.5f)) continue;
+            if (useLockedInsp) {
+                if (!std::binary_search(
+                        m_inspector.frozenFilterOffsets.begin(),
+                        m_inspector.frozenFilterOffsets.end(),
+                        row.offset)) {
+                    continue;
+                }
+            } else {
+                if (m_inspector.filterMode == 1 && !row.changedFromSnapshot) continue;
+                if (m_inspector.filterMode == 2 && !row.looksLikeCoordChange) continue;
+                if (m_inspector.filterMode == 3 && (row.u32Value == 0 || row.u32Value > 50000000U)) continue;
+                if (m_inspector.filterMode == 4 && (!std::isfinite(row.f32Value) || row.f32Value < 0.8f || row.f32Value > 2.5f)) continue;
+            }
 
             ImGui::PushID(10000 + static_cast<int>(i));
             ImGui::TableNextRow();
@@ -3762,35 +3989,15 @@ void GameAutomationEngine::RenderStructInspectorSubTab(const MemoryManager& memo
             ImGui::TableSetColumnIndex(3);
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3.0f, 4.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3.0f, 2.0f));
-            if (ImGui::SmallButton("HP")) {
-                m_offsets.offHP = row.offset;
-                SyncOffsetBuffersFromConfig();
-                AddLog("OffHP atandı: " + Metin2::FormatHex(row.offset));
-            }
+            renderInspBtn("HP", m_offsets.offHP, row.offset, "OffHP");
             ImGui::SameLine();
-            if (ImGui::SmallButton("Max")) {
-                m_offsets.offMaxHP = row.offset;
-                SyncOffsetBuffersFromConfig();
-                AddLog("OffMaxHP atandı: " + Metin2::FormatHex(row.offset));
-            }
+            renderInspBtn("Max", m_offsets.offMaxHP, row.offset, "OffMaxHP");
             ImGui::SameLine();
-            if (ImGui::SmallButton("X")) {
-                m_offsets.offPosX = row.offset;
-                SyncOffsetBuffersFromConfig();
-                AddLog("OffPosX atandı: " + Metin2::FormatHex(row.offset));
-            }
+            renderInspBtn("X", m_offsets.offPosX, row.offset, "OffPosX");
             ImGui::SameLine();
-            if (ImGui::SmallButton("Y")) {
-                m_offsets.offPosY = row.offset;
-                SyncOffsetBuffersFromConfig();
-                AddLog("OffPosY atandı: " + Metin2::FormatHex(row.offset));
-            }
+            renderInspBtn("Y", m_offsets.offPosY, row.offset, "OffPosY");
             ImGui::SameLine();
-            if (ImGui::SmallButton("VID")) {
-                m_offsets.offVID = row.offset;
-                SyncOffsetBuffersFromConfig();
-                AddLog("OffVID atandı: " + Metin2::FormatHex(row.offset));
-            }
+            renderInspBtn("VID", m_offsets.offVID, row.offset, "OffVID");
             ImGui::SameLine();
             if (ImGui::SmallButton("+")) {
                 ImGui::OpenPopup("AssignMorePopup");

@@ -164,7 +164,7 @@ private:
     struct PointerScannerState {
         static constexpr size_t kMaxFrontier1 = 4096;
         static constexpr size_t kMaxFrontier2 = 16384;
-        static constexpr size_t kMaxChainResults = 200;
+        static constexpr size_t kMaxChainResults = 1000;
 
         enum class Phase {
             Idle = 0,
@@ -210,11 +210,14 @@ private:
     struct StructInspectorState {
         char baseAddressInput[32] = "";
         uint64_t baseAddress = 0;
-        int byteCount = 1024;
+        int byteCount = 2048;
         int filterMode = 0; // 0=Tumu, 1=Degisenler, 2=X/Y Adayi, 3=HP/Max Adayi, 4=Hiz (~1.0)
         bool hasSnapshot = false;
+        bool freezeLiveValues = false;
         std::vector<uint8_t> snapshotBuffer;
         std::vector<M2BotLogic::StructInspectRow> rows;
+        std::vector<uint64_t> frozenFilterOffsets;
+        M2BotLogic::PlayerStructSuggestion suggestion{};
         std::vector<uint8_t> buffer;
         M2BotLogic::CooldownTimer refreshTimer;
         std::string statusMessage;
@@ -299,6 +302,7 @@ private:
 
     void RefreshStructInspector(const MemoryManager& memory, uint64_t nowMs, bool force);
     void CaptureStructSnapshot(const MemoryManager& memory);
+    void LockStructInspectorFilter(const MemoryManager& memory, int filterMode);
     bool ParseScannerTargetValue(uint32_t& outU32,
                                  float& outF32,
                                  M2BotLogic::ScanValueType* outEffectiveType = nullptr,

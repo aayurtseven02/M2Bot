@@ -1567,6 +1567,78 @@ void TestImage3RegressionFixes() {
     }
 }
 
+void TestAutoHpDamageAndFallbackImprovements() {
+    // 1. Large genuine hit (29333 -> 2500, >8x drop) and death (29333 -> 0 -> 15000) must NOT be eliminated
+    M2BotLogic::ScanCandidate cBig{};
+    cBig.address = 0x1780301CULL;
+    cBig.rawUInt32 = 29333u;
+    cBig.detectedType = M2BotLogic::ScanValueType::UInt32;
+    auto bigTrack = M2BotLogic::MakeAutoHpTrack(cBig);
+    M2BotLogic::UpdateAutoHpTrackSample(bigTrack, 2500u, 0.0f);
+    assert(!bigTrack.eliminated);
+    assert(bigTrack.decreaseCount == 1u);
+    assert(bigTrack.lastU32 == 2500u);
+    M2BotLogic::UpdateAutoHpTrackSample(bigTrack, 0u, 0.0f);
+    assert(!bigTrack.eliminated);
+    assert(bigTrack.decreaseCount == 2u);
+    M2BotLogic::UpdateAutoHpTrackSample(bigTrack, 15000u, 0.0f);
+    assert(!bigTrack.eliminated);
+    assert(bigTrack.increaseCount == 1u);
+
+    M2BotLogic::ScanCandidate cSibMax{};
+    cSibMax.address = 0x17803020ULL;
+    cSibMax.rawUInt32 = 29333u;
+    cSibMax.detectedType = M2BotLogic::ScanValueType::UInt32;
+    auto sibMaxTrack = M2BotLogic::MakeAutoHpTrack(cSibMax);
+
+    std::vector<M2BotLogic::AutoHpTrack> tracks = { bigTrack, sibMaxTrack };
+    const auto ranked = M2BotLogic::RankAutoHpTracks(tracks, 8);
+    assert(!ranked.empty());
+    assert(ranked[0].track.address == cBig.address);
+    assert(ranked[0].siblingMaxHpAddress == cSibMax.address);
+    assert(M2BotLogic::ShouldAutoLockHpCandidate(ranked[0]));
+    assert(M2BotLogic::ShouldCommitAutoHpFallback(ranked[0]));
+
+    // 2. Starting scan slightly below MaxHP (29000 -> 29333 regen -> 28500 -> 28600) must still lock
+    M2BotLogic::ScanCandidate cSlightlyLow{};
+    cSlightlyLow.address = 0x18004010ULL;
+    cSlightlyLow.rawUInt32 = 29000u;
+    cSlightlyLow.detectedType = M2BotLogic::ScanValueType::UInt32;
+    auto tRegen = M2BotLogic::MakeAutoHpTrack(cSlightlyLow);
+    M2BotLogic::UpdateAutoHpTrackSample(tRegen, 29333u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tRegen, 28500u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tRegen, 28600u, 0.0f);
+    assert(!tRegen.eliminated);
+
+    M2BotLogic::ScanCandidate cMax{};
+    cMax.address = 0x18004014ULL;
+    cMax.rawUInt32 = 29333u;
+    cMax.detectedType = M2BotLogic::ScanValueType::UInt32;
+    auto tMax = M2BotLogic::MakeAutoHpTrack(cMax);
+    std::vector<M2BotLogic::AutoHpTrack> regenTracks = { tRegen, tMax };
+    const auto regenRanked = M2BotLogic::RankAutoHpTracks(regenTracks, 8);
+    assert(!regenRanked.empty());
+    assert(regenRanked[0].track.address == cSlightlyLow.address);
+    assert(M2BotLogic::ShouldAutoLockHpCandidate(regenRanked[0]));
+    assert(M2BotLogic::ShouldCommitAutoHpFallback(regenRanked[0]));
+
+    // 3. Active combat with 20 flips (< 32) must still qualify for fallback commit
+    M2BotLogic::ScanCandidate cCombat{};
+    cCombat.address = 0x19005010ULL;
+    cCombat.rawUInt32 = 29333u;
+    cCombat.detectedType = M2BotLogic::ScanValueType::UInt32;
+    auto tCombat = M2BotLogic::MakeAutoHpTrack(cCombat);
+    for (int i = 0; i < 10; ++i) {
+        M2BotLogic::UpdateAutoHpTrackSample(tCombat, 28000u - static_cast<uint32_t>(i * 100), 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tCombat, 28200u - static_cast<uint32_t>(i * 100), 0.0f);
+    }
+    assert(tCombat.decreaseCount + tCombat.increaseCount == 20u);
+    std::vector<M2BotLogic::AutoHpTrack> combatTracks = { tCombat };
+    const auto combatRanked = M2BotLogic::RankAutoHpTracks(combatTracks, 4);
+    assert(!combatRanked.empty());
+    assert(M2BotLogic::ShouldCommitAutoHpFallback(combatRanked[0]));
+}
+
 } // namespace
 
 int main() {
@@ -1583,6 +1655,7 @@ int main() {
     TestAnalyticalOneShotDiscoveryEngine();
     TestImage2RegressionFixes();
     TestImage3RegressionFixes();
+    TestAutoHpDamageAndFallbackImprovements();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

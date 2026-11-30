@@ -641,7 +641,8 @@ struct EntitySliceLayout {
 
 enum class ScanValueType {
     UInt32 = 0,
-    Float32 = 1
+    Float32 = 1,
+    AutoIntAndFloat = 2
 };
 
 enum class ScanCompareMode {
@@ -658,6 +659,7 @@ struct ScanCandidate {
     float rawFloat = 0.0f;
     bool isModuleStatic = false;
     uint64_t moduleRva = 0;
+    ScanValueType detectedType = ScanValueType::UInt32;
 };
 
 struct StructInspectRow {
@@ -715,14 +717,34 @@ inline bool MatchesExactScanValue(ScanValueType type,
                                   float f32Val,
                                   uint32_t targetU32,
                                   float targetF32,
-                                  float floatTolerance) noexcept {
+                                  float floatTolerance,
+                                  ScanValueType* outMatchedType = nullptr) noexcept {
     if (type == ScanValueType::UInt32) {
-        return u32Val == targetU32;
-    }
-    if (!std::isfinite(f32Val) || !std::isfinite(targetF32)) {
+        if (u32Val == targetU32) {
+            if (outMatchedType) *outMatchedType = ScanValueType::UInt32;
+            return true;
+        }
         return false;
     }
-    return std::abs(f32Val - targetF32) <= std::max(0.0f, floatTolerance);
+    if (type == ScanValueType::Float32) {
+        if (std::isfinite(f32Val) && std::isfinite(targetF32) &&
+            std::abs(f32Val - targetF32) <= std::max(0.0f, floatTolerance)) {
+            if (outMatchedType) *outMatchedType = ScanValueType::Float32;
+            return true;
+        }
+        return false;
+    }
+    // AutoIntAndFloat: ayni anda hem tam sayi hem float eslesmesini yakala
+    if (u32Val == targetU32) {
+        if (outMatchedType) *outMatchedType = ScanValueType::UInt32;
+        return true;
+    }
+    if (std::isfinite(f32Val) && std::isfinite(targetF32) &&
+        std::abs(f32Val - targetF32) <= std::max(0.0f, floatTolerance)) {
+        if (outMatchedType) *outMatchedType = ScanValueType::Float32;
+        return true;
+    }
+    return false;
 }
 
 inline bool EvaluateScanCandidate(const ScanCandidate& prev,
@@ -733,11 +755,15 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
                                   uint32_t targetU32,
                                   float targetF32,
                                   float floatTolerance) noexcept {
+    const ScanValueType effectiveType =
+        (type == ScanValueType::AutoIntAndFloat) ? prev.detectedType : type;
+
     if (mode == ScanCompareMode::Exact) {
-        return MatchesExactScanValue(type, newU32, newF32, targetU32, targetF32, floatTolerance);
+        return MatchesExactScanValue(
+            effectiveType, newU32, newF32, targetU32, targetF32, floatTolerance);
     }
 
-    if (type == ScanValueType::UInt32) {
+    if (effectiveType == ScanValueType::UInt32) {
         switch (mode) {
         case ScanCompareMode::Changed:   return newU32 != prev.rawUInt32;
         case ScanCompareMode::Unchanged: return newU32 == prev.rawUInt32;
@@ -782,7 +808,8 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
         std::memcpy(&u32, data + off, sizeof(u32));
         std::memcpy(&f32, data + off, sizeof(f32));
 
-        if (!MatchesExactScanValue(type, u32, f32, targetU32, targetF32, floatTolerance)) {
+        ScanValueType matchedType = type;
+        if (!MatchesExactScanValue(type, u32, f32, targetU32, targetF32, floatTolerance, &matchedType)) {
             continue;
         }
 
@@ -795,6 +822,7 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
         cand.rawFloat = f32;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
+        cand.detectedType = matchedType;
         outCandidates.push_back(cand);
 
         if (outCandidates.size() >= maxCandidates) {
@@ -820,6 +848,9 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         return;
     }
 
+    const ScanValueType diffType =
+        (type == ScanValueType::AutoIntAndFloat) ? ScanValueType::UInt32 : type;
+
     const size_t limit = size - 3;
     for (size_t off = 0; off < limit; off += 4) {
         uint32_t prevU32 = 0;
@@ -834,9 +865,10 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         ScanCandidate prevDummy{};
         prevDummy.rawUInt32 = prevU32;
         prevDummy.rawFloat = prevF32;
+        prevDummy.detectedType = diffType;
 
         if (!EvaluateScanCandidate(
-                prevDummy, type, mode, currU32, currF32, targetU32, targetF32, floatTolerance)) {
+                prevDummy, diffType, mode, currU32, currF32, targetU32, targetF32, floatTolerance)) {
             continue;
         }
 
@@ -849,6 +881,7 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         cand.rawFloat = currF32;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
+        cand.detectedType = diffType;
         outCandidates.push_back(cand);
 
         if (outCandidates.size() >= maxCandidates) {

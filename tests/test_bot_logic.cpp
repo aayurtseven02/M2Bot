@@ -929,6 +929,57 @@ void TestBeginnerOffsetDiscoveryTools() {
         oddUnaligned.track.decreaseCount = 2;
         oddUnaligned.score = 600;
         assert(!M2BotLogic::ShouldAutoLockHpCandidate(oddUnaligned));
+
+        // 2782 -> 17440 wild spike must be eliminated; 2782 -> 2700 -> 2784 must lose to 2782 -> 2700 -> 2782;
+        // single-tick drop without MaxHP sibling & UInt16 without sibling must NOT auto-lock
+        M2BotLogic::ScanCandidate cSpike{};
+        cSpike.address = 0x50004000ULL;
+        cSpike.rawUInt32 = 2782u;
+        cSpike.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tSpike = M2BotLogic::MakeAutoHpTrack(cSpike);
+        M2BotLogic::UpdateAutoHpTrackSample(tSpike, 17440u, 0.0f);
+        assert(tSpike.eliminated);
+
+        M2BotLogic::ScanCandidate cOver{};
+        cOver.address = 0x50005000ULL;
+        cOver.rawUInt32 = 2782u;
+        cOver.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tOver = M2BotLogic::MakeAutoHpTrack(cOver);
+        M2BotLogic::UpdateAutoHpTrackSample(tOver, 2700u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tOver, 2650u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tOver, 2784u, 0.0f);
+
+        M2BotLogic::ScanCandidate cReal{};
+        cReal.address = 0x50006000ULL;
+        cReal.rawUInt32 = 2782u;
+        cReal.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tReal = M2BotLogic::MakeAutoHpTrack(cReal);
+        M2BotLogic::UpdateAutoHpTrackSample(tReal, 2700u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tReal, 2650u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tReal, 2782u, 0.0f);
+
+        const auto hpRank = M2BotLogic::RankAutoHpTracks({ tSpike, tOver, tReal }, 8);
+        assert(hpRank.size() == 2 && hpRank[0].track.address == cReal.address);
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(hpRank[0]));
+
+        M2BotLogic::AutoHpScoredCandidate oneDropNoSib{};
+        oneDropNoSib.track.address = 0x50007000ULL;
+        oneDropNoSib.track.detectedType = M2BotLogic::ScanValueType::UInt32;
+        oneDropNoSib.track.initialU32 = 2782u;
+        oneDropNoSib.track.maxU32 = 2782u;
+        oneDropNoSib.track.decreaseCount = 1;
+        oneDropNoSib.track.increaseCount = 1;
+        oneDropNoSib.score = 700;
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(oneDropNoSib));
+
+        M2BotLogic::AutoHpScoredCandidate u16NoSib{};
+        u16NoSib.track.address = 0x50008000ULL;
+        u16NoSib.track.detectedType = M2BotLogic::ScanValueType::UInt16;
+        u16NoSib.track.initialU32 = 2782u;
+        u16NoSib.track.maxU32 = 2782u;
+        u16NoSib.track.decreaseCount = 2;
+        u16NoSib.score = 600;
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(u16NoSib));
     }
 }
 

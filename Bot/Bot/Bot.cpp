@@ -1805,6 +1805,7 @@ void GameAutomationEngine::StartFirstScan(const MemoryManager& memory) {
     m_wizard.autoPipelineActive = false;
     m_wizard.autoMaxHpAddress = 0;
     m_wizard.autoInitialTargetU32 = 0;
+    m_wizard.autoMaxRawChainsSeen = 0;
     m_wizard.hasFallbackChain = false;
     m_wizard.fallbackChain = {};
     m_wizard.fallbackHpAddress = 0;
@@ -1890,6 +1891,7 @@ void GameAutomationEngine::CommitAutoHpDiscovery(const MemoryManager& memory) {
     SyncOffsetBuffersFromConfig();
     m_wizard.autoPipelineActive = true;
     m_wizard.autoCandidateIdx = 0;
+    m_wizard.autoMaxRawChainsSeen = 0;
     m_wizard.hasFallbackChain = false;
     m_wizard.fallbackChain = {};
     m_wizard.fallbackHpAddress = 0;
@@ -2325,9 +2327,13 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 double newF64 = 0.0;
                 std::memcpy(&newF64, &raw8, sizeof(newF64));
 
+                const float narrowTol =
+                    (cmpMode == M2BotLogic::ScanCompareMode::Exact && m_scanner.targetHasInt && m_scanner.targetU32 == 0u)
+                        ? std::min(m_scanner.floatTolerance, 0.05f)
+                        : m_scanner.floatTolerance;
                 if (M2BotLogic::EvaluateScanCandidate(
                         prev, valType, cmpMode, newU32, newF32,
-                        m_scanner.targetU32, m_scanner.targetF32, m_scanner.floatTolerance,
+                        m_scanner.targetU32, m_scanner.targetF32, narrowTol,
                         newF64, m_scanner.targetHasInt)) {
                     M2BotLogic::ScanCandidate updated = prev;
                     updated.rawUInt32 = newU32;
@@ -2455,10 +2461,13 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             }
             const auto& top = m_wizard.autoRanked[0];
             const uint64_t sinceSignal = (nowMs >= m_wizard.autoFirstSignalMs) ? (nowMs - m_wizard.autoFirstSignalMs) : 0;
+            const bool hasClearSignal =
+                (top.track.decreaseCount >= 2) ||
+                (top.track.decreaseCount >= 1 && (top.track.increaseCount >= 1 || top.siblingMaxHpAddress != 0));
             const bool readyStrong = (top.score >= 780 && top.siblingMaxHpAddress != 0 &&
                                       top.track.decreaseCount >= 2 && sinceSignal >= 2500ULL);
             const bool readyModerate =
-                (top.track.decreaseCount >= 2 && top.score >= 520 && sinceSignal >= 4500ULL);
+                (hasClearSignal && top.score >= 520 && sinceSignal >= 4500ULL);
             if (readyStrong || readyModerate) {
                 CommitAutoHpDiscovery(memory);
                 break;
@@ -2603,6 +2612,8 @@ void GameAutomationEngine::ResetPointerScan() {
     m_ptrScanner.verifyTimer.Reset();
     m_ptrScanner.verifyInitialBases.clear();
     m_ptrScanner.verifyLastValues.clear();
+    m_ptrScanner.verifyPrevDir.clear();
+    m_ptrScanner.verifyReversals.clear();
     m_ptrScanner.sortedTargets.clear();
     m_ptrScanner.targetToFrontierIdx.clear();
     m_ptrScanner.frontier1.clear();
@@ -2660,7 +2671,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             if (m_wizard.autoPipelineActive && m_wizard.autoInitialTargetU32 > 0) {
                 maxSaneHp = std::max<uint32_t>(m_wizard.autoInitialTargetU32 * 2u + 1000u, 5000u);
             }
-            outSane = (hp > 0u && hp <= maxSaneHp);
+            outSane = (hp <= maxSaneHp);
             return true;
         }
         uint32_t v = 0;
@@ -2727,6 +2738,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         }
 
         if (m_wizard.autoPipelineActive) {
+            m_wizard.autoMaxRawChainsSeen = std::max(m_wizard.autoMaxRawChainsSeen, m_ptrScanner.results.size());
             auto commitAutoSelection = [&](const M2BotLogic::PointerChainCandidate& chosenChain,
                                            uint64_t hpAddr,
                                            uint64_t maxHpAddr,
@@ -2840,8 +2852,18 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             }
 
             m_wizard.autoPipelineActive = false;
-            m_ptrScanner.statusMessage =
-                "Kararlı [SABİT] pointer bulunamadı (adaylar oynak/geçici). Adım 1'de başka HP adayı seçip tekrar deneyin.";
+            if (m_wizard.autoMaxRawChainsSeen == 0) {
+                m_ptrScanner.statusMessage =
+                    "Ana modül içinde HP adresine giden pointer zinciri bulunamadı (0 zincir). Adım 1'den başka HP adayı seçin veya manuel 'İlk Tara -> Ölüp 0 Daralt -> HP Seç' deneyin.";
+            } else {
+                char errMsg[220]{};
+                std::snprintf(
+                    errMsg,
+                    sizeof(errMsg),
+                    "Bulunan %zu pointer zincirinden hiçbiri [SABİT] çıkmadı (oynak/geçici). Adım 1'de başka HP adayı seçip tekrar deneyin.",
+                    m_wizard.autoMaxRawChainsSeen);
+                m_ptrScanner.statusMessage = errMsg;
+            }
         }
     };
 
@@ -2849,7 +2871,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         m_ptrScanner.regions.clear();
         m_ptrScanner.passMatches.clear();
 
-        std::vector<uint8_t> structProbeBuf(4096, 0);
+        std::vector<uint8_t> structProbeBuf(8192, 0);
         for (auto& res : m_ptrScanner.results) {
             if (res.chainOffsets.empty() && res.structOffset == 0 &&
                 M2BotLogic::IsInsideModule(modBase + res.moduleRva, modBase, modSize) &&
@@ -2953,6 +2975,8 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
 
         m_ptrScanner.verifyInitialBases.resize(m_ptrScanner.results.size(), 0);
         m_ptrScanner.verifyLastValues.resize(m_ptrScanner.results.size(), 0);
+        m_ptrScanner.verifyPrevDir.assign(m_ptrScanner.results.size(), 0);
+        m_ptrScanner.verifyReversals.assign(m_ptrScanner.results.size(), 0);
         for (size_t i = 0; i < m_ptrScanner.results.size(); ++i) {
             const auto& r = m_ptrScanner.results[i];
             m_ptrScanner.verifyInitialBases[i] = r.resolvedBase;
@@ -3022,6 +3046,12 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     if (std::abs(fv - prevX) > 2000.0f || std::abs(currY - prevY) > 2000.0f) {
                         r.valueStable = false;
                     }
+                } else if (m_ptrScanner.assignPurpose == 0) {
+                    const int8_t dir = (pv > m_ptrScanner.verifyLastValues[i]) ? 1 : -1;
+                    if (m_ptrScanner.verifyPrevDir[i] != 0 && m_ptrScanner.verifyPrevDir[i] != dir) {
+                        ++m_ptrScanner.verifyReversals[i];
+                    }
+                    m_ptrScanner.verifyPrevDir[i] = dir;
                 }
                 ++r.valueChanges;
                 m_ptrScanner.verifyLastValues[i] = pv;
@@ -3052,8 +3082,15 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             return;
         }
 
-        for (auto& r : m_ptrScanner.results) {
-            if (r.valueChanges >= 3u) {
+        for (size_t i = 0; i < m_ptrScanner.results.size(); ++i) {
+            auto& r = m_ptrScanner.results[i];
+            if (m_ptrScanner.assignPurpose == 0) {
+                // HP icin yalnizca her adimda ileri-geri salinim (yon degisimi >= 3) oynak sayilir;
+                // duzgun can yenilenmesi veya hasar + yenilenme gecerlidir!
+                if (i < m_ptrScanner.verifyReversals.size() && m_ptrScanner.verifyReversals[i] >= 3u) {
+                    r.valueStable = false;
+                }
+            } else if (m_ptrScanner.assignPurpose != 2 && r.valueChanges >= 3u) {
                 r.valueStable = false;
             }
         }
@@ -3110,7 +3147,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     ptrSize,
                     m_ptrScanner.sortedTargets,
                     currMaxOff,
-                    2048,
+                    8192,
                     m_ptrScanner.passMatches);
 
                 for (const auto& m : m_ptrScanner.passMatches) {
@@ -3223,7 +3260,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 ptrSize,
                 m_ptrScanner.sortedTargets,
                 maxChainOff,
-                2048,
+                8192,
                 m_ptrScanner.passMatches);
 
             for (const auto& m : m_ptrScanner.passMatches) {

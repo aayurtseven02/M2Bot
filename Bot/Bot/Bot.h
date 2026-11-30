@@ -165,8 +165,8 @@ private:
     };
 
     struct PointerScannerState {
-        static constexpr size_t kMaxFrontier1 = 4096;
-        static constexpr size_t kMaxFrontier2 = 16384;
+        static constexpr size_t kMaxFrontier1 = 8192;
+        static constexpr size_t kMaxFrontier2 = 32768;
         static constexpr size_t kMaxChainResults = 4000;
 
         enum class Phase {
@@ -179,8 +179,8 @@ private:
 
         char targetAddressInput[32] = "";
         uint64_t targetAddress = 0;
-        int maxStructOffset = 0x1000;
-        int maxChainOffset = 0x400;
+        int maxStructOffset = 0x2000;
+        int maxChainOffset = 0x800;
         int maxDepth = 3; // 1, 2 or 3
         int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset, 2 = CoordBase
 
@@ -195,6 +195,8 @@ private:
         M2BotLogic::CooldownTimer verifyTimer;
         std::vector<uint64_t> verifyInitialBases;
         std::vector<uint64_t> verifyLastValues;
+        std::vector<int8_t> verifyPrevDir;
+        std::vector<uint16_t> verifyReversals;
 
         std::vector<uint64_t> sortedTargets;
         std::vector<size_t> targetToFrontierIdx;
@@ -266,6 +268,7 @@ private:
         uint32_t autoInitialTargetU32 = 0;
         bool autoPipelineActive = false;
         size_t autoCandidateIdx = 0;
+        size_t autoMaxRawChainsSeen = 0;
         bool hasFallbackChain = false;
         M2BotLogic::PointerChainCandidate fallbackChain{};
         uint64_t fallbackHpAddress = 0;

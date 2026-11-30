@@ -605,6 +605,58 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(M2BotLogic::EvaluateScanCandidate(autoCands[0], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Increased, 2695u, 0.0f, 0u, 0.0f, 1.0f));
         assert(M2BotLogic::EvaluateScanCandidate(autoCands[2], M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Increased, 0u, 2695.0f, 0u, 0.0f, 1.0f));
     }
+
+    // 8. One-click AutoHpTrack watching & ranking (initial 2872 -> take hit -> regen)
+    {
+        auto makeU32 = [](uint64_t addr, uint32_t v) {
+            M2BotLogic::ScanCandidate c{};
+            c.address = addr;
+            c.rawUInt32 = v;
+            c.detectedType = M2BotLogic::ScanValueType::UInt32;
+            return M2BotLogic::MakeAutoHpTrack(c);
+        };
+        auto makeF32 = [](uint64_t addr, float v) {
+            M2BotLogic::ScanCandidate c{};
+            c.address = addr;
+            c.rawFloat = v;
+            c.detectedType = M2BotLogic::ScanValueType::Float32;
+            return M2BotLogic::MakeAutoHpTrack(c);
+        };
+
+        std::vector<M2BotLogic::AutoHpTrack> tracks = {
+            makeU32(0x10001100ULL, 2872u), // Real HP
+            makeU32(0x10001104ULL, 2872u), // Real MaxHP (+4 neighbor, stays 2872)
+            makeU32(0x20004000ULL, 2872u), // UI copy without MaxHP neighbor
+            makeU32(0x30001000ULL, 2872u), // Unrelated value jumping out of bounds
+            makeU32(0x30002000ULL, 2872u), // Monotonic counter climbing up only
+            makeF32(0x40005000ULL, 2872.0f) // Float32 HP candidate
+        };
+
+        // Tick 1: Hasar alindi (2872 -> 2510), MaxHP sabit kaldi
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[0], 2510u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[1], 2872u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[2], 2510u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[3], 99999999u, 0.0f); // Elenecek
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[4], 2873u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[5], 0u, 2510.0f);
+
+        // Tick 2: Can kendi yenileniyor (2510 -> 2685)
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[0], 2685u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[1], 2872u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[2], 2685u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[4], 2874u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tracks[5], 0u, 2685.0f);
+
+        assert(tracks[3].eliminated);
+        assert(!tracks[0].eliminated);
+
+        const auto ranked = M2BotLogic::RankAutoHpTracks(tracks, 8);
+        assert(ranked.size() == 4); // MaxHP (unchanged) and eliminated junk excluded
+        assert(ranked[0].track.address == 0x10001100ULL);
+        assert(ranked[0].siblingMaxHpAddress == 0x10001104ULL);
+        assert(ranked[0].score > ranked[1].score);
+        assert(ranked.back().track.address == 0x30002000ULL); // Monotonic up-only counter ranks lowest
+    }
 }
 
 } // namespace

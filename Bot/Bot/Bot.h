@@ -111,7 +111,8 @@ private:
             ExactFirst = 1,
             UnknownCapture = 2,
             UnknownNext = 3,
-            Narrowing = 4
+            Narrowing = 4,
+            AutoWatch = 5
         };
 
         int valueTypeIdx = 2; // 2 = Oto (UInt32 + Float32)
@@ -122,6 +123,7 @@ private:
 
         ScanPhase phase = ScanPhase::Idle;
         bool scanning = false;
+        bool autoHpMode = false;
         bool hasScannedOnce = false;
         bool hasUnknownSnapshot = false;
         uint32_t targetU32 = 0;
@@ -216,8 +218,26 @@ private:
     };
 
     struct OffsetWizardState {
+        static constexpr size_t kMaxAutoWatchTracks = 250000;
+
         uint64_t selectedHpAddress = 0;
+        uint64_t autoMaxHpAddress = 0;
+        bool autoPipelineActive = false;
+        size_t autoCandidateIdx = 0;
+        size_t autoCursor = 0;
+        uint64_t autoStartMs = 0;
+        uint64_t autoFirstSignalMs = 0;
+        M2BotLogic::CooldownTimer autoWatchTimer;
+        std::vector<M2BotLogic::AutoHpTrack> autoTracks;
+        std::vector<M2BotLogic::AutoHpScoredCandidate> autoRanked;
+        std::vector<M2BotLogic::AutoHpScoredCandidate> autoBackupCandidates;
         std::string statusMessage;
+
+        void ReleaseAutoTracks() {
+            autoTracks.clear();
+            autoTracks.shrink_to_fit();
+            autoCursor = 0;
+        }
     };
 
     struct ChatMacroState {
@@ -253,6 +273,9 @@ private:
     bool TeleportPlayerTo(MemoryManager& memory, float worldX, float worldY, const char* reason);
 
     void StartFirstScan(const MemoryManager& memory);
+    void StartAutoHpDiscovery(const MemoryManager& memory);
+    void CommitAutoHpDiscovery(const MemoryManager& memory);
+    void CancelAutoHpDiscovery();
     void StartUnknownScan(const MemoryManager& memory);
     void StartNextScan();
     void ResetScan();

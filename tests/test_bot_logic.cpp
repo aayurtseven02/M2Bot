@@ -1,0 +1,458 @@
+#include "../Bot/Bot/BotLogic.h"
+#include "../Bot/Bot/Offsets.h"
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <limits>
+#include <vector>
+
+namespace {
+
+void TestHexAndChainParsing() {
+    uint64_t val = 0;
+    assert(Metin2::ParseHexUint64("0x1A2B3C", val) && val == 0x1A2B3CULL);
+    assert(Metin2::ParseHexUint64("  0XdeadBEEF ", val) && val == 0xDEADBEEFULL);
+    assert(Metin2::ParseHexUint64("ff00", val) && val == 0xFF00ULL);
+    assert(Metin2::ParseHexUint64("0", val) && val == 0ULL);
+    assert(!Metin2::ParseHexUint64("", val));
+    assert(!Metin2::ParseHexUint64("0x", val));
+    assert(!Metin2::ParseHexUint64("0x12G4", val));
+
+    std::vector<uint64_t> chain;
+    assert(Metin2::ParsePointerChain("", chain) && chain.empty());
+    assert(Metin2::ParsePointerChain("0x10, 0x24, 8", chain));
+    assert(chain.size() == 3 && chain[0] == 0x10 && chain[1] == 0x24 && chain[2] == 0x8);
+    assert(Metin2::FormatPointerChain(chain) == "0x10, 0x24, 0x8");
+    assert(!Metin2::ParsePointerChain("0x10, xyz", chain));
+}
+
+void TestOffsetsIniRoundTripAndValidation() {
+    Metin2::OffsetConfig cfg;
+    assert(!cfg.IsConfigured());
+    assert(!cfg.HasPlayerOffsets());
+    assert(!cfg.HasEntityOffsets());
+
+    cfg.processName = "custom_client.bin";
+    cfg.localPlayer = 0x123456;
+    cfg.playerChain = { 0x10, 0x4 };
+    cfg.entityListBase = 0x654321;
+    cfg.targetVIDOffset = 0x777777;
+    cfg.targetVIDChain = { 0x18 };
+    cfg.offHP = 0x100;
+    cfg.offMaxHP = 0x104;
+    cfg.offMP = 0x108;
+    cfg.offMaxMP = 0x10C;
+    cfg.offVID = 0x200;
+    cfg.offPosX = 0x300;
+    cfg.offPosY = 0x304;
+    cfg.offType = 0x150;
+    cfg.offIsDead = 0x160;
+    cfg.offAttackSpeed = 0x240;
+    cfg.offWallhack = 0x244;
+    cfg.filterByType = true;
+    cfg.monsterTypeId = 0x0;
+    cfg.metinTypeId = 0x2;
+    cfg.bossTypeId = 0x3;
+    cfg.bossMinMaxHp = 50000;
+    cfg.wallhackOnValue = 1;
+    cfg.wallhackOffValue = 0;
+    cfg.entityCount = 1024;
+
+    assert(cfg.IsConfigured());
+    assert(cfg.HasPlayerOffsets());
+    assert(cfg.HasManaOffsets());
+    assert(cfg.HasEntityOffsets());
+    assert(cfg.HasPullOffsets());
+    assert(cfg.HasTargetLockOffset());
+
+    const auto tempFile = (std::filesystem::temp_directory_path() / "m2bot_test_offsets.ini").string();
+    assert(Metin2::SaveOffsetsIni(tempFile, cfg));
+
+    Metin2::OffsetConfig reloaded;
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(tempFile, reloaded, &err));
+    assert(reloaded.processName == cfg.processName);
+    assert(reloaded.localPlayer == cfg.localPlayer);
+    assert(reloaded.playerChain == cfg.playerChain);
+    assert(reloaded.entityListBase == cfg.entityListBase);
+    assert(reloaded.targetVIDOffset == cfg.targetVIDOffset);
+    assert(reloaded.targetVIDChain == cfg.targetVIDChain);
+    assert(reloaded.offHP == cfg.offHP);
+    assert(reloaded.offMaxHP == cfg.offMaxHP);
+    assert(reloaded.offMP == cfg.offMP);
+    assert(reloaded.offMaxMP == cfg.offMaxMP);
+    assert(reloaded.offVID == cfg.offVID);
+    assert(reloaded.offPosX == cfg.offPosX);
+    assert(reloaded.offPosY == cfg.offPosY);
+    assert(reloaded.offType == cfg.offType);
+    assert(reloaded.offIsDead == cfg.offIsDead);
+    assert(reloaded.offAttackSpeed == cfg.offAttackSpeed);
+    assert(reloaded.offWallhack == cfg.offWallhack);
+    assert(reloaded.filterByType == cfg.filterByType);
+    assert(reloaded.monsterTypeId == cfg.monsterTypeId);
+    assert(reloaded.metinTypeId == cfg.metinTypeId);
+    assert(reloaded.bossTypeId == cfg.bossTypeId);
+    assert(reloaded.bossMinMaxHp == cfg.bossMinMaxHp);
+    assert(reloaded.wallhackOnValue == cfg.wallhackOnValue);
+    assert(reloaded.wallhackOffValue == cfg.wallhackOffValue);
+    assert(reloaded.entityCount == cfg.entityCount);
+
+    std::filesystem::remove(tempFile);
+
+    // Unicode Turkish path (e.g. Masaüstü) round-trip via PathFromUtf8
+    const auto unicodeDir = std::filesystem::temp_directory_path() /
+        std::filesystem::path(std::u8string(u8"m2bot_Masaüstü_test"));
+    std::filesystem::create_directories(unicodeDir);
+    const auto u8File = (unicodeDir / "offsets.ini").u8string();
+    const std::string utf8FileStr(reinterpret_cast<const char*>(u8File.data()), u8File.size());
+    assert(Metin2::SaveOffsetsIni(utf8FileStr, cfg));
+    Metin2::OffsetConfig unicodeReloaded;
+    assert(Metin2::LoadOffsetsIni(utf8FileStr, unicodeReloaded, &err));
+    assert(unicodeReloaded.localPlayer == cfg.localPlayer);
+    std::filesystem::remove_all(unicodeDir);
+
+    // Example template file shipped in Bot/Bot/offsets.example.ini must parse cleanly
+    Metin2::OffsetConfig exampleCfg;
+    std::string exampleErr;
+    assert(Metin2::LoadOffsetsIni("Bot/Bot/offsets.example.ini", exampleCfg, &exampleErr));
+    assert(exampleCfg.processName == "metin2client.bin");
+    assert(exampleCfg.entityCount == 512);
+    assert(!exampleCfg.IsConfigured());
+}
+
+void TestCooldownAndAutomationRules() {
+    M2BotLogic::CooldownTimer timer;
+    assert(timer.Ready(0, 500));
+    assert(timer.TryConsume(0, 500));
+    assert(!timer.TryConsume(100, 500));
+    assert(!timer.TryConsume(499, 500));
+    assert(timer.TryConsume(500, 500));
+    timer.Reset();
+    assert(timer.Ready(10, 500));
+
+    M2BotLogic::BotSettings settings;
+    M2BotLogic::BotTelemetry telemetry;
+
+    // Dead player (currentHP == 0) must NOT trigger AutoPot
+    settings.autoPot = true;
+    settings.potThreshold = 50.0f;
+    telemetry.playerValid = true;
+    telemetry.currentHP = 0;
+    telemetry.maxHP = 10000;
+    telemetry.hpPercent = M2BotLogic::ComputeHpPercent(telemetry.currentHP, telemetry.maxHP);
+    assert(!M2BotLogic::ShouldTriggerAutoPot(settings, telemetry));
+
+    // Injured alive player triggers AutoPot
+    telemetry.currentHP = 4000;
+    telemetry.hpPercent = M2BotLogic::ComputeHpPercent(telemetry.currentHP, telemetry.maxHP);
+    assert(std::abs(telemetry.hpPercent - 40.0f) < 0.01f);
+    assert(M2BotLogic::ShouldTriggerAutoPot(settings, telemetry));
+
+    // Clamps overflowed HP > MaxHP cleanly to 100%
+    assert(M2BotLogic::ComputeHpPercent(12000, 10000) == 100.0f);
+    assert(M2BotLogic::ComputeHpPercent(500, 0) == 0.0f);
+
+    // AutoAttack requires target unless attackWithoutTarget is true
+    settings.autoAttack = true;
+    settings.mobPull = true;
+    telemetry.nearestVID = 0;
+    assert(!M2BotLogic::ShouldTriggerAutoAttack(settings, telemetry));
+    settings.attackWithoutTarget = true;
+    assert(M2BotLogic::ShouldTriggerAutoAttack(settings, telemetry));
+    settings.attackWithoutTarget = false;
+    telemetry.nearestVID = 42;
+    assert(M2BotLogic::ShouldTriggerAutoAttack(settings, telemetry));
+}
+
+void TestEntityFilteringAndSliceLayout() {
+    Metin2::OffsetConfig cfg;
+    cfg.localPlayer = 0x1000;
+    cfg.entityListBase = 0x2000;
+    cfg.offHP = 0x10;
+    cfg.offMaxHP = 0x14;
+    cfg.offVID = 0x20;
+    cfg.offPosX = 0x30;
+    cfg.offPosY = 0x34;
+    cfg.offType = 0x40;
+    cfg.offIsDead = 0x44;
+    cfg.filterByType = true;
+    cfg.monsterTypeId = 0;
+    cfg.metinTypeId = 2;
+
+    const uint64_t playerPtr = 0xAAAA0000ULL;
+    const uint64_t mobPtr = 0xBBBB0000ULL;
+
+    // Self pointer rejected
+    assert(!M2BotLogic::ShouldIncludeEntity(cfg, playerPtr, playerPtr, 100, 100, 1, 10.0f, 10.0f, 0, 0));
+    // Dead or zero HP rejected
+    assert(!M2BotLogic::ShouldIncludeEntity(cfg, mobPtr, playerPtr, 0, 100, 1, 10.0f, 10.0f, 0, 0));
+    assert(!M2BotLogic::ShouldIncludeEntity(cfg, mobPtr, playerPtr, 100, 100, 1, 10.0f, 10.0f, 0, 1));
+    // NaN coordinate rejected
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    assert(!M2BotLogic::ShouldIncludeEntity(cfg, mobPtr, playerPtr, 100, 100, 1, nanVal, 10.0f, 0, 0));
+    // Player/NPC type (e.g. type=6) rejected when filterByType=true
+    assert(!M2BotLogic::ShouldIncludeEntity(cfg, mobPtr, playerPtr, 100, 100, 1, 10.0f, 10.0f, 6, 0));
+    // Valid monster & metin stone accepted
+    assert(M2BotLogic::ShouldIncludeEntity(cfg, mobPtr, playerPtr, 100, 100, 1, 10.0f, 10.0f, 0, 0));
+    assert(M2BotLogic::ShouldIncludeEntity(cfg, mobPtr, playerPtr, 100, 100, 2, 10.0f, 10.0f, 2, 0));
+
+    // EntitySliceLayout batch extraction
+    const auto layout = M2BotLogic::EntitySliceLayout::FromOffsets(cfg);
+    assert(layout.canBatch);
+    assert(layout.minOffset == 0x10);
+    assert(layout.spanSize == (0x45 - 0x10));
+
+    std::vector<uint8_t> buf(layout.spanSize, 0);
+    const uint32_t expectedHP = 850;
+    const uint32_t expectedVID = 9912;
+    const float expectedX = 1234.5f;
+    const float expectedY = 5678.25f;
+    const uint8_t expectedDead = 0;
+
+    std::memcpy(buf.data() + (cfg.offHP - layout.minOffset), &expectedHP, sizeof(expectedHP));
+    std::memcpy(buf.data() + (cfg.offVID - layout.minOffset), &expectedVID, sizeof(expectedVID));
+    std::memcpy(buf.data() + (cfg.offPosX - layout.minOffset), &expectedX, sizeof(expectedX));
+    std::memcpy(buf.data() + (cfg.offPosY - layout.minOffset), &expectedY, sizeof(expectedY));
+    std::memcpy(buf.data() + (cfg.offIsDead - layout.minOffset), &expectedDead, sizeof(expectedDead));
+
+    uint32_t hp = 0, vid = 0;
+    float x = 0.0f, y = 0.0f;
+    uint8_t dead = 1;
+    assert(layout.Extract(buf, cfg.offHP, hp) && hp == expectedHP);
+    assert(layout.Extract(buf, cfg.offVID, vid) && vid == expectedVID);
+    assert(layout.Extract(buf, cfg.offPosX, x) && x == expectedX);
+    assert(layout.Extract(buf, cfg.offPosY, y) && y == expectedY);
+    assert(layout.Extract(buf, cfg.offIsDead, dead) && dead == expectedDead);
+}
+
+void TestClientProfilesAndScannerLogic() {
+    // 1. Fingerprint formatting & safe filename building
+    assert(Metin2::FormatFingerprintId(0x65A1B2C3u, 0x01234000u) == "65A1B2C3_01234000");
+    assert(Metin2::SanitizeProfileStem("metin2client.bin") == "metin2client");
+    assert(Metin2::SanitizeProfileStem("../bad:name?.exe") == "bad_name_");
+    assert(Metin2::SanitizeProfileStem("Server Client.exe") == "server_client");
+    assert(Metin2::BuildProfileFilename("metin2client.exe", 0x1234u, 0xABCDE000u) ==
+           "metin2client_00001234_ABCDE000.ini");
+
+    const auto profileTempDir = std::filesystem::temp_directory_path() / "m2bot_profiles_unit_test";
+    std::filesystem::remove_all(profileTempDir);
+    const std::string profilePath = Metin2::BuildProfileFilePath(
+        profileTempDir.string(), "Server Client.exe", 0xABCDEF01u, 0x00450000u);
+    assert(!profilePath.empty());
+
+    Metin2::OffsetConfig profileCfg;
+    profileCfg.processName = "Server Client.exe";
+    profileCfg.localPlayer = 0x1A2B3C;
+    profileCfg.offHP = 0x540;
+    assert(Metin2::SaveOffsetsIni(profilePath, profileCfg));
+    assert(std::filesystem::exists(Metin2::PathFromUtf8(profilePath)));
+
+    Metin2::OffsetConfig loadedProfile;
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(profilePath, loadedProfile, &err));
+    assert(loadedProfile.localPlayer == 0x1A2B3C && loadedProfile.offHP == 0x540);
+    std::filesystem::remove_all(profileTempDir);
+
+    // 2. Module boundary & RVA checks
+    assert(M2BotLogic::IsInsideModule(0x401234ULL, 0x400000ULL, 0x50000u));
+    assert(!M2BotLogic::IsInsideModule(0x3FFFFFULL, 0x400000ULL, 0x50000u));
+    assert(!M2BotLogic::IsInsideModule(0x450000ULL, 0x400000ULL, 0x50000u));
+
+    // 3. UInt32 & Float32 buffer scanning + narrowing modes
+    std::vector<uint8_t> memBuf(64, 0);
+    const uint32_t targetHp = 4321u;
+    const uint32_t nonMatch = 9999u;
+    const float targetX = 2450.25f;
+    std::memcpy(memBuf.data() + 0x08, &targetHp, sizeof(targetHp));
+    std::memcpy(memBuf.data() + 0x10, &nonMatch, sizeof(nonMatch));
+    std::memcpy(memBuf.data() + 0x24, &targetX, sizeof(targetX));
+
+    std::vector<M2BotLogic::ScanCandidate> cands;
+    M2BotLogic::ScanBufferForCandidates(
+        0x401000ULL,
+        memBuf.data(),
+        memBuf.size(),
+        M2BotLogic::ScanValueType::UInt32,
+        targetHp,
+        0.0f,
+        0.0f,
+        0x400000ULL,
+        0x10000u,
+        100,
+        cands);
+    assert(cands.size() == 1);
+    assert(cands[0].address == 0x401008ULL);
+    assert(cands[0].isModuleStatic);
+    assert(cands[0].moduleRva == 0x1008ULL);
+    assert(cands[0].rawUInt32 == targetHp);
+
+    // Narrowing evaluation modes
+    assert(M2BotLogic::EvaluateScanCandidate(cands[0], M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::Decreased, 4100u, 0.0f, 0u, 0.0f, 0.0f));
+    assert(!M2BotLogic::EvaluateScanCandidate(cands[0], M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::Increased, 4100u, 0.0f, 0u, 0.0f, 0.0f));
+    assert(M2BotLogic::EvaluateScanCandidate(cands[0], M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::Changed, 4100u, 0.0f, 0u, 0.0f, 0.0f));
+    assert(M2BotLogic::EvaluateScanCandidate(cands[0], M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::Unchanged, targetHp, 0.0f, 0u, 0.0f, 0.0f));
+    assert(M2BotLogic::EvaluateScanCandidate(cands[0], M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::Exact, 5000u, 0.0f, 5000u, 0.0f, 0.0f));
+
+    // Float32 tolerance match
+    std::vector<M2BotLogic::ScanCandidate> floatCands;
+    M2BotLogic::ScanBufferForCandidates(
+        0x20000000ULL,
+        memBuf.data(),
+        memBuf.size(),
+        M2BotLogic::ScanValueType::Float32,
+        0u,
+        2450.0f,
+        0.5f,
+        0x400000ULL,
+        0x10000u,
+        100,
+        floatCands);
+    assert(floatCands.size() == 1);
+    assert(floatCands[0].address == 0x20000024ULL);
+    assert(!floatCands[0].isModuleStatic);
+
+    // 4. Struct dissector row decoding
+    const auto rows = M2BotLogic::DecodeStructRows(memBuf.data(), memBuf.size());
+    assert(rows.size() == 16);
+    assert(rows[2].offset == 0x08 && rows[2].u32Value == targetHp);
+    assert(rows[9].offset == 0x24 && std::abs(rows[9].f32Value - targetX) < 0.01f);
+}
+
+void TestAdvancedCombatRecoveryAndMapLogic() {
+    // 1. Entity classification (Monster / Metin / Boss by type & maxHP)
+    Metin2::OffsetConfig cfg;
+    cfg.offType = 0x140;
+    cfg.monsterTypeId = 0;
+    cfg.metinTypeId = 2;
+    cfg.bossTypeId = 1;
+    cfg.bossMinMaxHp = 50000;
+
+    assert(M2BotLogic::ClassifyEntityCategory(cfg, 0, 2000) == M2BotLogic::EntityCategory::Monster);
+    assert(M2BotLogic::ClassifyEntityCategory(cfg, 2, 12000) == M2BotLogic::EntityCategory::Metin);
+    assert(M2BotLogic::ClassifyEntityCategory(cfg, 1, 15000) == M2BotLogic::EntityCategory::Boss);
+    assert(M2BotLogic::ClassifyEntityCategory(cfg, 0, 80000) == M2BotLogic::EntityCategory::Boss);
+
+    // 2. Target priority & category filter
+    std::vector<M2BotLogic::EntityInfo> ents = {
+        { 0x1, 100, 1000, 1000, 0, M2BotLogic::EntityCategory::Monster, 10.f, 0.f, 80.f, false },
+        { 0x2, 200, 5000, 5000, 2, M2BotLogic::EntityCategory::Metin, 200.f, 0.f, 200.f, false },
+        { 0x3, 300, 50000, 50000, 1, M2BotLogic::EntityCategory::Boss, 450.f, 0.f, 450.f, false },
+    };
+
+    M2BotLogic::BotSettings settings;
+    settings.targetPriority = M2BotLogic::TargetPriority::Nearest;
+    assert(M2BotLogic::SelectPrimaryTargetIndex(ents, settings) == 0);
+
+    settings.targetPriority = M2BotLogic::TargetPriority::MetinFirst;
+    assert(M2BotLogic::SelectPrimaryTargetIndex(ents, settings) == 1);
+
+    settings.targetPriority = M2BotLogic::TargetPriority::BossFirst;
+    assert(M2BotLogic::SelectPrimaryTargetIndex(ents, settings) == 2);
+
+    settings.targetMetins = false;
+    settings.targetPriority = M2BotLogic::TargetPriority::MetinFirst;
+    assert(M2BotLogic::SelectPrimaryTargetIndex(ents, settings) == 2); // Boss next best!
+
+    // 3. AoE multi-target round-robin within aoeAttackRadius
+    settings.targetMetins = true;
+    settings.aoeAttackRadius = 250.0f; // includes index 0 (80) & 1 (200), excludes 2 (450)
+    size_t cursor = 0;
+    assert(M2BotLogic::SelectNextAoeTargetIndex(ents, settings, cursor) == 0);
+    assert(M2BotLogic::SelectNextAoeTargetIndex(ents, settings, cursor) == 1);
+    assert(M2BotLogic::SelectNextAoeTargetIndex(ents, settings, cursor) == 0);
+
+    // 4. Mana pot triggering
+    M2BotLogic::BotTelemetry tel;
+    tel.playerValid = true;
+    tel.currentHP = 8000;
+    tel.maxHP = 10000;
+    tel.hpPercent = 80.0f;
+    tel.manaValid = true;
+    tel.currentMP = 300;
+    tel.maxMP = 1000;
+    tel.mpPercent = 30.0f;
+    settings.autoManaPot = true;
+    settings.manaThreshold = 40.0f;
+    assert(M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+    tel.mpPercent = 50.0f;
+    assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+
+    // 5. Potion depletion guard
+    M2BotLogic::PotionDepletionTracker potTracker;
+    settings.maxPotRetriesWithoutHeal = 3;
+    M2BotLogic::OnPotionAttempted(2000, 3, potTracker);
+    assert(!potTracker.depleted);
+    M2BotLogic::OnPotionAttempted(1900, 3, potTracker); // attempt 1 no heal
+    M2BotLogic::OnPotionAttempted(1800, 3, potTracker); // attempt 2 no heal
+    assert(!potTracker.depleted);
+    M2BotLogic::OnPotionAttempted(1800, 3, potTracker); // attempt 3 no heal -> depleted!
+    assert(potTracker.depleted);
+
+    tel.outOfPots = true;
+    settings.autoFarm = true;
+    tel.nearestVID = 100;
+    assert(!M2BotLogic::ShouldTriggerAutoAttack(settings, tel)); // stopped when out of pots!
+
+    // Refilling HP clears depletion once above threshold + 5%
+    tel.outOfPots = false;
+    tel.hpPercent = 70.0f;
+    settings.potThreshold = 50.0f;
+    M2BotLogic::SyncPotionTrackerWithTelemetry(settings, tel, potTracker);
+    assert(!potTracker.depleted);
+
+    // 6. Death -> Respawn -> Heal to threshold -> Resume attack state machine
+    M2BotLogic::DeathRecoveryTracker deathTracker;
+    settings.autoRespawn = true;
+    settings.respawnDelayMs = 2000;
+    settings.respawnRetryMs = 2500;
+    settings.resumeAttackHpThreshold = 85.0f;
+
+    auto s1 = M2BotLogic::StepDeathRecovery(1000, true, 0, 0.0f, true, settings, deathTracker);
+    assert(s1.justDied && s1.combatPaused && !s1.shouldPressRespawn);
+    assert(deathTracker.phase == M2BotLogic::DeathRecoveryPhase::DeadWaiting);
+
+    auto s2 = M2BotLogic::StepDeathRecovery(2500, true, 0, 0.0f, true, settings, deathTracker);
+    assert(s2.combatPaused && !s2.shouldPressRespawn); // waiting for 2000ms
+
+    auto s3 = M2BotLogic::StepDeathRecovery(3000, true, 0, 0.0f, true, settings, deathTracker);
+    assert(s3.shouldPressRespawn && s3.combatPaused);
+
+    // Revived at 30% HP -> enters RecoveringHP (combat remains paused, autoPot heals!)
+    auto s4 = M2BotLogic::StepDeathRecovery(3500, true, 3000, 30.0f, false, settings, deathTracker);
+    assert(s4.justStartedRecovering && s4.combatPaused);
+    assert(deathTracker.phase == M2BotLogic::DeathRecoveryPhase::RecoveringHP);
+    tel.recoveryPhase = deathTracker.phase;
+    tel.currentHP = 3000;
+    tel.hpPercent = 30.0f;
+    settings.autoPot = false;
+    assert(M2BotLogic::ShouldTriggerAutoPot(settings, tel)); // autoRespawn heals up even if autoPot was off!
+
+    // Healed to 90% HP -> Alive & resumes combat!
+    auto s5 = M2BotLogic::StepDeathRecovery(5000, true, 9000, 90.0f, false, settings, deathTracker);
+    assert(s5.justRecovered && !s5.combatPaused);
+    assert(deathTracker.phase == M2BotLogic::DeathRecoveryPhase::Alive);
+
+    // 7. Click-to-teleport radar pixel -> world & approach step
+    float wx = 0.0f, wy = 0.0f;
+    M2BotLogic::RadarPixelToWorld(150.0f, 50.0f, 100.0f, 100.0f, 100.0f, 4000.0f, 3000.0f, 2000.0f, wx, wy);
+    // relX = +0.5 -> 4000 + 1000 = 5000, relY = +0.5 -> 3000 + 1000 = 4000
+    assert(std::abs(wx - 5000.0f) < 0.01f && std::abs(wy - 4000.0f) < 0.01f);
+
+    float nx = 0.0f, ny = 0.0f;
+    assert(M2BotLogic::ComputeApproachStep(0.0f, 0.0f, 1000.0f, 0.0f, 180.0f, 300.0f, nx, ny));
+    assert(std::abs(nx - 300.0f) < 0.01f && std::abs(ny) < 0.01f);
+}
+
+} // namespace
+
+int main() {
+    TestHexAndChainParsing();
+    TestOffsetsIniRoundTripAndValidation();
+    TestCooldownAndAutomationRules();
+    TestEntityFilteringAndSliceLayout();
+    TestClientProfilesAndScannerLogic();
+    TestAdvancedCombatRecoveryAndMapLogic();
+    std::puts("All M2Bot logic tests passed!");
+    return 0;
+}

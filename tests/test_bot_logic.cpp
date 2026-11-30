@@ -1639,6 +1639,74 @@ void TestAutoHpDamageAndFallbackImprovements() {
     assert(M2BotLogic::ShouldCommitAutoHpFallback(combatRanked[0]));
 }
 
+void TestNoIdleFalseLockOrBogusMaxHpSp() {
+    // 1. HP=2908 with bogus 8704 nearby (no userMaxHp hint) must NEVER guess 8704 as MaxHP
+    {
+        std::vector<uint8_t> buf(0x400, 0);
+        const uint32_t hp = 2908u;
+        const uint32_t bogus8704 = 8704u;
+        const uint32_t bogusSp15903 = 15903u;
+        std::memcpy(buf.data() + 0x100, &hp, 4);
+        std::memcpy(buf.data() + 0x108, &bogus8704, 4);
+        std::memcpy(buf.data() + 0x120, &bogusSp15903, 4);
+
+        const auto prof = M2BotLogic::ScoreValueCandidateNeighborhood(
+            0x20000100ULL, hp, 0, 0x20000000ULL, buf.data(), buf.size(), 0u, 950u, false, false);
+        assert(!prof.hasSiblingMaxHp);
+        assert(prof.siblingMaxHpAddr == 0);
+        assert(!prof.matchedUserSp);
+
+        const auto hints = M2BotLogic::DetectAutoStructHintsInBuffer(
+            buf.data(), buf.size(), 0x100ULL, 0, hp, 0u, 950u);
+        assert(!hints.foundMaxHp);
+        assert(!hints.foundSP);
+
+        const auto rows = M2BotLogic::DecodeStructRows(buf.data(), buf.size(), buf.data(), buf.size());
+        const auto sugg = M2BotLogic::DetectPlayerStructFields(rows, 0x100ULL, hp);
+        assert(!sugg.foundMaxHp);
+
+        // Adjacent 2908 MaxHP (at +0x04) must still be found when present
+        std::memcpy(buf.data() + 0x104, &hp, 4);
+        const auto hintsReal = M2BotLogic::DetectAutoStructHintsInBuffer(
+            buf.data(), buf.size(), 0x100ULL, 0, hp, 0u, 950u);
+        assert(hintsReal.foundMaxHp && hintsReal.offMaxHP == 0x104ULL && hintsReal.sampleMaxHp == 2908u);
+    }
+
+    // 2. Idle background counter (2908 -> 2907 -> 2906 or aligned counter without MaxHP sibling) must NOT auto-lock
+    {
+        M2BotLogic::ScanCandidate cTinyJitter{};
+        cTinyJitter.address = 0x30001000ULL;
+        cTinyJitter.rawUInt32 = 2908u;
+        cTinyJitter.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tTiny = M2BotLogic::MakeAutoHpTrack(cTinyJitter);
+        M2BotLogic::UpdateAutoHpTrackSample(tTiny, 2907u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tTiny, 2906u, 0.0f);
+
+        M2BotLogic::ScanCandidate cDownTimer{};
+        cDownTimer.address = 0x30002000ULL;
+        cDownTimer.rawUInt32 = 2908u;
+        cDownTimer.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tDown = M2BotLogic::MakeAutoHpTrack(cDownTimer);
+        M2BotLogic::UpdateAutoHpTrackSample(tDown, 2880u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tDown, 2850u, 0.0f);
+
+        const auto ranked = M2BotLogic::RankAutoHpTracks({ tTiny, tDown }, 8);
+        assert(ranked.size() == 2);
+        for (const auto& r : ranked) {
+            assert(!M2BotLogic::ShouldAutoLockHpCandidate(r));
+        }
+
+        // Continuous down-counter (5 drops, 0 regen, 0 sibling) must also fail ShouldCommitAutoHpFallback
+        for (int s = 0; s < 3; ++s) {
+            M2BotLogic::UpdateAutoHpTrackSample(tDown, 2820u - static_cast<uint32_t>(s * 30), 0.0f);
+        }
+        const auto rankedTimer = M2BotLogic::RankAutoHpTracks({ tDown }, 4);
+        assert(rankedTimer.size() == 1);
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(rankedTimer[0]));
+        assert(!M2BotLogic::ShouldCommitAutoHpFallback(rankedTimer[0]));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1656,6 +1724,7 @@ int main() {
     TestImage2RegressionFixes();
     TestImage3RegressionFixes();
     TestAutoHpDamageAndFallbackImprovements();
+    TestNoIdleFalseLockOrBogusMaxHpSp();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

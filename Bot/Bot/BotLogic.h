@@ -1436,9 +1436,10 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
                     prof.siblingMaxHpAddr = bufBase + off;
                     bestMaxDist = dist;
                 }
-            } else if (!prof.matchedUserMaxHp && liveVal >= 30u &&
-                       sib >= liveVal && sib <= 5000000u &&
-                       static_cast<uint64_t>(sib) <= static_cast<uint64_t>(liveVal) * 4ULL) {
+            } else if (userMaxHp == 0 && liveVal >= 30u &&
+                       sib >= liveVal &&
+                       sib <= std::min<uint32_t>(liveVal + std::max<uint32_t>(liveVal / 2u, 300u), 5000000u) &&
+                       (dist <= 0x20ULL || (sib == liveVal && dist <= 0x40ULL))) {
                 if (!prof.hasSiblingMaxHp || dist < bestMaxDist) {
                     prof.hasSiblingMaxHp = true;
                     prof.siblingMaxHpAddr = bufBase + off;
@@ -1555,7 +1556,7 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
         const size_t hi = std::min(size, hpOff + 0x80u + valBytes);
         const uint32_t maxReasonableHp = (hintMaxHp > 0)
             ? hintMaxHp
-            : std::min<uint32_t>(knownHpVal * 4u, 5000000u);
+            : std::min<uint32_t>(knownHpVal + std::max<uint32_t>(knownHpVal / 2u, 300u), 5000000u);
         int bestMaxSc = -1;
         for (size_t off = lo; off + valBytes <= hi; off += stepBytes) {
             if ((off + valBytes > hpOff && off < hpOff + valBytes) ||
@@ -1568,6 +1569,9 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
                 continue;
             }
             const size_t dist = (off > hpOff) ? (off - hpOff) : (hpOff - off);
+            if (hintMaxHp == 0 && dist > 0x20u && !(v == knownHpVal && dist <= 0x40u)) {
+                continue;
+            }
             int sc = (dist <= 8u) ? 300 : ((dist <= 24u) ? 200 : 100);
             if (hintMaxHp > 0) {
                 if (v != hintMaxHp) {
@@ -1576,6 +1580,8 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
                 sc += 600;
             } else if (v == knownHpVal && dist <= 16u) {
                 sc += 180;
+            } else if (v == knownHpVal) {
+                sc += 90;
             }
             if (sc > bestMaxSc) {
                 bestMaxSc = sc;
@@ -1715,11 +1721,11 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
         }
     }
 
-    // 2. MaxHP integer candidate near OffHP (yalnizca gecerli HP varsa tahmin et)
+    // 2. MaxHP integer candidate near OffHP (yalnizca gecerli HP varsa ve gercekci araliktaysa tahmin et)
     if (knownOffHp == 0 || (refHp >= 20u && refHp <= 20000000u)) {
         int bestMaxScore = -1;
         const uint32_t maxReasonableHp = (refHp > 0)
-            ? std::min<uint32_t>(refHp * 4u, 5000000u)
+            ? std::min<uint32_t>(refHp + std::max<uint32_t>(refHp / 2u, 300u), 5000000u)
             : 2000000u;
         for (const auto& r : rows) {
             if (r.offset == knownOffHp) {
@@ -1738,7 +1744,10 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
             const uint64_t dist = (knownOffHp != 0)
                 ? ((r.offset > knownOffHp) ? (r.offset - knownOffHp) : (knownOffHp - r.offset))
                 : 9999ULL;
-            if (knownOffHp != 0 && (dist < 4ULL || dist > 0x60ULL)) {
+            if (knownOffHp != 0 && (dist < 4ULL || dist > 0x40ULL)) {
+                continue;
+            }
+            if (knownOffHp != 0 && refHp > 0 && dist > 0x20ULL && r.u32Value != refHp) {
                 continue;
             }
 
@@ -2354,7 +2363,10 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
         : (isF64Type
             ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.10, 50.0))
             : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
-    const bool droppedSignificant = isIntType
+    const bool hasInitialBaseline = isIntType
+        ? (item.track.initialU32 > 0u)
+        : (isF64Type ? (item.track.initialF64 > 0.5) : (item.track.initialF32 > 0.5f));
+    const bool droppedSignificant = !hasInitialBaseline || (isIntType
         ? (item.track.initialU32 > item.track.minU32 &&
            (item.track.initialU32 - item.track.minU32) >=
                std::min<uint32_t>(std::max<uint32_t>(item.track.initialU32 / 1000u, 8u), 12u))
@@ -2364,21 +2376,25 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
                    std::min(std::max(item.track.initialF64 * 0.001, 8.0), 12.0))
             : (item.track.initialF32 > item.track.minF32 &&
                (item.track.initialF32 - item.track.minF32) >=
-                   std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f)));
-    // Kardeş MaxHP yoksa tek 1-tick ufak titremeye kilitlenme (en az 2 düşüş VEYA anlamlı düşüş + yenilenme)
+                   std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f))));
+    // Kardeş MaxHP yoksa tek basina asagi sayan sayaclara (decreaseCount>=2, increaseCount==0) asla erken kilitlenme;
+    // gercek HP'de ya kardes MaxHP, ya yenilenme (increaseCount>0), ya da XY/MaxHP komsuluk kaniti (+820 skor) bulunur
     const bool enoughDrops = (item.siblingMaxHpAddress != 0)
         ? (item.track.decreaseCount >= 1 && !exceededMaxHp)
-        : (item.track.decreaseCount >= 2 ||
-           (item.track.decreaseCount >= 1 && item.track.increaseCount >= 1 && !exceededMaxHp && droppedSignificant));
+        : ((item.track.decreaseCount >= 1 && item.track.increaseCount >= 1 && !exceededMaxHp) ||
+           (item.track.decreaseCount >= 2 && item.score >= 820));
+    const int minScoreReq = (item.siblingMaxHpAddress != 0) ? 430 : 620;
     return !item.track.eliminated &&
            !droppedToTiny &&
            !oddUnaligned &&
            !u16NoSibling &&
            !roseFarAbove &&
+           droppedSignificant &&
+           item.track.increaseCount <= (item.track.decreaseCount + 2u) &&
            totalFlips < 16u &&
            enoughDrops &&
            (item.track.decreaseCount >= 2 || item.track.increaseCount > 0 || item.siblingMaxHpAddress != 0) &&
-           item.score >= 430;
+           item.score >= minScoreReq;
 }
 
 inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexcept {
@@ -2413,14 +2429,19 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
             : (item.track.initialF32 > item.track.minF32 &&
                (item.track.initialF32 - item.track.minF32) >=
                    std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f)));
+    // Kardeş MaxHP veya yenilenme yokken surekli asagi sayan zamanlayicilari (decreaseCount >= 5, increaseCount == 0) ele
+    const bool looksLikeDownCounter =
+        (item.siblingMaxHpAddress == 0 && item.track.increaseCount == 0 && item.track.decreaseCount >= 5u);
     return !item.track.eliminated &&
            !droppedToTiny &&
            aligned32 &&
            !roseFarAbove &&
+           !looksLikeDownCounter &&
            item.track.decreaseCount >= 1 &&
+           item.track.increaseCount <= (item.track.decreaseCount + 1u) &&
            droppedSignificant &&
-           totalFlips < 32u &&
-           item.score >= 360;
+           totalFlips < 24u &&
+           item.score >= 480;
 }
 
 } // namespace M2BotLogic

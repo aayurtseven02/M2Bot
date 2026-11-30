@@ -1626,17 +1626,29 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
                 AddLog("Yapı içinde hareket eden X/Y otomatik kilitlendi!");
             }
             if (m_offsets.offMaxHP == 0 && m_inspector.suggestion.foundMaxHp) {
-                m_offsets.offMaxHP = m_inspector.suggestion.offMaxHP;
-                updated = true;
-                AddLog("Yapı içinde OffMaxHP otomatik kilitlendi!");
-            }
-            if (m_offsets.offMP == 0 && m_inspector.suggestion.foundSP) {
-                m_offsets.offMP = m_inspector.suggestion.offMP;
-                if (m_inspector.suggestion.offMaxMP != 0) {
-                    m_offsets.offMaxMP = m_inspector.suggestion.offMaxMP;
+                const uint32_t maxRef = (m_wizard.userMaxHpHint > 0)
+                    ? m_wizard.userMaxHpHint
+                    : ((m_wizard.autoInitialTargetU32 > 0)
+                        ? (m_wizard.autoInitialTargetU32 + std::max<uint32_t>(m_wizard.autoInitialTargetU32 / 2u, 300u))
+                        : 5000000u);
+                if (m_inspector.suggestion.sampleMaxHp <= maxRef) {
+                    m_offsets.offMaxHP = m_inspector.suggestion.offMaxHP;
+                    updated = true;
+                    AddLog("Yapı içinde OffMaxHP otomatik kilitlendi!");
                 }
-                updated = true;
-                AddLog("Yapı içinde OffMP/OffMaxMP otomatik kilitlendi!");
+            }
+            // Kullanici SP degeri girmeden arka planda rastgele dusen alanlari OffMP diye otomatik atama (15903 gibi yanlis SP'yi onle)
+            if (m_offsets.offMP == 0 && m_inspector.suggestion.foundSP && m_wizard.userSpHint > 0) {
+                const uint32_t spSample = m_inspector.suggestion.sampleMP;
+                if (spSample >= std::max<uint32_t>(10u, m_wizard.userSpHint / 4u) &&
+                    spSample <= m_wizard.userSpHint + 50u) {
+                    m_offsets.offMP = m_inspector.suggestion.offMP;
+                    if (m_inspector.suggestion.offMaxMP != 0) {
+                        m_offsets.offMaxMP = m_inspector.suggestion.offMaxMP;
+                    }
+                    updated = true;
+                    AddLog("Yapı içinde OffMP/OffMaxMP otomatik kilitlendi!");
+                }
             }
             if (updated) {
                 SyncOffsetBuffersFromConfig();
@@ -2922,7 +2934,8 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     instantRanked.push_back(sc);
                 }
             }
-            if (!pairMatched.empty() && pairMatched.size() <= 16u) {
+            if (!pairMatched.empty() && pairMatched.size() <= 8u &&
+                m_wizard.userMaxHpHint > 0 && m_wizard.userSpHint > 0) {
                 std::sort(instantRanked.begin(), instantRanked.end(),
                           [](const M2BotLogic::AutoHpScoredCandidate& a, const M2BotLogic::AutoHpScoredCandidate& b) {
                               return a.score > b.score;
@@ -2932,10 +2945,8 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 std::snprintf(
                     pairMsg,
                     sizeof(pairMsg),
-                    "Analitik Çift Eşleşmesi! %zu adayda HP + %s bulundu -> doğrudan toplu pointer taramasına geçildi.",
-                    pairMatched.size(),
-                    (m_wizard.userSpHint > 0 && m_wizard.userMaxHpHint > 0) ? "MaxHP + SP" :
-                    (m_wizard.userMaxHpHint > 0 ? "MaxHP" : "SP"));
+                    "Analitik Çift Eşleşmesi! %zu adayda HP + MaxHP + SP bulundu -> doğrudan toplu pointer taramasına geçildi.",
+                    pairMatched.size());
                 m_wizard.diagStageSummary = pairMsg;
                 AddLog(pairMsg);
                 CommitAutoHpDiscovery(memory);
@@ -3487,8 +3498,20 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             }
         }
 
-        // Bir tam tarama turu tamamlandi: adaylari puanla, komsuluk sinyallerini ekle ve en iyileri tabloya yansit
+        // Bir tam tarama turu tamamlandi: ilk 2 sn kendi kendine oynayan parazit sayaclarini ele, adaylari puanla
         m_wizard.autoCursor = 0;
+        const uint64_t passElapsedMs = (nowMs >= m_wizard.autoStartMs) ? (nowMs - m_wizard.autoStartMs) : 0;
+        if (passElapsedMs <= 2000ULL) {
+            for (auto& tr : m_wizard.autoTracks) {
+                if (tr.eliminated) {
+                    continue;
+                }
+                const uint32_t flips = static_cast<uint32_t>(tr.decreaseCount) + static_cast<uint32_t>(tr.increaseCount);
+                if (flips >= 5u || (tr.increaseCount >= 2u && tr.decreaseCount == 0u)) {
+                    tr.eliminated = true;
+                }
+            }
+        }
         m_wizard.autoRanked = M2BotLogic::RankAutoHpTracks(m_wizard.autoTracks, 24);
         if (!m_wizard.autoRanked.empty()) {
             std::vector<uint8_t> neighBuf(0x1800, 0);
@@ -3508,11 +3531,13 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                         m_wizard.userSpHint,
                         (item.track.decreaseCount + item.track.increaseCount) >= 14u,
                         item.track.isModuleStatic);
-                    if (item.siblingMaxHpAddress == 0 && prof.siblingMaxHpAddr != 0) {
+                    if (item.siblingMaxHpAddress == 0 && prof.matchedUserMaxHp && prof.siblingMaxHpAddr != 0) {
                         item.siblingMaxHpAddress = prof.siblingMaxHpAddr;
-                        item.score += prof.matchedUserMaxHp ? 450 : 220;
+                        item.score += 450;
                     } else if (prof.matchedUserMaxHp) {
                         item.score += 320;
+                    } else if (prof.hasSiblingMaxHp) {
+                        item.score += 140;
                     }
                     if (prof.matchedUserSp) {
                         item.score += 320;
@@ -3565,22 +3590,28 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             const bool hasClearSignal =
                 (top.track.decreaseCount >= 2) ||
                 (top.track.decreaseCount >= 1 && (top.track.increaseCount >= 1 || top.siblingMaxHpAddress != 0));
-            const bool readyStrong = (top.score >= 780 && top.siblingMaxHpAddress != 0 &&
-                                      top.track.decreaseCount >= 2 && sinceSignal >= 1800ULL);
-            const bool readyModerate =
-                (hasClearSignal && top.score >= 520 && sinceSignal >= 3200ULL);
+            const bool smallValueNoSibling =
+                (top.siblingMaxHpAddress == 0) &&
+                (wasSp || m_wizard.autoInitialTargetU32 < 10000u);
+            const bool readyStrong = (elapsedMs >= 2500ULL && top.score >= 780 &&
+                                      top.siblingMaxHpAddress != 0 &&
+                                      top.track.decreaseCount >= 2 && sinceSignal >= 2200ULL);
+            const bool readyModerate = smallValueNoSibling
+                ? (elapsedMs >= 4500ULL && hasClearSignal && top.score >= 650 &&
+                   top.track.decreaseCount <= 6 && sinceSignal >= 4500ULL)
+                : (elapsedMs >= 3000ULL && hasClearSignal && top.score >= 560 && sinceSignal >= 3200ULL);
             if (readyStrong || readyModerate) {
                 CommitAutoHpDiscovery(memory);
                 break;
             }
 
-            char msg[160]{};
+            char msg[176]{};
             std::snprintf(
                 msg,
                 sizeof(msg),
                 wasSp
-                    ? "[Otomatik SP Takip] SP düşüşü yakalandı! Doğrulanıyor (Skor: %d, Aday: %zu)..."
-                    : "[Analitik Takip] HP düşüşü yakalandı! Doğrulanıyor (Skor: %d, Aday: %zu)...",
+                    ? "[Otomatik SP Takip] SP düşüşü doğrulaması (Skor: %d, Aday: %zu)..."
+                    : "[Analitik Takip] HP düşüşü doğrulaması (Skor: %d, Aday: %zu)...",
                 top.score,
                 m_wizard.autoRanked.size());
             m_scanner.statusMessage = msg;
@@ -3591,7 +3622,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 m_wizard.autoFirstDropAnyMs = nowMs;
             }
             const uint64_t sinceDrop = (nowMs >= m_wizard.autoFirstDropAnyMs) ? (nowMs - m_wizard.autoFirstDropAnyMs) : 0;
-            if (sinceDrop >= 6000ULL || elapsedMs >= 60000ULL) {
+            if ((elapsedMs >= 8000ULL && sinceDrop >= 6000ULL) || elapsedMs >= 60000ULL) {
                 CommitAutoHpDiscovery(memory);
                 break;
             }
@@ -3607,36 +3638,26 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 m_wizard.autoRanked[0].score);
             m_scanner.statusMessage = msg;
             m_wizard.diagStageSummary = msg;
-        } else if (hasRanked && anyDroppedRanked) {
-            // En az bir adayda dusus goruldu (ornegin kucuk hit / UInt16 / hafif regen): gizleme, canli goster ve 8 sn sonra otomatik devam et
-            m_wizard.autoFirstSignalMs = 0;
-            if (m_wizard.autoFirstDropAnyMs == 0) {
-                m_wizard.autoFirstDropAnyMs = nowMs;
-            }
-            const uint64_t sinceDrop = (nowMs >= m_wizard.autoFirstDropAnyMs) ? (nowMs - m_wizard.autoFirstDropAnyMs) : 0;
-            if (sinceDrop >= 8000ULL || elapsedMs >= 60000ULL) {
-                CommitAutoHpDiscovery(memory);
-                break;
-            }
-            char msg[192]{};
-            std::snprintf(
-                msg,
-                sizeof(msg),
-                wasSp
-                    ? "[Otomatik SP Takip %.0fs] %zu adayda hareket yakalandı (En iyi: 0x%llX -> %u, Skor: %d)..."
-                    : "[Analitik Takip %.0fs] %zu adayda düşüş yakalandı (En iyi: 0x%llX -> %u, Skor: %d) - 1 hasar daha alın...",
-                static_cast<double>(elapsedMs) / 1000.0,
-                m_wizard.autoRanked.size(),
-                static_cast<unsigned long long>(m_wizard.autoRanked[0].track.address),
-                m_wizard.autoRanked[0].track.lastU32,
-                m_wizard.autoRanked[0].score);
-            m_scanner.statusMessage = msg;
-            m_wizard.diagStageSummary = msg;
         } else if (elapsedMs >= 60000ULL) {
             const size_t watchedCount = m_wizard.autoTracks.size();
             if (hasRanked) {
-                CommitAutoHpDiscovery(memory);
-                break;
+                // Skor esigini gecemeyen parazitleri otomatik atama; tabloda goster ki kullanici isterse secip inceleyebilsin
+                m_wizard.ReleaseAutoTracks();
+                m_wizard.autoPipelineActive = false;
+                m_scanner.scanning = false;
+                m_scanner.autoHpMode = false;
+                m_scanner.phase = ScannerState::ScanPhase::Idle;
+                char msg[224]{};
+                std::snprintf(
+                    msg,
+                    sizeof(msg),
+                    wasSp
+                        ? "60 sn içinde net SP düşüşü doğrulanamadı (%zu hareketli aday tabloda, en iyi skor: %d)."
+                        : "60 sn içinde net HP düşüşü doğrulanamadı (%zu hareketli aday tabloda, en iyi skor: %d).",
+                    m_wizard.autoRanked.size(),
+                    m_wizard.autoRanked[0].score);
+                m_scanner.statusMessage = msg;
+                m_wizard.diagStageSummary = msg;
             } else {
                 CancelAutoHpDiscovery();
                 m_scanner.lastNarrowEmpty = true;
@@ -3656,20 +3677,31 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_wizard.autoFirstSignalMs = 0;
             m_wizard.autoFirstDropAnyMs = 0;
             char msg[192]{};
-            if (hasRanked) {
+            if (hasRanked && anyDroppedRanked) {
                 std::snprintf(
                     msg,
                     sizeof(msg),
-                    "[Analitik Takip %.0fs] %zu adres değişti (artış/oynama), hasar bekleniyor (En iyi: 0x%llX)...",
+                    wasSp
+                        ? "[Otomatik SP Takip %.0fs] Arka plan oynaması (%zu aday) - Şimdi SKİLL basın..."
+                        : "[Analitik Takip %.0fs] Zayıf/arka plan oynaması (%zu aday, Skor:%d) - Şimdi HASAR alın...",
                     static_cast<double>(elapsedMs) / 1000.0,
                     m_wizard.autoRanked.size(),
-                    static_cast<unsigned long long>(m_wizard.autoRanked[0].track.address));
+                    m_wizard.autoRanked[0].score);
+            } else if (hasRanked) {
+                std::snprintf(
+                    msg,
+                    sizeof(msg),
+                    wasSp
+                        ? "[Otomatik SP Takip %.0fs] %zu adres oynadı, SKİLL basmanız bekleniyor..."
+                        : "[Analitik Takip %.0fs] %zu adres oynadı, HASAR almanız bekleniyor...",
+                    static_cast<double>(elapsedMs) / 1000.0,
+                    m_wizard.autoRanked.size());
             } else {
                 std::snprintf(
                     msg,
                     sizeof(msg),
                     wasSp
-                        ? "[Otomatik SP Takip %.0fs] %zu adres izleniyor - Skill basıp SP harcayın..."
+                        ? "[Otomatik SP Takip %.0fs] %zu adres izleniyor - Şimdi oyunda skill kullanın..."
                         : "[Otomatik Takip %.0fs] %zu adres izleniyor - Şimdi oyunda hasar alın (HP düşüşü bekleniyor)...",
                     static_cast<double>(elapsedMs) / 1000.0,
                     m_wizard.autoTracks.size());
@@ -4334,6 +4366,20 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     m_offsets.offMaxHP = 0;
                 }
                 RunImmediateAutoStructAnalysis(memory);
+                if (m_offsets.offMaxHP != 0 && m_wizard.userMaxHpHint == 0 && m_wizard.autoInitialTargetU32 > 0) {
+                    const size_t maxBytes = M2BotLogic::HpEncodingByteSize(hpType);
+                    uint8_t maxBuf[8]{};
+                    uint32_t liveMaxVal = 0;
+                    if (memory.ReadBytes(m_playerBaseAddress + m_offsets.offMaxHP, maxBuf, maxBytes) &&
+                        M2BotLogic::DecodeHpFromBytes(maxBuf, maxBytes, hpType, liveMaxVal)) {
+                        const uint32_t maxReasonable =
+                            m_wizard.autoInitialTargetU32 + std::max<uint32_t>(m_wizard.autoInitialTargetU32 / 2u, 300u);
+                        if (liveMaxVal > maxReasonable) {
+                            m_offsets.offMaxHP = 0;
+                            autoAssignedMaxHp = false;
+                        }
+                    }
+                }
                 m_wizard.autoStructProbeActive = true;
                 m_wizard.autoStructStartMs = nowMs;
                 m_wizard.autoStructLastProbeMs = 0;

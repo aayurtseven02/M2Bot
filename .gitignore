@@ -1,0 +1,44 @@
+# Visual Studio / MSBuild artifacts
+.vs/
+*.user
+*.suo
+*.sln.docstates
+*.VC.db
+*.VC.VC.opendb
+*.opensdf
+*.sdf
+*.cachefile
+
+# Build outputs & intermediates
+bin/
+obj/
+Debug/
+Release/
+x64/
+Win32/
+[Bb]uild/
+*.obj
+*.tlog
+*.log
+*.idb
+*.pdb
+*.ilk
+*.ipdb
+*.iobj
+*.pch
+*.recipe
+*.lastbuildstate
+*.FileListAbsolute.txt
+*.dt.d.json
+*.dt.module.json
+*.dt.module.json.command
+*.exe
+*.dll
+*.lib
+*.exp
+
+# Runtime generated files
+imgui.ini
+offsets.ini
+profiles/
+test_bot_logic

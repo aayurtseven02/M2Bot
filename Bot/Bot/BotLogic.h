@@ -1,0 +1,785 @@
+#pragma once
+#include "Offsets.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace M2BotLogic {
+
+enum class InputMethod {
+    BackgroundPostMessage = 0,
+    ForegroundSendInput = 1
+};
+
+enum class EntityCategory {
+    Monster = 0,
+    Metin = 1,
+    Boss = 2
+};
+
+enum class TargetPriority {
+    Nearest = 0,
+    MetinFirst = 1,
+    BossFirst = 2,
+    MetinAndBossFirst = 3
+};
+
+enum class DeathRecoveryPhase {
+    Alive = 0,
+    DeadWaiting = 1,
+    RecoveringHP = 2
+};
+
+struct SkillSlotSettings {
+    bool enabled = false;
+    int keyIndex = 1;
+    uint32_t cooldownMs = 5000;
+};
+
+struct EntityInfo {
+    uint64_t address = 0;
+    uint32_t vid = 0;
+    uint32_t hp = 0;
+    uint32_t maxHp = 0;
+    uint32_t type = 0;
+    EntityCategory category = EntityCategory::Monster;
+    float posX = 0.0f;
+    float posY = 0.0f;
+    float distance = 0.0f;
+    bool pulledThisTick = false;
+};
+
+struct BotSettings {
+    // Temel otomasyon & oto kasma
+    bool autoFarm = false;
+    bool autoPot = false;
+    bool autoManaPot = false;
+    bool autoAttack = false;
+    bool autoPickup = false;
+    bool autoSkill = false;
+    bool mobPull = false;
+    bool attackWithoutTarget = false;
+    bool lockTargetVID = true;
+
+    // Hedef secimi (Canavar / Metin / Boss) & Alan ici toplu vurus
+    bool targetMonsters = true;
+    bool targetMetins = true;
+    bool targetBosses = true;
+    bool excludeMetinFromPull = true;
+    bool aoeMultiTarget = false;
+    bool moveToPriorityTarget = false;
+    TargetPriority targetPriority = TargetPriority::MetinAndBossFirst;
+
+    // Pot bitince guvenli durdurma
+    bool stopAttackWhenOutOfPots = true;
+    int maxPotRetriesWithoutHeal = 5;
+
+    // Olunce yeniden kalkma & HP dolunca devam etme
+    bool autoRespawn = false;
+    int respawnKeyIndex = 0;
+    uint32_t respawnDelayMs = 2000;
+    uint32_t respawnRetryMs = 2500;
+    float resumeAttackHpThreshold = 85.0f;
+
+    // Vurus hizi arttirma & Wallhack (Ofset tabanli)
+    bool attackSpeedBoost = false;
+    float attackSpeedValue = 2.0f;
+    float attackSpeedBaseline = 1.0f;
+    bool wallhack = false;
+
+    // Harita uzerinde tiklanan yere teleport
+    bool clickMapToTeleport = true;
+    float mapRadarRange = 4000.0f;
+
+    // Oto mesaj makrosu
+    bool autoChat = false;
+    uint32_t chatIntervalMs = 15000;
+    std::string chatMessage = "!M2Bot aktif - Iyi oyunlar!";
+
+    // Esikler, mesafeler ve zamanlayicilar
+    float potThreshold = 50.0f;
+    float manaThreshold = 40.0f;
+    float pullDistance = 2500.0f;
+    float pullOffsetX = 45.0f;
+    float pullOffsetY = 0.0f;
+    float aoeAttackRadius = 320.0f;
+    float meleeApproachRange = 180.0f;
+    float teleportStepSize = 350.0f;
+    int maxPullPerTick = 64;
+
+    uint32_t potCooldownMs = 500;
+    uint32_t manaPotCooldownMs = 700;
+    uint32_t attackCooldownMs = 150;
+    uint32_t pickupCooldownMs = 250;
+    uint32_t skillCooldownMs = 5000;
+    uint32_t pullIntervalMs = 100;
+    uint32_t scanIntervalMs = 40;
+
+    int potKeyIndex = 0;
+    int manaPotKeyIndex = 1;
+    int attackKeyIndex = 0;
+    int pickupKeyIndex = 0;
+    int skillKeyIndex = 1;
+
+    std::array<SkillSlotSettings, 4> skillSlots = {{
+        { true, 2, 12000 },
+        { false, 3, 25000 },
+        { false, 4, 45000 },
+        { false, 5, 60000 }
+    }};
+
+    InputMethod inputMethod = InputMethod::BackgroundPostMessage;
+};
+
+struct BotTelemetry {
+    uint32_t currentHP = 0;
+    uint32_t maxHP = 0;
+    float hpPercent = 0.0f;
+    uint32_t currentMP = 0;
+    uint32_t maxMP = 0;
+    float mpPercent = 0.0f;
+    bool manaValid = false;
+
+    float posX = 0.0f;
+    float posY = 0.0f;
+    bool playerValid = false;
+    bool isDead = false;
+    bool combatPaused = false;
+    bool outOfPots = false;
+    DeathRecoveryPhase recoveryPhase = DeathRecoveryPhase::Alive;
+
+    uint32_t nearestVID = 0;
+    EntityCategory nearestCategory = EntityCategory::Monster;
+    float nearestDistance = 0.0f;
+    int visibleEntityCount = 0;
+    int inRangeCount = 0;
+    int aoeCount = 0;
+    int pulledCount = 0;
+
+    std::vector<EntityInfo> nearbyEntities;
+
+    void Clear() {
+        currentHP = 0;
+        maxHP = 0;
+        hpPercent = 0.0f;
+        currentMP = 0;
+        maxMP = 0;
+        mpPercent = 0.0f;
+        manaValid = false;
+        posX = 0.0f;
+        posY = 0.0f;
+        playerValid = false;
+        isDead = false;
+        combatPaused = false;
+        outOfPots = false;
+        recoveryPhase = DeathRecoveryPhase::Alive;
+        nearestVID = 0;
+        nearestCategory = EntityCategory::Monster;
+        nearestDistance = 0.0f;
+        visibleEntityCount = 0;
+        inRangeCount = 0;
+        aoeCount = 0;
+        pulledCount = 0;
+        nearbyEntities.clear();
+    }
+};
+
+struct CooldownTimer {
+    uint64_t lastTriggerMs = 0;
+    bool hasTriggered = false;
+
+    bool Ready(uint64_t nowMs, uint32_t cooldownMs) const noexcept {
+        if (!hasTriggered) {
+            return true;
+        }
+        if (nowMs < lastTriggerMs) {
+            return true;
+        }
+        return (nowMs - lastTriggerMs) >= static_cast<uint64_t>(cooldownMs);
+    }
+
+    bool TryConsume(uint64_t nowMs, uint32_t cooldownMs) noexcept {
+        if (!Ready(nowMs, cooldownMs)) {
+            return false;
+        }
+        lastTriggerMs = nowMs;
+        hasTriggered = true;
+        return true;
+    }
+
+    void Reset() noexcept {
+        lastTriggerMs = 0;
+        hasTriggered = false;
+    }
+};
+
+struct PotionDepletionTracker {
+    bool tracking = false;
+    uint32_t lastHpAtPot = 0;
+    int consecutiveNoHeal = 0;
+    bool depleted = false;
+
+    void Reset() noexcept {
+        tracking = false;
+        lastHpAtPot = 0;
+        consecutiveNoHeal = 0;
+        depleted = false;
+    }
+};
+
+struct DeathRecoveryTracker {
+    DeathRecoveryPhase phase = DeathRecoveryPhase::Alive;
+    uint64_t deathDetectedAtMs = 0;
+    uint64_t lastRespawnAttemptMs = 0;
+
+    void Reset() noexcept {
+        phase = DeathRecoveryPhase::Alive;
+        deathDetectedAtMs = 0;
+        lastRespawnAttemptMs = 0;
+    }
+};
+
+struct DeathRecoveryStepResult {
+    bool shouldPressRespawn = false;
+    bool combatPaused = false;
+    bool justDied = false;
+    bool justStartedRecovering = false;
+    bool justRecovered = false;
+};
+
+inline float ComputeHpPercent(uint32_t hp, uint32_t maxHp) noexcept {
+    if (maxHp == 0) {
+        return 0.0f;
+    }
+    const double pct = (static_cast<double>(hp) / static_cast<double>(maxHp)) * 100.0;
+    return static_cast<float>(std::clamp(pct, 0.0, 100.0));
+}
+
+inline bool IsValidCoordinate(float x, float y) noexcept {
+    constexpr float kMaxReasonableCoord = 10000000.0f;
+    return std::isfinite(x) && std::isfinite(y) &&
+           std::abs(x) <= kMaxReasonableCoord && std::abs(y) <= kMaxReasonableCoord;
+}
+
+inline float Distance2D(float x1, float y1, float x2, float y2) noexcept {
+    const double dx = static_cast<double>(x2) - static_cast<double>(x1);
+    const double dy = static_cast<double>(y2) - static_cast<double>(y1);
+    return static_cast<float>(std::sqrt(dx * dx + dy * dy));
+}
+
+inline void ComputeMagnetTarget(float playerX, float playerY, float offsetX, float offsetY,
+                                float& outX, float& outY) noexcept {
+    outX = playerX + offsetX;
+    outY = playerY + offsetY;
+}
+
+inline EntityCategory ClassifyEntityCategory(const Metin2::OffsetConfig& cfg,
+                                              uint32_t type,
+                                              uint32_t maxHp) noexcept {
+    if (cfg.offType != 0 && type == cfg.metinTypeId) {
+        return EntityCategory::Metin;
+    }
+    if ((cfg.offType != 0 && type == cfg.bossTypeId) ||
+        (cfg.bossMinMaxHp > 0 && maxHp >= cfg.bossMinMaxHp)) {
+        return EntityCategory::Boss;
+    }
+    return EntityCategory::Monster;
+}
+
+inline bool IsEntityCategoryEnabled(const BotSettings& settings, EntityCategory cat) noexcept {
+    switch (cat) {
+    case EntityCategory::Monster: return settings.targetMonsters;
+    case EntityCategory::Metin:   return settings.targetMetins;
+    case EntityCategory::Boss:    return settings.targetBosses;
+    default: return true;
+    }
+}
+
+inline int GetCategoryPriorityRank(TargetPriority priority, EntityCategory cat) noexcept {
+    switch (priority) {
+    case TargetPriority::MetinFirst:
+        if (cat == EntityCategory::Metin) return 0;
+        if (cat == EntityCategory::Boss)  return 1;
+        return 2;
+    case TargetPriority::BossFirst:
+        if (cat == EntityCategory::Boss)  return 0;
+        if (cat == EntityCategory::Metin) return 1;
+        return 2;
+    case TargetPriority::MetinAndBossFirst:
+        if (cat == EntityCategory::Boss || cat == EntityCategory::Metin) return 0;
+        return 1;
+    case TargetPriority::Nearest:
+    default:
+        return 0;
+    }
+}
+
+inline int SelectPrimaryTargetIndex(const std::vector<EntityInfo>& entities,
+                                    const BotSettings& settings) noexcept {
+    int bestIdx = -1;
+    int bestRank = 99;
+    float bestDist = (std::numeric_limits<float>::max)();
+
+    for (size_t i = 0; i < entities.size(); ++i) {
+        const auto& ent = entities[i];
+        if (!IsEntityCategoryEnabled(settings, ent.category)) {
+            continue;
+        }
+        const int rank = GetCategoryPriorityRank(settings.targetPriority, ent.category);
+        if (rank < bestRank || (rank == bestRank && ent.distance < bestDist)) {
+            bestIdx = static_cast<int>(i);
+            bestRank = rank;
+            bestDist = ent.distance;
+        }
+    }
+    return bestIdx;
+}
+
+inline int SelectNextAoeTargetIndex(const std::vector<EntityInfo>& entities,
+                                    const BotSettings& settings,
+                                    size_t& ioCursor) noexcept {
+    std::vector<int> aoeIndices;
+    aoeIndices.reserve(entities.size());
+    for (size_t i = 0; i < entities.size(); ++i) {
+        const auto& ent = entities[i];
+        if (!IsEntityCategoryEnabled(settings, ent.category)) {
+            continue;
+        }
+        if (ent.distance <= std::max(50.0f, settings.aoeAttackRadius)) {
+            aoeIndices.push_back(static_cast<int>(i));
+        }
+    }
+    if (aoeIndices.empty()) {
+        return SelectPrimaryTargetIndex(entities, settings);
+    }
+    const size_t pick = ioCursor % aoeIndices.size();
+    ioCursor = (ioCursor + 1) % aoeIndices.size();
+    return aoeIndices[pick];
+}
+
+inline void RadarPixelToWorld(float mouseX, float mouseY,
+                              float centerX, float centerY,
+                              float radarRadius,
+                              float playerX, float playerY,
+                              float radarRange,
+                              float& outWorldX, float& outWorldY) noexcept {
+    const float safeRadius = std::max(1.0f, radarRadius);
+    const float safeRange = std::max(100.0f, radarRange);
+    const float relX = std::clamp((mouseX - centerX) / safeRadius, -1.0f, 1.0f);
+    const float relY = std::clamp(-(mouseY - centerY) / safeRadius, -1.0f, 1.0f);
+    outWorldX = playerX + relX * safeRange;
+    outWorldY = playerY + relY * safeRange;
+}
+
+inline bool ComputeApproachStep(float playerX, float playerY,
+                                float targetX, float targetY,
+                                float stopDistance, float maxStep,
+                                float& outNextX, float& outNextY) noexcept {
+    const float dist = Distance2D(playerX, playerY, targetX, targetY);
+    if (!std::isfinite(dist) || dist <= std::max(10.0f, stopDistance)) {
+        return false;
+    }
+    const float step = std::min(std::max(10.0f, maxStep), dist - stopDistance);
+    const float ratio = step / dist;
+    outNextX = playerX + (targetX - playerX) * ratio;
+    outNextY = playerY + (targetY - playerY) * ratio;
+    return IsValidCoordinate(outNextX, outNextY);
+}
+
+inline bool ShouldTriggerAutoPot(const BotSettings& settings, const BotTelemetry& telemetry) noexcept {
+    if (!telemetry.playerValid) {
+        return false;
+    }
+    if (telemetry.maxHP == 0 || telemetry.currentHP == 0 || telemetry.isDead) {
+        return false;
+    }
+    if (telemetry.recoveryPhase == DeathRecoveryPhase::RecoveringHP && settings.autoRespawn) {
+        return telemetry.hpPercent < settings.resumeAttackHpThreshold;
+    }
+    if (!settings.autoPot) {
+        return false;
+    }
+    return telemetry.hpPercent < settings.potThreshold;
+}
+
+inline bool ShouldTriggerAutoManaPot(const BotSettings& settings, const BotTelemetry& telemetry) noexcept {
+    if (!settings.autoManaPot || !telemetry.playerValid || !telemetry.manaValid) {
+        return false;
+    }
+    if (telemetry.maxMP == 0 || telemetry.isDead || telemetry.currentHP == 0) {
+        return false;
+    }
+    return telemetry.mpPercent < settings.manaThreshold;
+}
+
+inline bool ShouldTriggerAutoAttack(const BotSettings& settings, const BotTelemetry& telemetry) noexcept {
+    if (!(settings.autoAttack || settings.autoFarm)) {
+        return false;
+    }
+    if (telemetry.isDead || telemetry.combatPaused || telemetry.outOfPots) {
+        return false;
+    }
+    return telemetry.nearestVID != 0 || settings.attackWithoutTarget;
+}
+
+inline void OnPotionAttempted(uint32_t currentHP,
+                              int maxRetriesWithoutHeal,
+                              PotionDepletionTracker& tracker) noexcept {
+    if (!tracker.tracking) {
+        tracker.tracking = true;
+        tracker.lastHpAtPot = currentHP;
+        tracker.consecutiveNoHeal = 0;
+        return;
+    }
+    if (currentHP > tracker.lastHpAtPot) {
+        tracker.consecutiveNoHeal = 0;
+        tracker.depleted = false;
+    } else {
+        ++tracker.consecutiveNoHeal;
+        if (tracker.consecutiveNoHeal >= std::max(1, maxRetriesWithoutHeal)) {
+            tracker.depleted = true;
+        }
+    }
+    tracker.lastHpAtPot = currentHP;
+}
+
+inline void SyncPotionTrackerWithTelemetry(const BotSettings& settings,
+                                           const BotTelemetry& telemetry,
+                                           PotionDepletionTracker& tracker) noexcept {
+    if (!telemetry.playerValid || telemetry.currentHP == 0 || telemetry.isDead) {
+        tracker.tracking = false;
+        tracker.consecutiveNoHeal = 0;
+        return;
+    }
+    const float neededThreshold = (telemetry.recoveryPhase == DeathRecoveryPhase::RecoveringHP)
+        ? settings.resumeAttackHpThreshold
+        : settings.potThreshold;
+    if (telemetry.hpPercent >= neededThreshold) {
+        tracker.tracking = false;
+        tracker.consecutiveNoHeal = 0;
+        if (tracker.depleted && telemetry.hpPercent >= std::min(99.0f, neededThreshold + 5.0f)) {
+            tracker.depleted = false;
+        }
+    }
+}
+
+inline DeathRecoveryStepResult StepDeathRecovery(uint64_t nowMs,
+                                                 bool playerValid,
+                                                 uint32_t currentHP,
+                                                 float hpPercent,
+                                                 bool isDeadFlag,
+                                                 const BotSettings& settings,
+                                                 DeathRecoveryTracker& tracker) noexcept {
+    DeathRecoveryStepResult res{};
+    if (!settings.autoRespawn || !playerValid) {
+        tracker.Reset();
+        return res;
+    }
+
+    const bool currentlyDead = (currentHP == 0) || isDeadFlag;
+
+    switch (tracker.phase) {
+    case DeathRecoveryPhase::Alive:
+        if (currentlyDead) {
+            tracker.phase = DeathRecoveryPhase::DeadWaiting;
+            tracker.deathDetectedAtMs = nowMs;
+            tracker.lastRespawnAttemptMs = 0;
+            res.justDied = true;
+            res.combatPaused = true;
+        }
+        break;
+
+    case DeathRecoveryPhase::DeadWaiting:
+        if (!currentlyDead) {
+            tracker.phase = DeathRecoveryPhase::RecoveringHP;
+            res.justStartedRecovering = true;
+            if (hpPercent >= settings.resumeAttackHpThreshold) {
+                tracker.phase = DeathRecoveryPhase::Alive;
+                res.justRecovered = true;
+                res.combatPaused = false;
+            } else {
+                res.combatPaused = true;
+            }
+            break;
+        }
+        res.combatPaused = true;
+        if (nowMs >= tracker.deathDetectedAtMs &&
+            (nowMs - tracker.deathDetectedAtMs) >= static_cast<uint64_t>(settings.respawnDelayMs)) {
+            if (tracker.lastRespawnAttemptMs == 0 ||
+                (nowMs >= tracker.lastRespawnAttemptMs &&
+                 (nowMs - tracker.lastRespawnAttemptMs) >= static_cast<uint64_t>(settings.respawnRetryMs))) {
+                tracker.lastRespawnAttemptMs = nowMs;
+                res.shouldPressRespawn = true;
+            }
+        }
+        break;
+
+    case DeathRecoveryPhase::RecoveringHP:
+        if (currentlyDead) {
+            tracker.phase = DeathRecoveryPhase::DeadWaiting;
+            tracker.deathDetectedAtMs = nowMs;
+            tracker.lastRespawnAttemptMs = 0;
+            res.justDied = true;
+            res.combatPaused = true;
+            break;
+        }
+        if (hpPercent >= settings.resumeAttackHpThreshold) {
+            tracker.phase = DeathRecoveryPhase::Alive;
+            res.justRecovered = true;
+            res.combatPaused = false;
+        } else {
+            res.combatPaused = true;
+        }
+        break;
+    }
+
+    return res;
+}
+
+inline bool ShouldIncludeEntity(const Metin2::OffsetConfig& cfg,
+                                uint64_t entityPtr,
+                                uint64_t playerBase,
+                                uint32_t hp,
+                                uint32_t maxHp,
+                                uint32_t vid,
+                                float x,
+                                float y,
+                                uint32_t type,
+                                uint8_t isDead) noexcept {
+    if (entityPtr == 0 || entityPtr == playerBase) {
+        return false;
+    }
+    if (hp == 0 || vid == 0) {
+        return false;
+    }
+    if (cfg.offIsDead != 0 && isDead != 0) {
+        return false;
+    }
+    if (cfg.offMaxHP != 0 && maxHp > 0 &&
+        static_cast<uint64_t>(hp) > static_cast<uint64_t>(maxHp) * 2ULL) {
+        return false;
+    }
+    if (!IsValidCoordinate(x, y)) {
+        return false;
+    }
+    if (cfg.filterByType && cfg.offType != 0) {
+        if (type != cfg.monsterTypeId && type != cfg.metinTypeId && type != cfg.bossTypeId) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct EntitySliceLayout {
+    uint64_t minOffset = 0;
+    size_t spanSize = 0;
+    bool canBatch = false;
+
+    static constexpr size_t kMaxBatchSpan = 4096;
+
+    static EntitySliceLayout FromOffsets(const Metin2::OffsetConfig& cfg) noexcept {
+        EntitySliceLayout layout;
+        if (!cfg.HasEntityOffsets()) {
+            return layout;
+        }
+
+        uint64_t minOff = (std::numeric_limits<uint64_t>::max)();
+        uint64_t maxEnd = 0;
+
+        auto includeField = [&](uint64_t offset, size_t size) {
+            if (offset == 0) {
+                return;
+            }
+            if (offset < minOff) {
+                minOff = offset;
+            }
+            const uint64_t end = offset + size;
+            if (end > maxEnd) {
+                maxEnd = end;
+            }
+        };
+
+        includeField(cfg.offHP, sizeof(uint32_t));
+        includeField(cfg.offMaxHP, sizeof(uint32_t));
+        includeField(cfg.offVID, sizeof(uint32_t));
+        includeField(cfg.offPosX, sizeof(float));
+        includeField(cfg.offPosY, sizeof(float));
+        includeField(cfg.offType, sizeof(uint32_t));
+        includeField(cfg.offIsDead, sizeof(uint8_t));
+
+        if (minOff >= maxEnd) {
+            return layout;
+        }
+
+        const uint64_t span = maxEnd - minOff;
+        if (span <= kMaxBatchSpan) {
+            layout.minOffset = minOff;
+            layout.spanSize = static_cast<size_t>(span);
+            layout.canBatch = true;
+        }
+        return layout;
+    }
+
+    template <typename T>
+    bool Extract(const std::vector<uint8_t>& buffer, uint64_t fieldOffset, T& outValue) const noexcept {
+        if (!canBatch || fieldOffset == 0 || fieldOffset < minOffset) {
+            return false;
+        }
+        const uint64_t rel = fieldOffset - minOffset;
+        if (rel + sizeof(T) > buffer.size()) {
+            return false;
+        }
+        std::memcpy(&outValue, buffer.data() + static_cast<size_t>(rel), sizeof(T));
+        return true;
+    }
+};
+
+enum class ScanValueType {
+    UInt32 = 0,
+    Float32 = 1
+};
+
+enum class ScanCompareMode {
+    Exact = 0,
+    Changed = 1,
+    Unchanged = 2,
+    Increased = 3,
+    Decreased = 4
+};
+
+struct ScanCandidate {
+    uint64_t address = 0;
+    uint32_t rawUInt32 = 0;
+    float rawFloat = 0.0f;
+    bool isModuleStatic = false;
+    uint64_t moduleRva = 0;
+};
+
+struct StructInspectRow {
+    uint64_t offset = 0;
+    uint32_t u32Value = 0;
+    float f32Value = 0.0f;
+};
+
+inline bool IsInsideModule(uint64_t address, uint64_t moduleBase, uint32_t moduleSize) noexcept {
+    if (moduleBase == 0 || moduleSize == 0) {
+        return false;
+    }
+    return address >= moduleBase && address < (moduleBase + static_cast<uint64_t>(moduleSize));
+}
+
+inline bool MatchesExactScanValue(ScanValueType type,
+                                  uint32_t u32Val,
+                                  float f32Val,
+                                  uint32_t targetU32,
+                                  float targetF32,
+                                  float floatTolerance) noexcept {
+    if (type == ScanValueType::UInt32) {
+        return u32Val == targetU32;
+    }
+    if (!std::isfinite(f32Val) || !std::isfinite(targetF32)) {
+        return false;
+    }
+    return std::abs(f32Val - targetF32) <= std::max(0.0f, floatTolerance);
+}
+
+inline bool EvaluateScanCandidate(const ScanCandidate& prev,
+                                  ScanValueType type,
+                                  ScanCompareMode mode,
+                                  uint32_t newU32,
+                                  float newF32,
+                                  uint32_t targetU32,
+                                  float targetF32,
+                                  float floatTolerance) noexcept {
+    if (mode == ScanCompareMode::Exact) {
+        return MatchesExactScanValue(type, newU32, newF32, targetU32, targetF32, floatTolerance);
+    }
+
+    if (type == ScanValueType::UInt32) {
+        switch (mode) {
+        case ScanCompareMode::Changed:   return newU32 != prev.rawUInt32;
+        case ScanCompareMode::Unchanged: return newU32 == prev.rawUInt32;
+        case ScanCompareMode::Increased: return newU32 > prev.rawUInt32;
+        case ScanCompareMode::Decreased: return newU32 < prev.rawUInt32;
+        default: return false;
+        }
+    }
+
+    if (!std::isfinite(newF32) || !std::isfinite(prev.rawFloat)) {
+        return false;
+    }
+    constexpr float kEpsilon = 1e-4f;
+    switch (mode) {
+    case ScanCompareMode::Changed:   return std::abs(newF32 - prev.rawFloat) > kEpsilon;
+    case ScanCompareMode::Unchanged: return std::abs(newF32 - prev.rawFloat) <= kEpsilon;
+    case ScanCompareMode::Increased: return newF32 > (prev.rawFloat + kEpsilon);
+    case ScanCompareMode::Decreased: return newF32 < (prev.rawFloat - kEpsilon);
+    default: return false;
+    }
+}
+
+inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
+                                    const uint8_t* data,
+                                    size_t size,
+                                    ScanValueType type,
+                                    uint32_t targetU32,
+                                    float targetF32,
+                                    float floatTolerance,
+                                    uint64_t moduleBase,
+                                    uint32_t moduleSize,
+                                    size_t maxCandidates,
+                                    std::vector<ScanCandidate>& outCandidates) {
+    if (!data || size < 4 || outCandidates.size() >= maxCandidates) {
+        return;
+    }
+
+    const size_t limit = size - 3;
+    for (size_t off = 0; off < limit; off += 4) {
+        uint32_t u32 = 0;
+        float f32 = 0.0f;
+        std::memcpy(&u32, data + off, sizeof(u32));
+        std::memcpy(&f32, data + off, sizeof(f32));
+
+        if (!MatchesExactScanValue(type, u32, f32, targetU32, targetF32, floatTolerance)) {
+            continue;
+        }
+
+        const uint64_t addr = bufferBaseAddress + off;
+        const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
+
+        ScanCandidate cand{};
+        cand.address = addr;
+        cand.rawUInt32 = u32;
+        cand.rawFloat = f32;
+        cand.isModuleStatic = isStatic;
+        cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
+        outCandidates.push_back(cand);
+
+        if (outCandidates.size() >= maxCandidates) {
+            break;
+        }
+    }
+}
+
+inline std::vector<StructInspectRow> DecodeStructRows(const uint8_t* data, size_t size) {
+    std::vector<StructInspectRow> rows;
+    if (!data || size < 4) {
+        return rows;
+    }
+    rows.reserve(size / 4);
+    for (size_t off = 0; off + 4 <= size; off += 4) {
+        StructInspectRow row{};
+        row.offset = static_cast<uint64_t>(off);
+        std::memcpy(&row.u32Value, data + off, sizeof(row.u32Value));
+        std::memcpy(&row.f32Value, data + off, sizeof(row.f32Value));
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+} // namespace M2BotLogic

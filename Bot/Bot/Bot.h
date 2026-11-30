@@ -72,6 +72,8 @@ private:
         char playerChain[128]{};
         char coordBase[32]{};
         char coordChain[128]{};
+        char manaBase[32]{};
+        char manaChain[128]{};
         char entityListBase[32]{};
         char entityListChain[128]{};
         char targetVIDOffset[32]{};
@@ -182,7 +184,7 @@ private:
         int maxStructOffset = 0x2000;
         int maxChainOffset = 0x800;
         int maxDepth = 3; // 1, 2 or 3
-        int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset, 2 = CoordBase
+        int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset, 2 = CoordBase, 3 = ManaBase + OffMP
 
         Phase phase = Phase::Idle;
         bool scanning = false;
@@ -266,6 +268,9 @@ private:
         uint64_t selectedHpAddress = 0;
         uint64_t autoMaxHpAddress = 0;
         uint32_t autoInitialTargetU32 = 0;
+        int autoDiscoveryKind = 0; // 0 = HP (LocalPlayer), 1 = SP/Mana (ManaBase/OffMP)
+        bool showSpFinder = false;
+        char spValueInput[64] = "100";
         bool autoPipelineActive = false;
         size_t autoCandidateIdx = 0;
         size_t autoMaxRawChainsSeen = 0;
@@ -324,6 +329,7 @@ private:
 
     void StartFirstScan(const MemoryManager& memory);
     void StartAutoHpDiscovery(const MemoryManager& memory);
+    void StartAutoSpDiscovery(const MemoryManager& memory);
     void CommitAutoHpDiscovery(const MemoryManager& memory);
     void CancelAutoHpDiscovery();
     void StartUnknownScan(const MemoryManager& memory);
@@ -341,6 +347,8 @@ private:
     void ApplyPointerChainAsTargetVid(const M2BotLogic::PointerChainCandidate& cand);
     void ApplyPointerChainAsCoordBase(const MemoryManager& memory,
                                       const M2BotLogic::PointerChainCandidate& cand);
+    void ApplyPointerChainAsManaBase(const MemoryManager& memory,
+                                     const M2BotLogic::PointerChainCandidate& cand);
 
     void StartCoordPairFirstScan(const MemoryManager& memory);
     void StartCoordPairNarrowScan();
@@ -389,7 +397,9 @@ private:
     uint64_t m_moduleBase = 0;
     uint64_t m_playerBaseAddress = 0;
     uint64_t m_coordBaseAddress = 0;
+    uint64_t m_manaBaseAddress = 0;
     uint32_t m_observedMaxHp = 0;
+    uint32_t m_observedMaxMp = 0;
 
     uint64_t m_stabilityWindowStartMs = 0;
     uint64_t m_prevPlayerBaseObserved = 0;

@@ -774,6 +774,12 @@ struct PlayerStructSuggestion {
     bool foundMaxHp = false;
     uint64_t offMaxHP = 0;
     uint32_t sampleMaxHp = 0;
+
+    bool foundSP = false;
+    uint64_t offMP = 0;
+    uint64_t offMaxMP = 0;
+    uint32_t sampleMP = 0;
+    uint32_t sampleMaxMP = 0;
 };
 
 struct EntityListCandidate {
@@ -1336,6 +1342,89 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
     }
 
     return out;
+}
+
+inline void DetectPlayerSpFields(const std::vector<StructInspectRow>& rows,
+                                 uint64_t knownOffHp,
+                                 uint64_t knownOffMaxHp,
+                                 uint64_t knownOffPosX,
+                                 uint64_t knownOffPosY,
+                                 uint64_t knownOffVID,
+                                 PlayerStructSuggestion& inOut) noexcept {
+    inOut.foundSP = false;
+    inOut.offMP = 0;
+    inOut.offMaxMP = 0;
+    inOut.sampleMP = 0;
+    inOut.sampleMaxMP = 0;
+
+    int bestScore = -1;
+    for (const auto& r : rows) {
+        if (!r.hasSnapshot || !r.changedFromSnapshot || r.looksLikeCoordChange) {
+            continue;
+        }
+        if (r.offset == knownOffHp || r.offset == knownOffMaxHp ||
+            r.offset == knownOffPosX || r.offset == knownOffPosY || r.offset == knownOffVID ||
+            (inOut.foundXY && (r.offset == inOut.offPosX || r.offset == inOut.offPosY)) ||
+            (inOut.foundMaxHp && r.offset == inOut.offMaxHP)) {
+            continue;
+        }
+        if (r.prevU32Value < 20u || r.prevU32Value > 50000000u || r.u32Value >= r.prevU32Value) {
+            continue;
+        }
+        const uint32_t drop = r.prevU32Value - r.u32Value;
+        if (drop < 5u) {
+            continue;
+        }
+
+        int sc = 100;
+        if (knownOffHp != 0) {
+            const uint64_t distHp = (r.offset > knownOffHp) ? (r.offset - knownOffHp) : (knownOffHp - r.offset);
+            if (distHp <= 0x20ULL) sc += 250;
+            else if (distHp <= 0x80ULL) sc += 150;
+            else if (distHp <= 0x200ULL) sc += 60;
+        }
+        if (r.prevU32Value <= 100000u) {
+            sc += 80;
+        }
+
+        uint64_t bestSibOff = 0;
+        uint32_t bestSibVal = 0;
+        uint64_t bestSibDist = 0x24ULL;
+        for (const auto& sib : rows) {
+            if (sib.offset == r.offset || sib.offset == knownOffHp || sib.offset == knownOffMaxHp ||
+                sib.offset == knownOffPosX || sib.offset == knownOffPosY || sib.offset == knownOffVID) {
+                continue;
+            }
+            if (sib.hasSnapshot && sib.changedFromSnapshot) {
+                continue;
+            }
+            if (sib.u32Value < r.prevU32Value || sib.u32Value > 50000000u ||
+                static_cast<uint64_t>(sib.u32Value) > static_cast<uint64_t>(r.prevU32Value) * 5ULL) {
+                continue;
+            }
+            const uint64_t dist = (sib.offset > r.offset) ? (sib.offset - r.offset) : (r.offset - sib.offset);
+            if (dist > 0 && dist < bestSibDist) {
+                bestSibDist = dist;
+                bestSibOff = sib.offset;
+                bestSibVal = sib.u32Value;
+            }
+        }
+        if (bestSibOff != 0) {
+            sc += 400;
+            if (bestSibVal == r.prevU32Value) {
+                sc += 80;
+            }
+        }
+
+        if (sc > bestScore) {
+            bestScore = sc;
+            inOut.foundSP = true;
+            inOut.offMP = r.offset;
+            inOut.sampleMP = r.u32Value;
+            inOut.offMaxMP = bestSibOff;
+            inOut.sampleMaxMP = bestSibVal;
+        }
+    }
 }
 
 struct CoordPairCandidate {

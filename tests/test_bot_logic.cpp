@@ -1009,6 +1009,74 @@ void TestBeginnerOffsetDiscoveryTools() {
     }
 }
 
+void TestSpManaDetectionAndOffsets() {
+    // 1. HasManaOffsets allows OffMP without OffMaxMP and supports split ManaBase
+    Metin2::OffsetConfig cfg{};
+    assert(!cfg.HasManaOffsets());
+    cfg.localPlayer = 0x12340ULL;
+    cfg.offMP = 0x58ULL;
+    assert(cfg.HasManaOffsets());
+
+    Metin2::OffsetConfig splitCfg{};
+    splitCfg.manaBase = 0x22000ULL;
+    splitCfg.manaChain = { 0x10ULL, 0x24ULL };
+    splitCfg.offMP = 0x4CULL;
+    splitCfg.offMaxMP = 0x50ULL;
+    assert(splitCfg.HasManaOffsets());
+
+    // 2. INI round-trip for ManaBase & ManaChain
+    const std::string iniPath = "/tmp/test_m2bot_mana.ini";
+    assert(Metin2::SaveOffsetsIni(iniPath, splitCfg));
+    Metin2::OffsetConfig loaded{};
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(iniPath, loaded, &err));
+    assert(loaded.manaBase == splitCfg.manaBase);
+    assert(loaded.manaChain == splitCfg.manaChain);
+    assert(loaded.offMP == splitCfg.offMP);
+    assert(loaded.offMaxMP == splitCfg.offMaxMP);
+    std::remove(iniPath.c_str());
+
+    // 3. DetectPlayerSpFields skips HP/MaxHP/XY/VID and picks SP drop + unchanged MaxSP sibling
+    std::vector<uint8_t> spSnap(128, 0);
+    std::vector<uint8_t> spLive(128, 0);
+    const uint32_t hp0 = 2872u, hp1 = 2750u, maxHp = 2872u;
+    const uint32_t sp0 = 1240u, sp1 = 1090u, maxSp = 1240u;
+    std::memcpy(spSnap.data() + 0x10, &hp0, 4);
+    std::memcpy(spSnap.data() + 0x14, &maxHp, 4);
+    std::memcpy(spSnap.data() + 0x18, &sp0, 4);
+    std::memcpy(spSnap.data() + 0x1C, &maxSp, 4);
+
+    std::memcpy(spLive.data() + 0x10, &hp1, 4);
+    std::memcpy(spLive.data() + 0x14, &maxHp, 4);
+    std::memcpy(spLive.data() + 0x18, &sp1, 4);
+    std::memcpy(spLive.data() + 0x1C, &maxSp, 4);
+
+    const auto rows = M2BotLogic::DecodeStructRows(spLive.data(), spLive.size(), spSnap.data(), spSnap.size());
+    M2BotLogic::PlayerStructSuggestion sugg{};
+    M2BotLogic::DetectPlayerSpFields(rows, 0x10ULL, 0x14ULL, 0ULL, 0ULL, 0ULL, sugg);
+    assert(sugg.foundSP);
+    assert(sugg.offMP == 0x18ULL && sugg.sampleMP == 1090u);
+    assert(sugg.offMaxMP == 0x1CULL && sugg.sampleMaxMP == 1240u);
+
+    // 4. AutoManaPot rule checks manaValid & threshold
+    M2BotLogic::BotSettings settings{};
+    settings.autoManaPot = true;
+    settings.manaThreshold = 45.0f;
+    M2BotLogic::BotTelemetry tel{};
+    tel.playerValid = true;
+    tel.currentHP = 2872u;
+    tel.manaValid = false;
+    assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+
+    tel.manaValid = true;
+    tel.currentMP = 400u;
+    tel.maxMP = 1240u;
+    tel.mpPercent = M2BotLogic::ComputeHpPercent(tel.currentMP, tel.maxMP);
+    assert(M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+    tel.isDead = true;
+    assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+}
+
 } // namespace
 
 int main() {
@@ -1019,6 +1087,7 @@ int main() {
     TestClientProfilesAndScannerLogic();
     TestAdvancedCombatRecoveryAndMapLogic();
     TestBeginnerOffsetDiscoveryTools();
+    TestSpManaDetectionAndOffsets();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

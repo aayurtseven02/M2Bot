@@ -29,6 +29,10 @@ struct OffsetConfig {
     uint64_t coordBase = 0x0;
     std::vector<uint64_t> coordChain;
 
+    // Opsiyonel ayri SP/Mana yapi tabani (or. CPythonPlayer ayri ise)
+    uint64_t manaBase = 0x0;
+    std::vector<uint64_t> manaChain;
+
     uint64_t entityListBase = 0x0;
     std::vector<uint64_t> entityListChain;
     uint64_t targetVIDOffset = 0x0;
@@ -79,7 +83,7 @@ struct OffsetConfig {
     }
 
     bool HasManaOffsets() const noexcept {
-        return localPlayer != 0 && offMP != 0 && offMaxMP != 0;
+        return (localPlayer != 0 || manaBase != 0) && offMP != 0;
     }
 
     bool HasEntityOffsets() const noexcept {
@@ -294,6 +298,8 @@ inline bool SaveOffsetsIni(const std::string& filePath, const OffsetConfig& cfg)
         << "PlayerChain=" << FormatPointerChain(cfg.playerChain) << "\n"
         << "CoordBase=" << FormatHex(cfg.coordBase) << "\n"
         << "CoordChain=" << FormatPointerChain(cfg.coordChain) << "\n"
+        << "ManaBase=" << FormatHex(cfg.manaBase) << "\n"
+        << "ManaChain=" << FormatPointerChain(cfg.manaChain) << "\n"
         << "EntityListBase=" << FormatHex(cfg.entityListBase) << "\n"
         << "EntityListChain=" << FormatPointerChain(cfg.entityListChain) << "\n"
         << "TargetVIDOffset=" << FormatHex(cfg.targetVIDOffset) << "\n"
@@ -378,6 +384,13 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
         } else if (key == "CoordChain") {
             if (!ParsePointerChain(val, loaded.coordChain)) {
                 if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz CoordChain";
+                return false;
+            }
+        } else if (key == "ManaBase") {
+            if (!parseHexOrWarn(loaded.manaBase)) return false;
+        } else if (key == "ManaChain") {
+            if (!ParsePointerChain(val, loaded.manaChain)) {
+                if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz ManaChain";
                 return false;
             }
         } else if (key == "HpValueType") {

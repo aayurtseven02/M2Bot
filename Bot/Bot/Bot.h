@@ -129,6 +129,7 @@ private:
         ScanPhase phase = ScanPhase::Idle;
         bool scanning = false;
         bool autoHpMode = false;
+        bool fastAlignedManual = false;
         bool hasScannedOnce = false;
         bool hasUnknownSnapshot = false;
         bool lastNarrowEmpty = false;
@@ -310,7 +311,16 @@ private:
     struct OffsetWizardState {
         static constexpr size_t kMaxAutoWatchTracks = 500000;
 
+        int wizardStage = 1; // 1 = HP, 2 = SP, 3 = X/Y, 4 = EntityList
+        bool step1HpConfirmed = false;
+        bool step2SpConfirmed = false;
+        bool step3XyConfirmed = false;
         uint64_t selectedHpAddress = 0;
+        uint64_t selectedSpAddress = 0;
+        int spValueType = 0;
+        int activePtrPreviewIdx = -1;
+        char spManualInput[64] = "";
+        char step1MaxHpInput[64] = "";
         uint64_t autoMaxHpAddress = 0;
         uint32_t autoInitialTargetU32 = 0;
         uint32_t userMaxHpHint = 0;
@@ -410,6 +420,9 @@ private:
     void CommitAutoHpDiscovery(const MemoryManager& memory);
     void NarrowAutoWatchByNewValue(const MemoryManager& memory, bool useExactInput);
     void CancelAutoHpDiscovery();
+    bool TryNextWizardPointerChain(const MemoryManager& memory, int assignPurpose, bool resetToBest);
+    bool CheckAndBindStep1MaxHp(const MemoryManager& memory);
+    void ResetWizardStepByStep();
     void StartUnknownScan(const MemoryManager& memory);
     void StartNextScan();
     void RestorePreviousScan();

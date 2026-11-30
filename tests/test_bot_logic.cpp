@@ -726,6 +726,40 @@ void TestBeginnerOffsetDiscoveryTools() {
         M2BotLogic::UpdateAutoHpTrackSample(tr16, 0xABCD09C4u, 0.0f); // Low 16-bit = 2500
         assert(!tr16.eliminated && tr16.decreaseCount == 1 && tr16.minU32 == 2500u);
     }
+
+    // 10. HasValidCoordPairInBuffer, [+XY] pointer ranking, & DetectPlayerStructFields
+    {
+        std::vector<uint8_t> snap(128, 0);
+        std::vector<uint8_t> live(128, 0);
+        const uint32_t hp0 = 2872u, hp1 = 2640u, maxHp = 2872u;
+        const float x0 = 42150.0f, y0 = 38420.0f;
+        const float x1 = 42490.0f, y1 = 38710.0f;
+        const float animNoise0 = 0.5f, animNoise1 = 8.2f; // Small <100 non-coord float change
+        std::memcpy(snap.data() + 0x10, &hp0, 4);
+        std::memcpy(live.data() + 0x10, &hp1, 4);
+        std::memcpy(snap.data() + 0x14, &maxHp, 4);
+        std::memcpy(live.data() + 0x14, &maxHp, 4);
+        std::memcpy(snap.data() + 0x30, &animNoise0, 4);
+        std::memcpy(live.data() + 0x30, &animNoise1, 4);
+        std::memcpy(snap.data() + 0x48, &x0, 4);
+        std::memcpy(snap.data() + 0x4C, &y0, 4);
+        std::memcpy(live.data() + 0x48, &x1, 4);
+        std::memcpy(live.data() + 0x4C, &y1, 4);
+
+        assert(M2BotLogic::HasValidCoordPairInBuffer(live.data(), live.size()));
+        std::vector<uint8_t> emptyBuf(128, 0);
+        assert(!M2BotLogic::HasValidCoordPairInBuffer(emptyBuf.data(), emptyBuf.size()));
+
+        const auto rows = M2BotLogic::DecodeStructRows(live.data(), live.size(), snap.data(), snap.size());
+        const auto sugg = M2BotLogic::DetectPlayerStructFields(rows, 0x10ULL);
+        assert(sugg.foundXY && sugg.offPosX == 0x48ULL && sugg.offPosY == 0x4CULL);
+        assert(sugg.foundMaxHp && sugg.offMaxHP == 0x14ULL && sugg.sampleMaxHp == 2872u);
+
+        M2BotLogic::PointerChainCandidate uiNoCoords{ 0x1111, { 0x10 }, 0x20, 0x6000, 2872, 0.f, true, false };
+        M2BotLogic::PointerChainCandidate realPlayer{ 0x2222, { 0x10, 0x20 }, 0x10, 0x7000, 2872, 0.f, true, true };
+        assert(M2BotLogic::ComputePointerChainComplexityScore(realPlayer) <
+               M2BotLogic::ComputePointerChainComplexityScore(uiNoCoords));
+    }
 }
 
 } // namespace

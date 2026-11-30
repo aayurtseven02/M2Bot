@@ -5,6 +5,9 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-2022
@@ -19,7 +22,45 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: M2Bot-${{ matrix.platform }}
-          path: |
-            Bot/Bot/bin/${{ matrix.platform }}/Release/Bot.exe
-            Bot/Bot/offsets.example.ini
-            README.md
+          path: Bot/Bot/bin/${{ matrix.platform }}/Release/Bot.exe
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: M2Bot-Win32
+          path: _artifacts/x86
+      - uses: actions/download-artifact@v4
+        with:
+          name: M2Bot-x64
+          path: _artifacts/x64
+      - name: Create full M2Bot.zip and update main
+        run: |
+          mkdir -p /tmp/pkg/M2Bot
+          git archive --format=tar HEAD | tar -x -C /tmp/pkg/M2Bot
+          rm -f /tmp/pkg/M2Bot/M2Bot.zip
+          mkdir -p /tmp/pkg/M2Bot/bin/x86 /tmp/pkg/M2Bot/bin/x64
+          find _artifacts/x86 -name "Bot.exe" -exec cp {} /tmp/pkg/M2Bot/bin/x86/Bot.exe \;
+          find _artifacts/x64 -name "Bot.exe" -exec cp {} /tmp/pkg/M2Bot/bin/x64/Bot.exe \;
+          cp Bot/Bot/offsets.example.ini /tmp/pkg/M2Bot/bin/x86/
+          cp Bot/Bot/offsets.example.ini /tmp/pkg/M2Bot/bin/x64/
+          rm -rf _artifacts
+          (cd /tmp/pkg && zip -r -9 "$GITHUB_WORKSPACE/M2Bot.zip" M2Bot)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add M2Bot.zip
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update M2Bot.zip with x86 & x64 Bot.exe [skip ci]"
+            git push
+          fi
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "M2Bot (Windows x86 / x64)" --notes "Derlenmiş Win32 (x86) ve x64 Bot.exe ile tam kaynak paketi."
+          gh release upload latest M2Bot.zip --clobber

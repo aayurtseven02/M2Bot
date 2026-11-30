@@ -1807,6 +1807,36 @@ void TestNoIdleFalseLockOrBogusMaxHpSp() {
     }
 }
 
+void TestImage4RegressionFixes() {
+    // 1. Combo index 5 maps to AutoIntAndFloat (Int32 + Float32 without UInt16 noise like 0x2DEE48E8)
+    assert(M2BotLogic::ComboIndexToScanValueType(5) == M2BotLogic::ScanValueType::AutoIntAndFloat);
+    std::vector<uint8_t> buf(64, 0);
+    const uint32_t realHp = 2908u;
+    const uint32_t packedNoise = 0x12340000u | 2908u; // lower 16 bits == 2908 (UInt16 noise)
+    std::memcpy(buf.data() + 0x10, &realHp, 4);
+    std::memcpy(buf.data() + 0x20, &packedNoise, 4);
+    std::vector<M2BotLogic::ScanCandidate> cands;
+    M2BotLogic::ScanBufferForCandidates(
+        0x2DEE48C8ULL, buf.data(), buf.size(),
+        M2BotLogic::ComboIndexToScanValueType(5),
+        2908u, 2908.0f, 0.99f, 0ULL, 0u, 1000u, cands, true, true);
+    assert(cands.size() == 1 && cands[0].address == 0x2DEE48D8ULL &&
+           cands[0].detectedType == M2BotLogic::ScanValueType::UInt32);
+
+    // 2. BelowTarget keeps regenerating real HP (2908 -> 2740 -> 2775) alive while killing wild jump 57393 & 0
+    M2BotLogic::ScanCandidate hpCand = cands[0];
+    assert(M2BotLogic::EvaluateScanCandidate(
+        hpCand, M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::BelowTarget,
+        2775u, 0.0f, 2908u, 2908.0f, 1.0f));
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        hpCand, M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::BelowTarget,
+        57393u, 0.0f, 2908u, 2908.0f, 1.0f));
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        hpCand, M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::BelowTarget,
+        0u, 0.0f, 2908u, 2908.0f, 1.0f));
+    assert(M2BotLogic::IsWildHpStepJump(2908u, 57393u));
+}
+
 } // namespace
 
 int main() {
@@ -1825,6 +1855,7 @@ int main() {
     TestImage3RegressionFixes();
     TestAutoHpDamageAndFallbackImprovements();
     TestNoIdleFalseLockOrBogusMaxHpSp();
+    TestImage4RegressionFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

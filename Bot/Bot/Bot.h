@@ -120,7 +120,7 @@ private:
             AutoWatch = 5
         };
 
-        int valueTypeIdx = 2; // 0 = UInt32, 1 = Float32, 2 = Oto (Hepsi: U16/U32/F32/F64)
+        int valueTypeIdx = 5; // 0=UInt32, 1=Float32, 2=Oto(Hepsi+2B), 3=UInt16, 4=Float64, 5=Oto(Int32+Float32)
         int compareModeIdx = 0;
         char valueInput[64] = "100";
         float floatTolerance = 1.0f;
@@ -136,7 +136,9 @@ private:
         bool targetHasInt = true;
         uint32_t targetU32 = 0;
         float targetF32 = 0.0f;
-        M2BotLogic::ScanValueType activeScanType = M2BotLogic::ScanValueType::AutoAll;
+        uint32_t initialTargetU32 = 0;
+        float initialTargetF32 = 0.0f;
+        M2BotLogic::ScanValueType activeScanType = M2BotLogic::ScanValueType::AutoIntAndFloat;
 
         std::vector<MemoryRegion> regions;
         size_t regionIdx = 0;
@@ -153,9 +155,18 @@ private:
         std::vector<M2BotLogic::ScanCandidate> candidates;
         std::vector<M2BotLogic::ScanCandidate> nextCandidates;
         std::vector<M2BotLogic::ScanCandidate> undoCandidates;
+        std::vector<uint8_t> candVolatileFlags;
+        std::vector<uint32_t> candLastLiveU32;
+        std::vector<uint16_t> candFlipCounts;
         std::vector<uint8_t> chunkBuffer;
         M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
+
+        void ClearCandidateLiveStats() {
+            candVolatileFlags.clear();
+            candLastLiveU32.clear();
+            candFlipCounts.clear();
+        }
 
         void ReleaseUnknownSnapshot() {
             unknownSnapshot.clear();
@@ -210,8 +221,8 @@ private:
         uint64_t targetAddress = 0;
         int maxStructOffset = 0x4000;
         int maxChainOffset = 0x1000;
-        int maxDepth = 3; // 1..5
-        int activeDepth = 3;
+        int maxDepth = 4; // 1..5
+        int activeDepth = 4;
         int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset, 2 = CoordBase, 3 = ManaBase + OffMP
         bool includeGameDlls = true;
         bool autoEscalatedDepth = false;
@@ -320,6 +331,8 @@ private:
         int spValueType = 0;
         int activePtrPreviewIdx = -1;
         char spManualInput[64] = "";
+        char step1NewHpInput[64] = "";
+        char step2NewSpInput[64] = "";
         char step1MaxHpInput[64] = "";
         uint64_t autoMaxHpAddress = 0;
         uint32_t autoInitialTargetU32 = 0;

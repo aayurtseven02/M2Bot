@@ -711,7 +711,8 @@ enum class ScanCompareMode {
     Changed = 1,
     Unchanged = 2,
     Increased = 3,
-    Decreased = 4
+    Decreased = 4,
+    BelowTarget = 5
 };
 
 struct ScanCandidate {
@@ -917,10 +918,11 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
 
     if (effectiveType == ScanValueType::UInt32) {
         switch (mode) {
-        case ScanCompareMode::Changed:   return newU32 != prev.rawUInt32;
-        case ScanCompareMode::Unchanged: return newU32 == prev.rawUInt32;
-        case ScanCompareMode::Increased: return newU32 > prev.rawUInt32;
-        case ScanCompareMode::Decreased: return newU32 < prev.rawUInt32;
+        case ScanCompareMode::Changed:     return newU32 != prev.rawUInt32;
+        case ScanCompareMode::Unchanged:   return newU32 == prev.rawUInt32;
+        case ScanCompareMode::Increased:   return newU32 > prev.rawUInt32;
+        case ScanCompareMode::Decreased:   return newU32 < prev.rawUInt32;
+        case ScanCompareMode::BelowTarget: return targetHasInt && newU32 > 0u && newU32 < targetU32;
         default: return false;
         }
     }
@@ -929,10 +931,11 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
         const uint16_t prev16 = static_cast<uint16_t>(prev.rawUInt32 & 0xFFFFu);
         const uint16_t new16 = static_cast<uint16_t>(newU32 & 0xFFFFu);
         switch (mode) {
-        case ScanCompareMode::Changed:   return new16 != prev16;
-        case ScanCompareMode::Unchanged: return new16 == prev16;
-        case ScanCompareMode::Increased: return new16 > prev16;
-        case ScanCompareMode::Decreased: return new16 < prev16;
+        case ScanCompareMode::Changed:     return new16 != prev16;
+        case ScanCompareMode::Unchanged:   return new16 == prev16;
+        case ScanCompareMode::Increased:   return new16 > prev16;
+        case ScanCompareMode::Decreased:   return new16 < prev16;
+        case ScanCompareMode::BelowTarget: return targetHasInt && new16 > 0u && new16 < static_cast<uint16_t>(std::min<uint32_t>(targetU32, 65535u));
         default: return false;
         }
     }
@@ -943,10 +946,11 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
         }
         constexpr double kEpsilon64 = 1e-4;
         switch (mode) {
-        case ScanCompareMode::Changed:   return std::abs(newF64 - prev.rawDouble) > kEpsilon64;
-        case ScanCompareMode::Unchanged: return std::abs(newF64 - prev.rawDouble) <= kEpsilon64;
-        case ScanCompareMode::Increased: return newF64 > (prev.rawDouble + kEpsilon64);
-        case ScanCompareMode::Decreased: return newF64 < (prev.rawDouble - kEpsilon64);
+        case ScanCompareMode::Changed:     return std::abs(newF64 - prev.rawDouble) > kEpsilon64;
+        case ScanCompareMode::Unchanged:   return std::abs(newF64 - prev.rawDouble) <= kEpsilon64;
+        case ScanCompareMode::Increased:   return newF64 > (prev.rawDouble + kEpsilon64);
+        case ScanCompareMode::Decreased:   return newF64 < (prev.rawDouble - kEpsilon64);
+        case ScanCompareMode::BelowTarget: return std::isfinite(targetF32) && newF64 > 0.5 && newF64 < static_cast<double>(targetF32);
         default: return false;
         }
     }
@@ -956,10 +960,11 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
     }
     constexpr float kEpsilon = 1e-4f;
     switch (mode) {
-    case ScanCompareMode::Changed:   return std::abs(newF32 - prev.rawFloat) > kEpsilon;
-    case ScanCompareMode::Unchanged: return std::abs(newF32 - prev.rawFloat) <= kEpsilon;
-    case ScanCompareMode::Increased: return newF32 > (prev.rawFloat + kEpsilon);
-    case ScanCompareMode::Decreased: return newF32 < (prev.rawFloat - kEpsilon);
+    case ScanCompareMode::Changed:     return std::abs(newF32 - prev.rawFloat) > kEpsilon;
+    case ScanCompareMode::Unchanged:   return std::abs(newF32 - prev.rawFloat) <= kEpsilon;
+    case ScanCompareMode::Increased:   return newF32 > (prev.rawFloat + kEpsilon);
+    case ScanCompareMode::Decreased:   return newF32 < (prev.rawFloat - kEpsilon);
+    case ScanCompareMode::BelowTarget: return std::isfinite(targetF32) && newF32 > 0.5f && newF32 < targetF32;
     default: return false;
     }
 }
@@ -970,6 +975,7 @@ inline ScanValueType ComboIndexToScanValueType(int idx) noexcept {
     case 1: return ScanValueType::Float32;
     case 3: return ScanValueType::UInt16;
     case 4: return ScanValueType::Float64;
+    case 5: return ScanValueType::AutoIntAndFloat;
     case 2:
     default: return ScanValueType::AutoAll;
     }

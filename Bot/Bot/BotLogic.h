@@ -950,7 +950,14 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
         case ScanCompareMode::Unchanged:   return std::abs(newF64 - prev.rawDouble) <= kEpsilon64;
         case ScanCompareMode::Increased:   return newF64 > (prev.rawDouble + kEpsilon64);
         case ScanCompareMode::Decreased:   return newF64 < (prev.rawDouble - kEpsilon64);
-        case ScanCompareMode::BelowTarget: return std::isfinite(targetF32) && newF64 > 0.5 && newF64 < static_cast<double>(targetF32);
+        case ScanCompareMode::BelowTarget: {
+            const double targetD = static_cast<double>(targetF32);
+            if (!std::isfinite(targetF32) || newF64 <= 0.5 || newF64 >= (targetD - 0.05)) {
+                return false;
+            }
+            const double margin = std::max(0.05, std::min(0.5, targetD * 0.1));
+            return (newF64 < (prev.rawDouble - kEpsilon64)) || (prev.rawDouble < (targetD - margin));
+        }
         default: return false;
         }
     }
@@ -964,9 +971,99 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
     case ScanCompareMode::Unchanged:   return std::abs(newF32 - prev.rawFloat) <= kEpsilon;
     case ScanCompareMode::Increased:   return newF32 > (prev.rawFloat + kEpsilon);
     case ScanCompareMode::Decreased:   return newF32 < (prev.rawFloat - kEpsilon);
-    case ScanCompareMode::BelowTarget: return std::isfinite(targetF32) && newF32 > 0.5f && newF32 < targetF32;
+    case ScanCompareMode::BelowTarget: {
+        if (!std::isfinite(targetF32) || newF32 <= 0.5f || newF32 >= (targetF32 - 0.05f)) {
+            return false;
+        }
+        const float margin = std::max(0.05f, std::min(0.5f, targetF32 * 0.1f));
+        return (newF32 < (prev.rawFloat - kEpsilon)) || (prev.rawFloat < (targetF32 - margin));
+    }
     default: return false;
     }
+}
+
+inline float ComputeExactScanFloatTolerance(ScanValueType valType,
+                                          float configuredTolerance,
+                                          bool targetHasInt,
+                                          bool strictWizardMode,
+                                          bool autoHpWatchMode = false,
+                                          uint32_t targetU32 = 1u) noexcept {
+    const float baseTol = std::max(0.0f, configuredTolerance);
+    const bool isAutoComposite =
+        (valType == ScanValueType::AutoIntAndFloat ||
+         valType == ScanValueType::AutoAll);
+    if (targetHasInt) {
+        if (isAutoComposite || strictWizardMode) {
+            return std::min(baseTol, 0.01f);
+        }
+        if (targetU32 == 0u) {
+            return std::min(baseTol, 0.05f);
+        }
+        if (autoHpWatchMode) {
+            return std::min(baseTol, 0.99f);
+        }
+        return baseTol;
+    }
+    if (strictWizardMode) {
+        return std::min(baseTol, 0.1f);
+    }
+    return baseTol;
+}
+
+inline uint64_t ExtractCandidateScalar(const ScanCandidate& c, ScanValueType effectiveType) noexcept {
+    switch (effectiveType) {
+    case ScanValueType::UInt32:
+        return static_cast<uint64_t>(c.rawUInt32);
+    case ScanValueType::UInt16:
+        return static_cast<uint64_t>(c.rawUInt32 & 0xFFFFu);
+    case ScanValueType::Float32:
+        if (!std::isfinite(c.rawFloat) || c.rawFloat < 0.0f || c.rawFloat > 200000000.0f) {
+            return (std::numeric_limits<uint64_t>::max)();
+        }
+        return static_cast<uint64_t>(std::llround(c.rawFloat));
+    case ScanValueType::Float64:
+        if (!std::isfinite(c.rawDouble) || c.rawDouble < 0.0 || c.rawDouble > 200000000.0) {
+            return (std::numeric_limits<uint64_t>::max)();
+        }
+        return static_cast<uint64_t>(std::llround(c.rawDouble));
+    default:
+        return static_cast<uint64_t>(c.rawUInt32);
+    }
+}
+
+inline void SortScanCandidatesForDisplay(std::vector<ScanCandidate>& candidates, bool preferInt) {
+    auto tierOf = [preferInt](const ScanCandidate& c) noexcept -> int {
+        if (preferInt) {
+            if (c.detectedType == ScanValueType::UInt32) {
+                return c.isModuleStatic ? 1 : 0;
+            }
+            if (c.detectedType == ScanValueType::Float32) {
+                const bool exactWhole = std::isfinite(c.rawFloat) &&
+                    std::abs(c.rawFloat - std::round(c.rawFloat)) <= 0.02f;
+                if (exactWhole) {
+                    return c.isModuleStatic ? 3 : 2;
+                }
+                return 4;
+            }
+            if (c.detectedType == ScanValueType::Float64) {
+                const bool exactWhole = std::isfinite(c.rawDouble) &&
+                    std::abs(c.rawDouble - std::round(c.rawDouble)) <= 0.02;
+                if (exactWhole) {
+                    return c.isModuleStatic ? 3 : 2;
+                }
+                return 4;
+            }
+            return 5; // UInt16
+        }
+        if (c.detectedType == ScanValueType::Float32 || c.detectedType == ScanValueType::Float64) {
+            return c.isModuleStatic ? 1 : 0;
+        }
+        return 2;
+    };
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [&](const ScanCandidate& a, const ScanCandidate& b) {
+                         return tierOf(a) < tierOf(b);
+                     });
 }
 
 inline ScanValueType ComboIndexToScanValueType(int idx) noexcept {

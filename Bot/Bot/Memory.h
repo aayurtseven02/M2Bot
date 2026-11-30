@@ -264,11 +264,37 @@ public:
                 info.base = base;
                 info.size = size;
                 info.isMainModule = (base == m_moduleBase);
+                std::string lowerName = info.name;
+                for (char& ch : lowerName) {
+                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                }
                 std::string lowerPath = WideToUtf8(entry.szExePath);
                 for (char& ch : lowerPath) {
                     if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
                 }
+                auto startsWith = [&](std::string_view pfx) {
+                    return lowerName.size() >= pfx.size() &&
+                           lowerName.compare(0, pfx.size(), pfx) == 0;
+                };
+                const bool isThirdPartyRuntimeOrCef =
+                    !info.isMainModule &&
+                    (startsWith("libcef") || startsWith("chrome_") || startsWith("libegl") ||
+                     startsWith("libgles") || startsWith("vk_swiftshader") || startsWith("swiftshader") ||
+                     startsWith("d3dcompiler") || startsWith("d3dx") || startsWith("xinput") ||
+                     startsWith("xaudio") || startsWith("ffmpeg") || startsWith("icudt") ||
+                     startsWith("v8") || startsWith("msvcp") || startsWith("msvcr") ||
+                     startsWith("vcruntime") || startsWith("ucrtbase") || startsWith("concrt") ||
+                     startsWith("vcomp") || startsWith("mfc") || startsWith("atl") ||
+                     startsWith("api-ms-") || startsWith("ext-ms-") || startsWith("python") ||
+                     startsWith("granny") || startsWith("speedtree") || startsWith("mss32") ||
+                     startsWith("miles") || startsWith("bink") || startsWith("fmod") ||
+                     startsWith("bass") || startsWith("physx") || startsWith("devil") ||
+                     startsWith("ijl") || startsWith("discord") || startsWith("steam") ||
+                     startsWith("eosovh") || startsWith("opengl") || startsWith("vulkan") ||
+                     startsWith("dxvk") || startsWith("nv") || startsWith("amd") ||
+                     startsWith("ati") || startsWith("igd"));
                 info.isSystemModule =
+                    isThirdPartyRuntimeOrCef ||
                     (lowerPath.find("\\windows\\") != std::string::npos) ||
                     (lowerPath.find("\\winsxs\\") != std::string::npos);
                 m_cachedModules.push_back(std::move(info));
@@ -319,6 +345,30 @@ public:
             }
         }
         return false;
+    }
+
+    bool IsAddressInSystemModule(uint64_t address) const noexcept {
+        for (const auto& mod : m_cachedModules) {
+            if (mod.isSystemModule && mod.base != 0 && mod.size != 0 &&
+                address >= mod.base && address < (mod.base + static_cast<uint64_t>(mod.size))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool IsLikelyVtablePointer(uint64_t vptr, bool includeGameDlls = true) const {
+        if (vptr < 0x10000ULL || (vptr & 0x3ULL) != 0ULL) {
+            return false;
+        }
+        if (!IsInsideAnyGameModule(vptr, includeGameDlls)) {
+            return false;
+        }
+        uint64_t firstMethod = 0;
+        if (!ReadPointer(vptr, firstMethod) || firstMethod < 0x10000ULL) {
+            return false;
+        }
+        return IsInsideAnyGameModule(firstMethod, includeGameDlls);
     }
 
     std::vector<MemoryRegion> QueryStaticModuleRegions(bool includeGameDlls, bool includeReadOnly = true) const {

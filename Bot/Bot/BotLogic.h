@@ -1159,7 +1159,8 @@ inline void FindPointerMatchesInBuffer(uint64_t bufferBaseAddress,
                                        uint64_t maxOffset,
                                        size_t maxMatches,
                                        std::vector<PointerMatch>& outMatches,
-                                       size_t stride = 4) {
+                                       size_t stride = 4,
+                                       uint64_t pointedBaseAlignMask = 3ULL) {
     if (!data || (pointerSize != 4 && pointerSize != 8) || size < pointerSize ||
         sortedTargets.empty() || outMatches.size() >= maxMatches) {
         return;
@@ -1180,7 +1181,7 @@ inline void FindPointerMatchesInBuffer(uint64_t bufferBaseAddress,
             std::memcpy(&val, data + off, sizeof(val));
         }
 
-        if (val < 0x10000ULL || val > maxTarget) {
+        if (val < 0x10000ULL || val > maxTarget || (val & pointedBaseAlignMask) != 0ULL) {
             continue;
         }
         if (minTarget >= val && (minTarget - val) > maxOffset) {
@@ -1223,7 +1224,8 @@ inline bool IsLikelyValidCoordFloatPair(float fx, float fy, uint32_t rawX, uint3
     if (IsPrintableAsciiQuad(rawX) || IsPrintableAsciiQuad(rawY)) {
         return false;
     }
-    return std::abs(fx) >= 1500.0f && std::abs(fx) <= 2000000.0f &&
+    // Metin2 dunya X koordinati pozitif [1500..2000000], Y ise +y veya -y olabilir
+    return fx >= 1500.0f && fx <= 2000000.0f &&
            std::abs(fy) >= 1500.0f && std::abs(fy) <= 2000000.0f &&
            std::abs(fx - fy) > 1.0f;
 }
@@ -1235,7 +1237,10 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
         score += off;
     }
     if (!cand.moduleName.empty()) {
-        score += 300000ULL;
+        score += 2500000ULL;
+    }
+    if (cand.structOffset > 0 && cand.valueType != 2 && (cand.structOffset & 3ULL) != 0ULL) {
+        score += 30000000ULL;
     }
     if (cand.structOffset > 0 && !cand.hasVtable) {
         score += 900000ULL;
@@ -1517,23 +1522,30 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
         out.sampleY = bestY;
     }
 
-    // 2. OffMaxHP (knownOffHp +/- 0x80 icinde)
-    if (knownOffHp < size) {
+    // 2. OffMaxHP (knownOffHp +/- 0x80 icinde - yalnizca gecerli HP ve cakismayan hizali ofset)
+    const size_t alignReq = (hpValueType == 2) ? 2u : 4u;
+    if (knownOffHp < size &&
+        (knownOffHp % alignReq) == 0 &&
+        knownHpVal >= 20u &&
+        knownHpVal <= 20000000u) {
         const size_t valBytes = HpEncodingByteSize(hpValueType);
-        const size_t stepBytes = (hpValueType == 2) ? 2u : 4u;
+        const size_t stepBytes = alignReq;
         const size_t hpOff = static_cast<size_t>(knownOffHp);
-        const size_t lo = (hpOff > 0x80u) ? (hpOff - 0x80u) : 0u;
+        size_t lo = (hpOff > 0x80u) ? (hpOff - 0x80u) : 0u;
+        lo = (lo + stepBytes - 1u) & ~(stepBytes - 1u);
         const size_t hi = std::min(size, hpOff + 0x80u + valBytes);
+        const uint32_t maxReasonableHp = (hintMaxHp > 0)
+            ? hintMaxHp
+            : std::min<uint32_t>(knownHpVal * 4u, 5000000u);
         int bestMaxSc = -1;
         for (size_t off = lo; off + valBytes <= hi; off += stepBytes) {
-            if (off == hpOff || (out.foundXY && (off == out.offPosX || off == out.offPosY))) {
+            if ((off + valBytes > hpOff && off < hpOff + valBytes) ||
+                (out.foundXY && (off == out.offPosX || off == out.offPosY))) {
                 continue;
             }
             uint32_t v = 0;
-            if (!DecodeHpFromBytes(data + off, valBytes, hpValueType, v) || v < 50u || v > 50000000u) {
-                continue;
-            }
-            if (knownHpVal > 0 && (v < knownHpVal || static_cast<uint64_t>(v) > static_cast<uint64_t>(knownHpVal) * 5ULL)) {
+            if (!DecodeHpFromBytes(data + off, valBytes, hpValueType, v) ||
+                v < knownHpVal || v > maxReasonableHp) {
                 continue;
             }
             const size_t dist = (off > hpOff) ? (off - hpOff) : (hpOff - off);
@@ -1543,7 +1555,7 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
                     continue;
                 }
                 sc += 600;
-            } else if (knownHpVal > 0 && v == knownHpVal && dist <= 16u) {
+            } else if (v == knownHpVal && dist <= 16u) {
                 sc += 180;
             }
             if (sc > bestMaxSc) {
@@ -1556,11 +1568,13 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
 
         // 3. Eger kullanici SP ipucu verdiyse OffMP + OffMaxMP bul
         if (hintSp > 0) {
-            const size_t spLo = (hpOff > 0x100u) ? (hpOff - 0x100u) : 0u;
+            size_t spLo = (hpOff > 0x100u) ? (hpOff - 0x100u) : 0u;
+            spLo = (spLo + stepBytes - 1u) & ~(stepBytes - 1u);
             const size_t spHi = std::min(size, hpOff + 0x100u + valBytes);
             int bestSpSc = -1;
             for (size_t off = spLo; off + valBytes <= spHi; off += stepBytes) {
-                if (off == hpOff || (out.foundMaxHp && off == out.offMaxHP) ||
+                if ((off + valBytes > hpOff && off < hpOff + valBytes) ||
+                    (out.foundMaxHp && off == out.offMaxHP) ||
                     (out.foundXY && (off == out.offPosX || off == out.offPosY))) {
                     continue;
                 }
@@ -1572,10 +1586,12 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
                 int sc = (dist <= 32u) ? 300 : 150;
                 uint64_t maxMpOff = 0;
                 uint32_t maxMpVal = 0;
-                const size_t sibLo = (off > 0x20u) ? (off - 0x20u) : 0u;
+                size_t sibLo = (off > 0x20u) ? (off - 0x20u) : 0u;
+                sibLo = (sibLo + stepBytes - 1u) & ~(stepBytes - 1u);
                 const size_t sibHi = std::min(size, off + 0x20u + valBytes);
                 for (size_t sOff = sibLo; sOff + valBytes <= sibHi; sOff += stepBytes) {
-                    if (sOff == off || sOff == hpOff || (out.foundMaxHp && sOff == out.offMaxHP)) {
+                    if (sOff == off || (sOff + valBytes > hpOff && sOff < hpOff + valBytes) ||
+                        (out.foundMaxHp && sOff == out.offMaxHP)) {
                         continue;
                     }
                     uint32_t sv = 0;
@@ -1626,7 +1642,7 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
         if (!rx.looksLikeCoordChange) {
             continue;
         }
-        const float ax = std::abs(rx.f32Value);
+        const float ax = rx.f32Value;
         if (ax < 1500.0f || ax > 2000000.0f) {
             continue;
         }
@@ -1679,44 +1695,49 @@ inline PlayerStructSuggestion DetectPlayerStructFields(const std::vector<StructI
         }
     }
 
-    // 2. MaxHP integer candidate near OffHP (unchanged & >= current HP)
-    int bestMaxScore = -1;
-    for (const auto& r : rows) {
-        if (r.offset == knownOffHp) {
-            continue;
-        }
-        if (out.foundXY && (r.offset == out.offPosX || r.offset == out.offPosY)) {
-            continue;
-        }
-        if (r.u32Value < 50u || r.u32Value > 50000000u) {
-            continue;
-        }
-        if (refHp > 0 && (r.u32Value < refHp || static_cast<uint64_t>(r.u32Value) > static_cast<uint64_t>(refHp) * 5ULL)) {
-            continue;
-        }
+    // 2. MaxHP integer candidate near OffHP (yalnizca gecerli HP varsa tahmin et)
+    if (knownOffHp == 0 || (refHp >= 20u && refHp <= 20000000u)) {
+        int bestMaxScore = -1;
+        const uint32_t maxReasonableHp = (refHp > 0)
+            ? std::min<uint32_t>(refHp * 4u, 5000000u)
+            : 2000000u;
+        for (const auto& r : rows) {
+            if (r.offset == knownOffHp) {
+                continue;
+            }
+            if (out.foundXY && (r.offset == out.offPosX || r.offset == out.offPosY)) {
+                continue;
+            }
+            if (r.u32Value < 50u || r.u32Value > maxReasonableHp) {
+                continue;
+            }
+            if (refHp > 0 && r.u32Value < refHp) {
+                continue;
+            }
 
-        const uint64_t dist = (knownOffHp != 0)
-            ? ((r.offset > knownOffHp) ? (r.offset - knownOffHp) : (knownOffHp - r.offset))
-            : 9999ULL;
-        if (knownOffHp != 0 && dist > 0x60ULL) {
-            continue;
-        }
+            const uint64_t dist = (knownOffHp != 0)
+                ? ((r.offset > knownOffHp) ? (r.offset - knownOffHp) : (knownOffHp - r.offset))
+                : 9999ULL;
+            if (knownOffHp != 0 && (dist < 4ULL || dist > 0x60ULL)) {
+                continue;
+            }
 
-        int sc = 0;
-        if (dist <= 0x08ULL) sc += 200;
-        else if (dist <= 0x20ULL) sc += 140;
-        else sc += 60;
-        if (!r.hasSnapshot || !r.changedFromSnapshot) {
-            sc += 100;
-        }
-        if (refHp > 0 && r.u32Value == refHp) {
-            sc += 80;
-        }
-        if (sc > bestMaxScore) {
-            bestMaxScore = sc;
-            out.foundMaxHp = true;
-            out.offMaxHP = r.offset;
-            out.sampleMaxHp = r.u32Value;
+            int sc = 0;
+            if (dist <= 0x08ULL) sc += 200;
+            else if (dist <= 0x20ULL) sc += 140;
+            else sc += 60;
+            if (!r.hasSnapshot || !r.changedFromSnapshot) {
+                sc += 100;
+            }
+            if (refHp > 0 && r.u32Value == refHp) {
+                sc += 80;
+            }
+            if (sc > bestMaxScore) {
+                bestMaxScore = sc;
+                out.foundMaxHp = true;
+                out.offMaxHP = r.offset;
+                out.sampleMaxHp = r.u32Value;
+            }
         }
     }
 
@@ -1747,11 +1768,11 @@ inline void DetectPlayerSpFields(const std::vector<StructInspectRow>& rows,
             (inOut.foundMaxHp && r.offset == inOut.offMaxHP)) {
             continue;
         }
-        if (r.prevU32Value < 20u || r.prevU32Value > 50000000u || r.u32Value >= r.prevU32Value) {
+        if (r.prevU32Value < 20u || r.prevU32Value > 1000000u || r.u32Value >= r.prevU32Value) {
             continue;
         }
         const uint32_t drop = r.prevU32Value - r.u32Value;
-        if (drop < 5u) {
+        if (drop < 5u || drop > std::max<uint32_t>(r.prevU32Value / 2u, 2000u)) {
             continue;
         }
 
@@ -1777,7 +1798,7 @@ inline void DetectPlayerSpFields(const std::vector<StructInspectRow>& rows,
             if (sib.hasSnapshot && sib.changedFromSnapshot) {
                 continue;
             }
-            if (sib.u32Value < r.prevU32Value || sib.u32Value > 50000000u ||
+            if (sib.u32Value < r.prevU32Value || sib.u32Value > 1000000u ||
                 static_cast<uint64_t>(sib.u32Value) > static_cast<uint64_t>(r.prevU32Value) * 5ULL) {
                 continue;
             }
@@ -2128,6 +2149,9 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         const bool nonZeroMin = isIntType
             ? (t.minU32 > 0u)
             : (isF64Type ? (t.minF64 > 0.5) : (t.minF32 > 0.5f));
+        const bool nonZeroLast = isIntType
+            ? (t.lastU32 > 0u)
+            : (isF64Type ? (t.lastF64 > 0.5) : (t.lastF32 > 0.5f));
         const bool cappedAtInitial = isIntType
             ? (t.maxU32 <= t.initialU32)
             : (isF64Type ? (t.maxF64 <= t.initialF64 + 0.05) : (t.maxF32 <= t.initialF32 + 0.05f));
@@ -2137,6 +2161,9 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             score += 350;
             if (nonZeroMin) {
                 score += 80;
+            }
+            if (!nonZeroLast) {
+                score -= 260;
             }
         }
         score += std::min<int>(t.decreaseCount, 4) * 40;
@@ -2166,7 +2193,7 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             score -= 300;
         }
         if (t.detectedType == ScanValueType::UInt16 && siblingAddr == 0) {
-            score -= 180;
+            score -= 280;
         }
         if (!cappedAtInitial) {
             score -= 400;
@@ -2216,6 +2243,11 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
     const bool isIntType =
         (item.track.detectedType == ScanValueType::UInt32 || item.track.detectedType == ScanValueType::UInt16);
     const bool isF64Type = (item.track.detectedType == ScanValueType::Float64);
+    const bool droppedToZero = isIntType
+        ? (item.track.initialU32 >= 20u && item.track.lastU32 == 0u)
+        : (isF64Type
+            ? (item.track.initialF64 >= 20.0 && item.track.lastF64 <= 0.5)
+            : (item.track.initialF32 >= 20.0f && item.track.lastF32 <= 0.5f));
     const bool exceededMaxHp = isIntType
         ? (item.track.maxU32 > item.track.initialU32)
         : (isF64Type ? (item.track.maxF64 > item.track.initialF64 + 0.5) : (item.track.maxF32 > item.track.initialF32 + 0.5f));
@@ -2238,6 +2270,7 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
         : (item.track.decreaseCount >= 2 ||
            (item.track.decreaseCount >= 1 && item.track.increaseCount >= 1 && !exceededMaxHp && droppedSignificant));
     return !item.track.eliminated &&
+           !droppedToZero &&
            !oddUnaligned &&
            !u16NoSibling &&
            !roseFarAbove &&

@@ -1077,6 +1077,82 @@ void TestSpManaDetectionAndOffsets() {
     assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
 }
 
+void TestAutoHpAlignedScanAndSingleDropFallback() {
+    // 1. alignedAutoOnly=true finds UInt32, Float32, Float64 at 4-byte offsets and UInt16 at even offsets,
+    // while skipping odd-byte unaligned artifacts.
+    std::vector<uint8_t> mem(48, 0);
+    const uint32_t hpU32 = 2872u;
+    const float hpF32 = 2872.0f;
+    const double hpF64 = 2872.0;
+    const uint16_t hpU16 = 2872u;
+    std::memcpy(mem.data() + 0x04, &hpU32, 4);
+    std::memcpy(mem.data() + 0x0C, &hpF32, 4);
+    std::memcpy(mem.data() + 0x12, &hpU16, 2); // 2-byte aligned UInt16
+    std::memcpy(mem.data() + 0x18, &hpF64, 8);
+    std::memcpy(mem.data() + 0x21, &hpU32, 4); // odd unaligned: must be skipped
+
+    std::vector<M2BotLogic::ScanCandidate> cands;
+    M2BotLogic::ScanBufferForCandidates(
+        0x20000000ULL, mem.data(), mem.size(),
+        M2BotLogic::ScanValueType::AutoAll,
+        2872u, 2872.0f, 1.0f,
+        0x400000ULL, 0x10000u, 100, cands, true, true);
+    bool sawU32 = false, sawF32 = false, sawU16 = false, sawF64 = false, sawOdd = false;
+    for (const auto& c : cands) {
+        if (c.address == 0x20000004ULL && c.detectedType == M2BotLogic::ScanValueType::UInt32) sawU32 = true;
+        if (c.address == 0x20000021ULL) sawOdd = true;
+        if (c.address == 0x2000000CULL && c.detectedType == M2BotLogic::ScanValueType::Float32) sawF32 = true;
+        if (c.address == 0x20000012ULL && c.detectedType == M2BotLogic::ScanValueType::UInt16) sawU16 = true;
+        if (c.address == 0x20000018ULL && c.detectedType == M2BotLogic::ScanValueType::Float64) sawF64 = true;
+    }
+    assert(sawU32 && sawF32 && sawU16 && sawF64 && !sawOdd);
+
+    // 2. Sibling MaxHP up to 128 bytes away is detected (e.g. +96 bytes in large player struct)
+    M2BotLogic::ScanCandidate hpCand{};
+    hpCand.address = 0x30001000ULL;
+    hpCand.rawUInt32 = 2872u;
+    hpCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+    M2BotLogic::ScanCandidate maxCand{};
+    maxCand.address = 0x30001060ULL; // +96 bytes away
+    maxCand.rawUInt32 = 2872u;
+    maxCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    std::vector<M2BotLogic::AutoHpTrack> wideSiblingTracks = {
+        M2BotLogic::MakeAutoHpTrack(hpCand),
+        M2BotLogic::MakeAutoHpTrack(maxCand)
+    };
+    M2BotLogic::UpdateAutoHpTrackSample(wideSiblingTracks[0], 2700u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(wideSiblingTracks[1], 2872u, 0.0f);
+    const auto rankedWide = M2BotLogic::RankAutoHpTracks(wideSiblingTracks, 8);
+    assert(rankedWide.size() == 1);
+    assert(rankedWide[0].siblingMaxHpAddress == 0x30001060ULL);
+    assert(M2BotLogic::ShouldAutoLockHpCandidate(rankedWide[0]));
+
+    // 3. Single real drop without sibling (MaxHP encrypted/distant, no regen yet):
+    // ShouldAutoLockHpCandidate stays strict, while ShouldCommitAutoHpFallback accepts the drop.
+    M2BotLogic::ScanCandidate singleDropCand{};
+    singleDropCand.address = 0x40002000ULL;
+    singleDropCand.rawUInt32 = 2872u;
+    singleDropCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+    std::vector<M2BotLogic::AutoHpTrack> singleDropTracks = {
+        M2BotLogic::MakeAutoHpTrack(singleDropCand)
+    };
+    M2BotLogic::UpdateAutoHpTrackSample(singleDropTracks[0], 2720u, 0.0f); // -152 HP single hit
+    const auto rankedSingle = M2BotLogic::RankAutoHpTracks(singleDropTracks, 8);
+    assert(rankedSingle.size() == 1);
+    assert(!M2BotLogic::ShouldAutoLockHpCandidate(rankedSingle[0]));
+    assert(M2BotLogic::ShouldCommitAutoHpFallback(rankedSingle[0]));
+
+    // 4. Tiny 1-HP jitter without sibling must NOT pass fallback
+    std::vector<M2BotLogic::AutoHpTrack> jitterTracks = {
+        M2BotLogic::MakeAutoHpTrack(singleDropCand)
+    };
+    M2BotLogic::UpdateAutoHpTrackSample(jitterTracks[0], 2871u, 0.0f);
+    const auto rankedJitter = M2BotLogic::RankAutoHpTracks(jitterTracks, 8);
+    assert(rankedJitter.size() == 1);
+    assert(!M2BotLogic::ShouldCommitAutoHpFallback(rankedJitter[0]));
+}
+
 } // namespace
 
 int main() {
@@ -1088,6 +1164,7 @@ int main() {
     TestAdvancedCombatRecoveryAndMapLogic();
     TestBeginnerOffsetDiscoveryTools();
     TestSpManaDetectionAndOffsets();
+    TestAutoHpAlignedScanAndSingleDropFallback();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

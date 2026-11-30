@@ -958,20 +958,43 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
                                     uint32_t moduleSize,
                                     size_t maxCandidates,
                                     std::vector<ScanCandidate>& outCandidates,
-                                    bool targetHasInt = true) {
+                                    bool targetHasInt = true,
+                                    bool alignedAutoOnly = false) {
     if (!data || size < 4 || outCandidates.size() >= maxCandidates) {
         return;
     }
 
     const size_t step = (type == ScanValueType::AutoAll)
-        ? 1u
+        ? (alignedAutoOnly ? 2u : 1u)
         : ((type == ScanValueType::UInt16) ? 2u : 4u);
     const size_t minTail = (type == ScanValueType::Float64) ? 7u : 3u;
     if (size <= minTail) {
         return;
     }
+    const size_t startOff = (step == 2u && (bufferBaseAddress & 1ULL) != 0ULL) ? 1u : 0u;
     const size_t limit = size - minTail;
-    for (size_t off = 0; off < limit; off += step) {
+    for (size_t off = startOff; off < limit; off += step) {
+        const uint64_t addr = bufferBaseAddress + off;
+        if (alignedAutoOnly && type == ScanValueType::AutoAll && ((addr & 0x3ULL) != 0ULL)) {
+            if (targetHasInt && targetU32 >= 20u && targetU32 <= 65535u) {
+                uint16_t u16 = 0;
+                std::memcpy(&u16, data + off, sizeof(u16));
+                if (u16 == static_cast<uint16_t>(targetU32)) {
+                    const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
+                    ScanCandidate cand{};
+                    cand.address = addr;
+                    cand.rawUInt32 = static_cast<uint32_t>(u16);
+                    cand.isModuleStatic = isStatic;
+                    cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
+                    cand.detectedType = ScanValueType::UInt16;
+                    outCandidates.push_back(cand);
+                    if (outCandidates.size() >= maxCandidates) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
         uint32_t u32 = 0;
         uint16_t u16 = 0;
         float f32 = 0.0f;
@@ -1000,7 +1023,6 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
             continue;
         }
 
-        const uint64_t addr = bufferBaseAddress + off;
         const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
 
         ScanCandidate cand{};
@@ -1699,7 +1721,7 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
 
 inline uint64_t FindUnchangedSiblingMaxHp(const std::vector<AutoHpTrack>& sortedTracks,
                                           const AutoHpTrack& target,
-                                          uint64_t maxByteDistance = 64) noexcept {
+                                          uint64_t maxByteDistance = 128) noexcept {
     if (sortedTracks.empty()) {
         return 0;
     }
@@ -1770,7 +1792,7 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             score += 120 + std::min<int>(t.increaseCount, 3) * 20;
         }
 
-        const uint64_t siblingAddr = FindUnchangedSiblingMaxHp(sortedTracks, t, 64);
+        const uint64_t siblingAddr = FindUnchangedSiblingMaxHp(sortedTracks, t, 128);
         if (siblingAddr != 0) {
             const uint64_t dist = (siblingAddr > t.address) ? (siblingAddr - t.address) : (t.address - siblingAddr);
             score += (dist <= 16) ? 410 : 350;
@@ -1866,6 +1888,36 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
            enoughDrops &&
            (item.track.decreaseCount >= 2 || item.track.increaseCount > 0 || item.siblingMaxHpAddress != 0) &&
            item.score >= 430;
+}
+
+inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexcept {
+    const uint32_t totalFlips =
+        static_cast<uint32_t>(item.track.decreaseCount) + static_cast<uint32_t>(item.track.increaseCount);
+    const bool aligned32 = ((item.track.address & 0x3ULL) == 0ULL) &&
+                           (item.track.detectedType != ScanValueType::UInt16);
+    const bool isIntType =
+        (item.track.detectedType == ScanValueType::UInt32 || item.track.detectedType == ScanValueType::UInt16);
+    const bool isF64Type = (item.track.detectedType == ScanValueType::Float64);
+    const bool roseFarAbove = isIntType
+        ? (item.track.maxU32 > item.track.initialU32 + std::max(item.track.initialU32 / 10u, 50u))
+        : (isF64Type
+            ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.10, 50.0))
+            : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
+    const bool droppedSignificant = isIntType
+        ? (item.track.initialU32 > item.track.minU32 &&
+           (item.track.initialU32 - item.track.minU32) >= std::max(item.track.initialU32 / 50u, 15u))
+        : (isF64Type
+            ? (item.track.initialF64 > item.track.minF64 &&
+               (item.track.initialF64 - item.track.minF64) >= std::max(item.track.initialF64 * 0.02, 15.0))
+            : (item.track.initialF32 > item.track.minF32 &&
+               (item.track.initialF32 - item.track.minF32) >= std::max(item.track.initialF32 * 0.02f, 15.0f)));
+    return !item.track.eliminated &&
+           aligned32 &&
+           !roseFarAbove &&
+           item.track.decreaseCount >= 1 &&
+           droppedSignificant &&
+           totalFlips < 16u &&
+           item.score >= 480;
 }
 
 } // namespace M2BotLogic

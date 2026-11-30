@@ -655,7 +655,9 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(ranked[0].track.address == 0x10001100ULL);
         assert(ranked[0].siblingMaxHpAddress == 0x10001104ULL);
         assert(ranked[0].score > ranked[1].score);
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(ranked[0]));
         assert(ranked.back().track.address == 0x30002000ULL); // Monotonic up-only counter ranks lowest
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(ranked.back())); // Never auto-locks on S:165 noise
     }
 }
 

@@ -1161,6 +1161,9 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         const bool droppedBelowInitial = (t.detectedType == ScanValueType::UInt32)
             ? (t.minU32 < t.initialU32)
             : (t.minF32 + 0.05f < t.initialF32);
+        const bool nonZeroMin = (t.detectedType == ScanValueType::UInt32)
+            ? (t.minU32 > 0u)
+            : (t.minF32 > 0.5f);
         const bool cappedAtInitial = (t.detectedType == ScanValueType::UInt32)
             ? (t.maxU32 <= t.initialU32)
             : (t.maxF32 <= t.initialF32 + 0.05f);
@@ -1168,6 +1171,9 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         int score = 0;
         if (droppedBelowInitial) {
             score += 350;
+            if (nonZeroMin) {
+                score += 80;
+            }
         }
         score += std::min<int>(t.decreaseCount, 4) * 40;
         if (t.decreaseCount > 0 && t.increaseCount > 0) {
@@ -1209,6 +1215,10 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         ranked.resize(maxResults);
     }
     return ranked;
+}
+
+inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcept {
+    return !item.track.eliminated && item.track.decreaseCount > 0 && item.score >= 390;
 }
 
 } // namespace M2BotLogic

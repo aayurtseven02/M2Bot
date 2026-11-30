@@ -1759,6 +1759,52 @@ void TestNoIdleFalseLockOrBogusMaxHpSp() {
             true);
         assert(!fcands.empty());
     }
+
+    // 4. Surviving on 3 HP + 1 big hit followed by 6 small regen ticks + 18-flip combat with sibling MaxHP
+    {
+        M2BotLogic::ScanCandidate cSurv{};
+        cSurv.address = 0x30005000ULL;
+        cSurv.rawUInt32 = 2908u;
+        cSurv.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tSurv = M2BotLogic::MakeAutoHpTrack(cSurv);
+        M2BotLogic::UpdateAutoHpTrackSample(tSurv, 3u, 0.0f);
+        assert(!tSurv.eliminated);
+        M2BotLogic::UpdateAutoHpTrackSample(tSurv, 500u, 0.0f);
+        assert(!tSurv.eliminated);
+
+        M2BotLogic::ScanCandidate cOneBigSixRegen{};
+        cOneBigSixRegen.address = 0x30006000ULL;
+        cOneBigSixRegen.rawUInt32 = 2908u;
+        cOneBigSixRegen.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tRegen6 = M2BotLogic::MakeAutoHpTrack(cOneBigSixRegen);
+        M2BotLogic::UpdateAutoHpTrackSample(tRegen6, 2500u, 0.0f);
+        for (uint32_t k = 1; k <= 6; ++k) {
+            M2BotLogic::UpdateAutoHpTrackSample(tRegen6, 2500u + k * 20u, 0.0f);
+        }
+        const auto r6 = M2BotLogic::RankAutoHpTracks({ tRegen6 }, 4);
+        assert(r6.size() == 1);
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(r6[0]));
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(r6[0]));
+
+        M2BotLogic::ScanCandidate cSib18{};
+        cSib18.address = 0x30007000ULL;
+        cSib18.rawUInt32 = 2908u;
+        cSib18.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tSib18 = M2BotLogic::MakeAutoHpTrack(cSib18);
+        for (int i = 0; i < 9; ++i) {
+            M2BotLogic::UpdateAutoHpTrackSample(tSib18, 2700u, 0.0f);
+            M2BotLogic::UpdateAutoHpTrackSample(tSib18, 2850u, 0.0f);
+        }
+        M2BotLogic::ScanCandidate cSibMax{};
+        cSibMax.address = 0x30007004ULL;
+        cSibMax.rawUInt32 = 2908u;
+        cSibMax.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tSibMax = M2BotLogic::MakeAutoHpTrack(cSibMax);
+        const auto r18 = M2BotLogic::RankAutoHpTracks({ tSib18, tSibMax }, 4);
+        assert(r18.size() == 1 && r18[0].siblingMaxHpAddress == 0x30007004ULL);
+        assert(r18[0].score >= 1000);
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(r18[0]));
+    }
 }
 
 } // namespace

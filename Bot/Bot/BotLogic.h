@@ -2074,9 +2074,12 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
             track.eliminated = true;
             return;
         }
-        // Yalnızca gerçekçi olmayan "500+ -> 1..5" (sahte UI/bayrak sıfırlaması) veya 8x ani sıçramaları ele;
-        // gerçek büyük hasarları (örn. 29333 -> 2000 veya ölüm -> 0) koru!
-        if ((track.lastU32 >= 500u && sampleVal >= 1u && sampleVal <= 5u) ||
+        // Yalnizca 8x+ ani sacma sicramalari veya UInt16 / 10k+ -> 1..2 bayrak sifirlamalarini ele;
+        // gercek buyuk hasarlari (olum -> 0 veya 2908 -> 3 HP) koru!
+        const bool tinyFlagReset =
+            (track.detectedType == ScanValueType::UInt16 && track.lastU32 >= 500u && sampleVal >= 1u && sampleVal <= 5u) ||
+            (track.lastU32 >= 10000u && sampleVal >= 1u && sampleVal <= 2u);
+        if (tinyFlagReset ||
             (sampleVal > track.lastU32 && track.lastU32 >= 100u && IsWildHpStepJump(track.lastU32, sampleVal))) {
             track.eliminated = true;
             return;
@@ -2106,9 +2109,8 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
             track.eliminated = true;
             return;
         }
-        if ((track.lastF64 >= 500.0 && newF64 >= 0.5 && newF64 <= 5.5) ||
-            (newF64 > track.lastF64 + 0.5 && track.lastF64 >= 100.0 &&
-             IsWildHpStepJump(static_cast<uint64_t>(track.lastF64), static_cast<uint64_t>(newF64)))) {
+        if (newF64 > track.lastF64 + 0.5 && track.lastF64 >= 100.0 &&
+            IsWildHpStepJump(static_cast<uint64_t>(track.lastF64), static_cast<uint64_t>(newF64))) {
             track.eliminated = true;
             return;
         }
@@ -2137,9 +2139,8 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
         track.eliminated = true;
         return;
     }
-    if ((track.lastF32 >= 500.0f && newF32 >= 0.5f && newF32 <= 5.5f) ||
-        (newF32 > track.lastF32 + 0.5f && track.lastF32 >= 100.0f &&
-         IsWildHpStepJump(static_cast<uint64_t>(track.lastF32), static_cast<uint64_t>(newF32)))) {
+    if (newF32 > track.lastF32 + 0.5f && track.lastF32 >= 100.0f &&
+        IsWildHpStepJump(static_cast<uint64_t>(track.lastF32), static_cast<uint64_t>(newF32))) {
         track.eliminated = true;
         return;
     }
@@ -2315,7 +2316,7 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         }
         const uint32_t totalFlips =
             static_cast<uint32_t>(t.decreaseCount) + static_cast<uint32_t>(t.increaseCount);
-        if (totalFlips >= 15u) {
+        if ((siblingAddr == 0 && totalFlips >= 15u) || totalFlips >= 40u) {
             score -= 500;
         }
 
@@ -2395,7 +2396,7 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
            !u16NoSibling &&
            !roseFarAbove &&
            droppedSignificant &&
-           item.track.increaseCount <= (item.track.decreaseCount + 2u) &&
+           item.track.increaseCount <= (item.track.decreaseCount * 5u + 8u) &&
            totalFlips < 16u &&
            enoughDrops &&
            (item.track.decreaseCount >= 2 || item.track.increaseCount > 0 || item.siblingMaxHpAddress != 0) &&
@@ -2449,9 +2450,9 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
            !looksLikeDownCounter &&
            !multiTickTinyJitter &&
            item.track.decreaseCount >= 1 &&
-           item.track.increaseCount <= (item.track.decreaseCount + 1u) &&
+           item.track.increaseCount <= (item.track.decreaseCount * 6u + 10u) &&
            droppedSignificant &&
-           totalFlips < 24u &&
+           totalFlips < 36u &&
            item.score >= 480;
 }
 

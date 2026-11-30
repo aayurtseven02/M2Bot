@@ -320,6 +320,8 @@ private:
         char maxHpInput[64] = "";
         char spValueInput[64] = "100";
         char optionalSpInput[64] = "";
+        char autoLiveHpInput[32] = "";
+        size_t autoLiveDroppedCount = 0;
         bool autoPipelineActive = false;
         bool autoBatchPtrMode = false;
         size_t autoCandidateIdx = 0;
@@ -406,6 +408,7 @@ private:
     void StartAutoHpDiscovery(const MemoryManager& memory);
     void StartAutoSpDiscovery(const MemoryManager& memory);
     void CommitAutoHpDiscovery(const MemoryManager& memory);
+    void NarrowAutoWatchByNewValue(const MemoryManager& memory, bool useExactInput);
     void CancelAutoHpDiscovery();
     void StartUnknownScan(const MemoryManager& memory);
     void StartNextScan();

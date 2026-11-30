@@ -167,13 +167,14 @@ private:
     struct PointerScannerState {
         static constexpr size_t kMaxFrontier1 = 4096;
         static constexpr size_t kMaxFrontier2 = 16384;
-        static constexpr size_t kMaxChainResults = 1000;
+        static constexpr size_t kMaxChainResults = 4000;
 
         enum class Phase {
             Idle = 0,
             Pass1 = 1,
             Pass2 = 2,
-            Pass3 = 3
+            Pass3 = 3,
+            VerifyStability = 4
         };
 
         char targetAddressInput[32] = "";
@@ -181,7 +182,7 @@ private:
         int maxStructOffset = 0x1000;
         int maxChainOffset = 0x400;
         int maxDepth = 3; // 1, 2 or 3
-        int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset
+        int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset, 2 = CoordBase
 
         Phase phase = Phase::Idle;
         bool scanning = false;
@@ -190,6 +191,10 @@ private:
         size_t regionOffset = 0;
         uint64_t totalBytes = 0;
         uint64_t bytesScanned = 0;
+        int verifySampleCount = 0;
+        M2BotLogic::CooldownTimer verifyTimer;
+        std::vector<uint64_t> verifyInitialBases;
+        std::vector<uint64_t> verifyLastValues;
 
         std::vector<uint64_t> sortedTargets;
         std::vector<size_t> targetToFrontierIdx;
@@ -232,7 +237,8 @@ private:
         enum class Phase {
             Idle = 0,
             Initial = 1,
-            Narrowing = 2
+            Narrowing = 2,
+            StaticFilter = 3
         };
 
         Phase phase = Phase::Idle;
@@ -248,6 +254,7 @@ private:
         std::vector<M2BotLogic::CoordPairCandidate> candidates;
         std::vector<M2BotLogic::CoordPairCandidate> nextCandidates;
         std::vector<uint8_t> chunkBuffer;
+        M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
     };
 
@@ -328,8 +335,10 @@ private:
 
     void StartCoordPairFirstScan(const MemoryManager& memory);
     void StartCoordPairNarrowScan();
+    void StartCoordPairStaticFilter();
     void ResetCoordPairScan();
     void StepCoordPairScan(const MemoryManager& memory, uint64_t nowMs);
+    void ResetTelemetryStabilityStats() noexcept;
 
     uint64_t GetPlayerCoordBase() const noexcept {
         return (m_offsets.coordBase != 0) ? m_coordBaseAddress : m_playerBaseAddress;
@@ -372,6 +381,19 @@ private:
     uint64_t m_playerBaseAddress = 0;
     uint64_t m_coordBaseAddress = 0;
     uint32_t m_observedMaxHp = 0;
+
+    uint64_t m_stabilityWindowStartMs = 0;
+    uint64_t m_prevPlayerBaseObserved = 0;
+    uint64_t m_prevCoordBaseObserved = 0;
+    uint32_t m_playerBaseJumpCount = 0;
+    uint32_t m_coordBaseJumpCount = 0;
+    uint32_t m_prevHpObserved = 0;
+    uint32_t m_hpJitterCount = 0;
+    float m_prevXObserved = 0.0f;
+    float m_prevYObserved = 0.0f;
+    uint32_t m_coordJitterCount = 0;
+    bool m_baseUnstableWarning = false;
+    bool m_valueVolatileWarning = false;
 
     Metin2::OffsetConfig m_offsets;
     M2BotLogic::BotSettings m_settings;

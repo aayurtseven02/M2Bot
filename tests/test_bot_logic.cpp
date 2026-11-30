@@ -861,10 +861,74 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(!M2BotLogic::ShouldAutoLockHpCandidate(singleHit));
 
         M2BotLogic::AutoHpScoredCandidate verifiedTrack{};
+        verifiedTrack.track.address = 0x10001000ULL;
         verifiedTrack.track.decreaseCount = 2;
         verifiedTrack.siblingMaxHpAddress = 0x10001004ULL;
         verifiedTrack.score = 520;
         assert(M2BotLogic::ShouldAutoLockHpCandidate(verifiedTrack));
+    }
+
+    // 12. Pointer stability scoring, ASCII coord string rejection, IsCoordPairStatic, & noisy AutoWatch filtering
+    {
+        // Depth-3 fully stable chain must beat depth-1 unstable-base and volatile-value chains
+        M2BotLogic::PointerChainCandidate unstableBase{ 0x1000, { 0x10 }, 0x20, 0x7000, 2872, 0.f, true, false, false, false, false, 1, 0 };
+        M2BotLogic::PointerChainCandidate volatileVal{ 0x1010, { 0x10 }, 0x20, 0x7100, 2872, 0.f, true, false, false, true, false, 5, 4 };
+        M2BotLogic::PointerChainCandidate stableDeep{ 0x2000, { 0x10, 0x20 }, 0x30, 0x8000, 2872, 0.f, true, true, true, true, true, 5, 0 };
+
+        assert(M2BotLogic::ComputePointerChainComplexityScore(stableDeep) <
+               M2BotLogic::ComputePointerChainComplexityScore(volatileVal));
+        assert(M2BotLogic::ComputePointerChainComplexityScore(volatileVal) <
+               M2BotLogic::ComputePointerChainComplexityScore(unstableBase));
+
+        // 4-byte printable ASCII strings whose float bits fall in [1500..2000000] (e.g. "AAAF" = 12368.31f) must be rejected
+        assert(M2BotLogic::IsPrintableAsciiQuad(0x46414141u)); // "AAAF"
+        assert(!M2BotLogic::IsPrintableAsciiQuad(0x4724AE00u)); // 42158.0f -> 0x00 is NUL
+
+        std::vector<uint8_t> asciiMem(64, 0);
+        const char* fakeText = "AAAFBBBF"; // 2 adjacent ASCII quads both decoding to ~12368f & ~16466f!
+        std::memcpy(asciiMem.data() + 0x10, fakeText, 8);
+        assert(!M2BotLogic::HasValidCoordPairInBuffer(asciiMem.data(), asciiMem.size()));
+        std::vector<M2BotLogic::CoordPairCandidate> asciiCoords;
+        M2BotLogic::ScanBufferForCoordPairs(0x40000000ULL, asciiMem.data(), asciiMem.size(), 100, asciiCoords);
+        assert(asciiCoords.empty());
+
+        // IsCoordPairStatic rejects jittering timers/cameras and accepts stationary coordinates
+        assert(M2BotLogic::IsCoordPairStatic(42150.0f, 38420.0f, 42150.01f, 38420.00f, 0.05f));
+        assert(!M2BotLogic::IsCoordPairStatic(42150.0f, 38420.0f, 42152.5f, 38420.0f, 0.05f));
+        assert(!M2BotLogic::IsCoordPairStatic(42150.0f, 38420.0f, 42150.0f, 38900.0f, 0.05f));
+
+        // Noisy / rapidly flipping AutoWatch track (>= 16 flips) and unaligned non-sibling track must be rejected
+        M2BotLogic::ScanCandidate noisyCand{};
+        noisyCand.address = 0x50002000ULL;
+        noisyCand.rawUInt32 = 2872u;
+        noisyCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto noisyTrack = M2BotLogic::MakeAutoHpTrack(noisyCand);
+        for (int k = 0; k < 9; ++k) {
+            M2BotLogic::UpdateAutoHpTrackSample(noisyTrack, 2700u, 0.0f);
+            M2BotLogic::UpdateAutoHpTrackSample(noisyTrack, 2872u, 0.0f);
+        }
+        assert(noisyTrack.decreaseCount >= 9 && noisyTrack.increaseCount >= 8);
+
+        M2BotLogic::ScanCandidate cleanCand{};
+        cleanCand.address = 0x50003000ULL;
+        cleanCand.rawUInt32 = 2872u;
+        cleanCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto cleanTrack = M2BotLogic::MakeAutoHpTrack(cleanCand);
+        M2BotLogic::UpdateAutoHpTrackSample(cleanTrack, 2650u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(cleanTrack, 2410u, 0.0f);
+
+        const auto ranked = M2BotLogic::RankAutoHpTracks({ noisyTrack, cleanTrack }, 8);
+        assert(ranked.size() == 2 && ranked[0].track.address == cleanCand.address);
+
+        M2BotLogic::AutoHpScoredCandidate noisyScored = ranked[1];
+        noisyScored.score = 650;
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(noisyScored));
+
+        M2BotLogic::AutoHpScoredCandidate oddUnaligned{};
+        oddUnaligned.track.address = 0x50003001ULL;
+        oddUnaligned.track.decreaseCount = 2;
+        oddUnaligned.score = 600;
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(oddUnaligned));
     }
 }
 

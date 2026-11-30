@@ -1272,6 +1272,13 @@ void GameAutomationEngine::StepCandidateProfiler(const MemoryManager& memory, ui
             continue;
         }
 
+        const bool suddenCrashToTiny =
+            (cand.rawUInt32 >= 200u &&
+             (liveVal == 0u || liveVal < (cand.rawUInt32 / 20u) ||
+              M2BotLogic::IsWildHpStepJump(cand.rawUInt32, liveVal)));
+        if (suddenCrashToTiny) {
+            prof.selfVolatile = true;
+        }
         if (prof.probed && prof.readable && liveVal != prof.liveVal) {
             if (M2BotLogic::IsWildHpStepJump(prof.liveVal, liveVal)) {
                 prof.selfVolatile = true;
@@ -1285,15 +1292,48 @@ void GameAutomationEngine::StepCandidateProfiler(const MemoryManager& memory, ui
         if (!prof.probed || (m_wizard.profRound % 5) == 1) {
             const uint64_t backSpan = std::min<uint64_t>(cand.address, 0xC00ULL);
             const uint64_t bufBase = cand.address - backSpan;
-            if (memory.ReadBytes(bufBase, neighBuf.data(), neighBuf.size())) {
+            uint64_t evalBase = bufBase;
+            size_t evalLen = neighBuf.size();
+            bool haveNeighborhood = memory.ReadBytes(bufBase, neighBuf.data(), neighBuf.size());
+            if (!haveNeighborhood) {
+                const uint64_t candPage = cand.address & ~0xFFFULL;
+                const uint64_t prevPage = (candPage >= 0x1000ULL) ? (candPage - 0x1000ULL) : 0ULL;
+                uint8_t pageTmp[4096]{};
+                std::fill(neighBuf.begin(), neighBuf.end(), 0);
+                // Once adayin kendi 4KB sayfasini oku; sinir disi sayfa varsa bitisik okunabilir araligi kullan
+                if (memory.ReadBytes(candPage, pageTmp, sizeof(pageTmp))) {
+                    const uint64_t candEnd = candPage + 0x1000ULL;
+                    uint64_t sliceStart = candPage;
+                    uint64_t sliceEnd = candEnd;
+                    if (prevPage != 0 && prevPage >= bufBase &&
+                        memory.ReadBytes(prevPage, neighBuf.data(), 4096)) {
+                        std::memcpy(neighBuf.data() + 4096, pageTmp, std::min<size_t>(4096, neighBuf.size() - 4096));
+                        sliceStart = prevPage;
+                        sliceEnd = std::min(candEnd, prevPage + neighBuf.size());
+                    } else {
+                        std::memcpy(neighBuf.data(), pageTmp, 4096);
+                        sliceStart = candPage;
+                        sliceEnd = candEnd;
+                        if (4096 + 4096 <= neighBuf.size() &&
+                            memory.ReadBytes(candEnd, neighBuf.data() + 4096, 4096)) {
+                            sliceEnd = candEnd + 4096;
+                        }
+                    }
+                    evalBase = sliceStart;
+                    evalLen = static_cast<size_t>(sliceEnd - sliceStart);
+                    haveNeighborhood = (cand.address >= evalBase && cand.address + valBytes <= evalBase + evalLen);
+                }
+            }
+
+            if (haveNeighborhood) {
                 const bool prevVol = prof.selfVolatile;
                 prof = M2BotLogic::ScoreValueCandidateNeighborhood(
                     cand.address,
                     liveVal,
                     hpType,
-                    bufBase,
+                    evalBase,
                     neighBuf.data(),
-                    neighBuf.size(),
+                    evalLen,
                     hintMaxHp,
                     hintSp,
                     prevVol,
@@ -1302,6 +1342,9 @@ void GameAutomationEngine::StepCandidateProfiler(const MemoryManager& memory, ui
                 prof.probed = true;
                 prof.readable = true;
                 prof.liveVal = liveVal;
+                if (prof.selfVolatile) {
+                    prof.analyticScore -= 300;
+                }
             }
         } else {
             prof.liveVal = liveVal;
@@ -1490,6 +1533,7 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
                 spec.address = m_coordScan.candidates[i].address;
                 spec.valueType = 1;
                 spec.analyticScore = m_coordScan.candidates[i].isStatic ? 500 : 100;
+                spec.coordPairGap = m_coordScan.candidates[i].pairGap;
                 xyTargets.push_back(spec);
             }
             m_coordScan.autoWalkStage = 4;
@@ -2504,10 +2548,13 @@ void GameAutomationEngine::CommitAutoHpDiscovery(const MemoryManager& memory) {
             !M2BotLogic::DecodeHpFromBytes(buf, valBytes, enc, liveVal)) {
             return false;
         }
+        const uint32_t minAllowed = (m_wizard.autoInitialTargetU32 >= 200u)
+            ? std::max<uint32_t>(5u, m_wizard.autoInitialTargetU32 / 20u)
+            : 1u;
         const uint32_t maxAllowed = (m_wizard.autoInitialTargetU32 > 0)
             ? std::max<uint32_t>(m_wizard.autoInitialTargetU32 * 2u + 1000u, 5000u)
             : 20000000u;
-        return liveVal >= 1u && liveVal <= maxAllowed;
+        return liveVal >= minAllowed && liveVal <= maxAllowed;
     };
 
     std::vector<M2BotLogic::AutoHpScoredCandidate> liveRanked;
@@ -2518,6 +2565,13 @@ void GameAutomationEngine::CommitAutoHpDiscovery(const MemoryManager& memory) {
         }
     }
     if (!liveRanked.empty()) {
+        // 32-bit/Float adaylarini her zaman 16-bit (UInt16) adaylarin onune al
+        std::stable_partition(
+            liveRanked.begin(),
+            liveRanked.end(),
+            [](const M2BotLogic::AutoHpScoredCandidate& a) {
+                return a.track.detectedType != M2BotLogic::ScanValueType::UInt16;
+            });
         m_wizard.autoRanked = std::move(liveRanked);
     }
 
@@ -2930,6 +2984,30 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     m_scanner.candidates,
                     m_scanner.targetHasInt,
                     m_scanner.autoHpMode);
+            } else {
+                constexpr size_t kPage = 4096;
+                for (size_t pOff = 0; pOff < chunkLen; pOff += kPage) {
+                    const size_t pLen = std::min(kPage, chunkLen - pOff);
+                    if (memory.ReadBytes(reg.baseAddress + m_scanner.regionOffset + pOff, m_scanner.chunkBuffer.data(), pLen)) {
+                        M2BotLogic::ScanBufferForCandidates(
+                            reg.baseAddress + m_scanner.regionOffset + pOff,
+                            m_scanner.chunkBuffer.data(),
+                            pLen,
+                            valType,
+                            m_scanner.targetU32,
+                            m_scanner.targetF32,
+                            effTolerance,
+                            modBase,
+                            modSize,
+                            ScannerState::kMaxCandidates,
+                            m_scanner.candidates,
+                            m_scanner.targetHasInt,
+                            m_scanner.autoHpMode);
+                    }
+                    if (m_scanner.candidates.size() >= ScannerState::kMaxCandidates) {
+                        break;
+                    }
+                }
             }
 
             m_scanner.regionOffset += chunkLen;
@@ -2996,13 +3074,35 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 UnknownSnapshotBlock blk{};
                 blk.baseAddress = reg.baseAddress;
                 blk.data.resize(reg.size);
-                if (!memory.ReadBytes(reg.baseAddress, blk.data.data(), reg.size)) {
-                    ++m_scanner.regionIdx;
-                    continue;
+                if (memory.ReadBytes(reg.baseAddress, blk.data.data(), reg.size)) {
+                    m_scanner.unknownSnapshotBytes += blk.data.size();
+                    m_scanner.bytesScanned = m_scanner.unknownSnapshotBytes;
+                    m_scanner.unknownSnapshot.push_back(std::move(blk));
+                } else {
+                    constexpr size_t kPage = 4096;
+                    blk.data.clear();
+                    UnknownSnapshotBlock cur{};
+                    for (size_t pOff = 0; pOff < reg.size; pOff += kPage) {
+                        const size_t pLen = std::min(kPage, reg.size - pOff);
+                        uint8_t pageBuf[kPage]{};
+                        if (memory.ReadBytes(reg.baseAddress + pOff, pageBuf, pLen)) {
+                            if (cur.data.empty()) {
+                                cur.baseAddress = reg.baseAddress + pOff;
+                            }
+                            cur.data.insert(cur.data.end(), pageBuf, pageBuf + pLen);
+                        } else if (!cur.data.empty()) {
+                            m_scanner.unknownSnapshotBytes += cur.data.size();
+                            m_scanner.bytesScanned = m_scanner.unknownSnapshotBytes;
+                            m_scanner.unknownSnapshot.push_back(std::move(cur));
+                            cur = UnknownSnapshotBlock{};
+                        }
+                    }
+                    if (!cur.data.empty()) {
+                        m_scanner.unknownSnapshotBytes += cur.data.size();
+                        m_scanner.bytesScanned = m_scanner.unknownSnapshotBytes;
+                        m_scanner.unknownSnapshot.push_back(std::move(cur));
+                    }
                 }
-                m_scanner.unknownSnapshotBytes += blk.data.size();
-                m_scanner.bytesScanned = m_scanner.unknownSnapshotBytes;
-                m_scanner.unknownSnapshot.push_back(std::move(blk));
             }
             ++m_scanner.regionIdx;
             if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
@@ -3054,6 +3154,30 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     modSize,
                     ScannerState::kMaxCandidates,
                     m_scanner.candidates);
+            } else {
+                constexpr size_t kPage = 4096;
+                for (size_t pOff = 0; pOff < chunkLen; pOff += kPage) {
+                    const size_t pLen = std::min(kPage, chunkLen - pOff);
+                    if (memory.ReadBytes(blk.baseAddress + m_scanner.unknownBlockOffset + pOff, m_scanner.chunkBuffer.data(), pLen)) {
+                        M2BotLogic::ScanBufferUnknownDiff(
+                            blk.baseAddress + m_scanner.unknownBlockOffset + pOff,
+                            blk.data.data() + m_scanner.unknownBlockOffset + pOff,
+                            m_scanner.chunkBuffer.data(),
+                            pLen,
+                            valType,
+                            cmpMode,
+                            m_scanner.targetU32,
+                            m_scanner.targetF32,
+                            m_scanner.floatTolerance,
+                            modBase,
+                            modSize,
+                            ScannerState::kMaxCandidates,
+                            m_scanner.candidates);
+                    }
+                    if (m_scanner.candidates.size() >= ScannerState::kMaxCandidates) {
+                        break;
+                    }
+                }
             }
 
             m_scanner.unknownBlockOffset += chunkLen;
@@ -3460,6 +3584,14 @@ void GameAutomationEngine::StartPointerScan(const MemoryManager& memory, uint64_
     spec.valueType = m_offsets.hpValueType;
     spec.siblingMaxHpAddr = m_wizard.autoMaxHpAddress;
     spec.analyticScore = 1000;
+    if (assignPurpose == 2) {
+        for (const auto& cc : m_coordScan.candidates) {
+            if (cc.address == targetAddr) {
+                spec.coordPairGap = cc.pairGap;
+                break;
+            }
+        }
+    }
     m_wizard.autoBatchPtrMode = false;
     StartMultiPointerScan(memory, { spec }, assignPurpose);
 }
@@ -3493,7 +3625,7 @@ void GameAutomationEngine::StartMultiPointerScan(const MemoryManager& memory,
     const bool preservedDlls = m_ptrScanner.includeGameDlls;
 
     ResetPointerScan();
-    m_ptrScanner.maxStructOffset = std::clamp(preservedMaxStruct, 0x1000, 0x8000);
+    m_ptrScanner.maxStructOffset = std::clamp(preservedMaxStruct, 0x1000, 0x10000);
     m_ptrScanner.maxChainOffset = std::clamp(preservedMaxChain, 0x400, 0x2000);
     m_ptrScanner.maxDepth = std::clamp(preservedMaxDepth, 1, 5);
     m_ptrScanner.activeDepth = m_ptrScanner.maxDepth;
@@ -3633,7 +3765,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
     const uint64_t modBase = memory.GetModuleBase();
     const uint32_t modSize = memory.GetModuleSize();
     const int scanMaxDepth = std::clamp(m_ptrScanner.activeDepth, 1, 5);
-    const uint64_t maxStructOff = static_cast<uint64_t>(std::clamp(m_ptrScanner.maxStructOffset, 0x100, 0x8000));
+    const uint64_t maxStructOff = static_cast<uint64_t>(std::clamp(m_ptrScanner.maxStructOffset, 0x100, 0x10000));
     const uint64_t maxChainOff = static_cast<uint64_t>(std::clamp(m_ptrScanner.maxChainOffset, 0x40, 0x2000));
 
     auto resolveStaticModulePtr = [&](uint64_t ptrAddr, uint64_t& outRva, std::string& outModName) -> bool {
@@ -3789,15 +3921,32 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         }
     };
 
-    auto readTargetSnapshot = [&](uint64_t addr, int valEncoding, uint32_t& outU32, float& outF32, uint64_t& outPackedVal, bool& outSane) -> bool {
+    auto getCoordPairGapForTarget = [&](uint64_t addr) -> uint64_t {
+        for (const auto& sp : m_ptrScanner.targetSpecs) {
+            if (sp.address == addr && (sp.coordPairGap == 4u || sp.coordPairGap == 8u)) {
+                return static_cast<uint64_t>(sp.coordPairGap);
+            }
+        }
+        for (const auto& cc : m_coordScan.candidates) {
+            if (cc.address == addr && (cc.pairGap == 4u || cc.pairGap == 8u)) {
+                return static_cast<uint64_t>(cc.pairGap);
+            }
+        }
+        return 4ULL;
+    };
+
+    auto readTargetSnapshot = [&](uint64_t addr, int valEncoding, uint32_t& outU32, float& outF32, uint64_t& outPackedVal, bool& outSane, uint64_t coordGapOverride = 0) -> bool {
         outSane = false;
         outPackedVal = 0;
         if (m_ptrScanner.assignPurpose == 2) {
+            const uint64_t gap = (coordGapOverride == 4ULL || coordGapOverride == 8ULL)
+                ? coordGapOverride
+                : getCoordPairGapForTarget(addr);
             float fx = 0.0f;
             float fy = 0.0f;
             uint32_t rx = 0;
             uint32_t ry = 0;
-            if (!memory.ReadMemory<float>(addr, fx) || !memory.ReadMemory<float>(addr + 4ULL, fy)) {
+            if (!memory.ReadMemory<float>(addr, fx) || !memory.ReadMemory<float>(addr + gap, fy)) {
                 return false;
             }
             std::memcpy(&rx, &fx, sizeof(rx));
@@ -3909,7 +4058,9 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 m_ptrScanner.results.size(),
                 stableCount,
                 scanMaxDepth,
-                m_ptrScanner.autoExpandedOffset ? ", 32KB" : "");
+                m_ptrScanner.autoExpandedOffset
+                    ? ((m_ptrScanner.maxStructOffset >= 0x10000) ? ", 64KB" : ", 32KB")
+                    : "");
         }
         m_ptrScanner.statusMessage = msg;
         AddLog("Pointer tarama tamamlandı: " + m_ptrScanner.statusMessage);
@@ -3989,7 +4140,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     if (maxHpAddr != 0 &&
                         spBase != 0 &&
                         maxHpAddr >= spBase &&
-                        (maxHpAddr - spBase) < 0x8000ULL) {
+                        (maxHpAddr - spBase) < 0x10000ULL) {
                         m_offsets.offMaxMP = maxHpAddr - spBase;
                         autoAssignedMaxMp = true;
                     }
@@ -4015,7 +4166,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 if (maxHpAddr != 0 &&
                     m_playerBaseAddress != 0 &&
                     maxHpAddr >= m_playerBaseAddress &&
-                    (maxHpAddr - m_playerBaseAddress) < 0x8000ULL) {
+                    (maxHpAddr - m_playerBaseAddress) < 0x10000ULL) {
                     const uint64_t candMaxOff = maxHpAddr - m_playerBaseAddress;
                     const size_t valBytes = M2BotLogic::HpEncodingByteSize(hpType);
                     if (candMaxOff + valBytes <= m_offsets.offHP || candMaxOff >= m_offsets.offHP + valBytes) {
@@ -4097,7 +4248,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             m_wizard.autoBatchPtrMode = false;
             if (m_wizard.autoMaxRawChainsSeen == 0) {
                 m_ptrScanner.statusMessage =
-                    "Seviye 1..5 ve 32KB taramada hiçbir HP adayına giden statik pointer bulunamadı (şifreli/görsel HP!). 'Yürüyerek X/Y Otonom Bul' butonunu kullanın.";
+                    "Seviye 1..5 ve 64KB taramada hiçbir HP adayına giden statik pointer bulunamadı (şifreli/görsel HP!). 'Yürüyerek X/Y Otonom Bul' butonunu kullanın.";
             } else {
                 char errMsg[256]{};
                 std::snprintf(
@@ -4180,9 +4331,10 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             m_ptrScanner.statusMessage = "Seviye 4'te [SABİT] yok - Seviye 5 derin zincirler taranıyor...";
             return true;
         }
-        if (!m_ptrScanner.autoExpandedOffset && m_ptrScanner.maxStructOffset < 0x8000) {
+        if (m_ptrScanner.maxStructOffset < 0x10000) {
+            const int nextMaxStruct = (m_ptrScanner.maxStructOffset < 0x8000) ? 0x8000 : 0x10000;
             m_ptrScanner.autoExpandedOffset = true;
-            m_ptrScanner.maxStructOffset = 0x8000;
+            m_ptrScanner.maxStructOffset = nextMaxStruct;
             m_ptrScanner.maxChainOffset = std::max(m_ptrScanner.maxChainOffset, 0x2000);
             m_ptrScanner.activeDepth = 3;
             m_ptrScanner.frontier1.clear();
@@ -4201,7 +4353,9 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             m_ptrScanner.bytesScanned = 0;
             m_ptrScanner.phase = PointerScannerState::Phase::Pass1;
             m_ptrScanner.scanning = true;
-            m_ptrScanner.statusMessage = "Genişletilmiş mod (0x8000 / 32KB yapı ofseti) ile yeniden taranıyor...";
+            m_ptrScanner.statusMessage = (nextMaxStruct >= 0x10000)
+                ? "Genişletilmiş mod (0x10000 / 64KB yapı ofseti) ile yeniden taranıyor..."
+                : "Genişletilmiş mod (0x8000 / 32KB yapı ofseti) ile yeniden taranıyor...";
             return true;
         }
         return false;
@@ -4211,13 +4365,14 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         m_ptrScanner.regions.clear();
         m_ptrScanner.passMatches.clear();
 
-        std::vector<uint8_t> structProbeBuf(8192, 0);
+        std::vector<uint8_t> structProbeBuf(0x4000, 0);
         for (auto& res : m_ptrScanner.results) {
             const uint64_t rootAddr = getCandidateRootAddress(res);
             if (rootAddr == 0) {
                 continue;
             }
             const uint64_t expectedTarget = (res.targetAddress != 0) ? res.targetAddress : m_ptrScanner.targetAddress;
+            const uint64_t coordGap = getCoordPairGapForTarget(expectedTarget);
             const int valEnc = res.valueType;
             if (res.chainOffsets.empty() && res.structOffset == 0 && rootAddr == expectedTarget) {
                 res.resolvedBase = expectedTarget;
@@ -4225,7 +4380,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 float fv = 0.0f;
                 uint64_t pv = 0;
                 bool sane = false;
-                if (readTargetSnapshot(res.resolvedBase, valEnc, v, fv, pv, sane) && sane) {
+                if (readTargetSnapshot(res.resolvedBase, valEnc, v, fv, pv, sane, coordGap) && sane) {
                     res.liveUInt32 = v;
                     res.liveFloat = fv;
                     res.verified = true;
@@ -4243,7 +4398,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 uint64_t pv = 0;
                 bool sane = false;
                 if ((baseAddr + res.structOffset) == expectedTarget &&
-                    readTargetSnapshot(baseAddr + res.structOffset, valEnc, v, fv, pv, sane) && sane) {
+                    readTargetSnapshot(baseAddr + res.structOffset, valEnc, v, fv, pv, sane, coordGap) && sane) {
                     res.liveUInt32 = v;
                     res.liveFloat = fv;
                     res.verified = true;
@@ -4377,8 +4532,9 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             float fv = 0.0f;
             uint64_t pv = 0;
             bool sane = false;
+            const uint64_t gap = getCoordPairGapForTarget(r.targetAddress != 0 ? r.targetAddress : (r.resolvedBase + r.structOffset));
             if (r.resolvedBase != 0 &&
-                readTargetSnapshot(r.resolvedBase + r.structOffset, r.valueType, v, fv, pv, sane)) {
+                readTargetSnapshot(r.resolvedBase + r.structOffset, r.valueType, v, fv, pv, sane, gap)) {
                 m_ptrScanner.verifyLastValues[i] = pv;
             }
         }
@@ -4422,7 +4578,8 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             float fv = 0.0f;
             uint64_t pv = 0;
             bool sane = false;
-            if (!readTargetSnapshot(baseAddr + r.structOffset, r.valueType, v, fv, pv, sane) || !sane) {
+            const uint64_t gap = getCoordPairGapForTarget(r.targetAddress != 0 ? r.targetAddress : (baseAddr + r.structOffset));
+            if (!readTargetSnapshot(baseAddr + r.structOffset, r.valueType, v, fv, pv, sane, gap) || !sane) {
                 r.valueStable = false;
                 continue;
             }
@@ -4609,7 +4766,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
     }
 
     if (m_ptrScanner.phase == PointerScannerState::Phase::AnalyzePass1) {
-        std::vector<uint8_t> objProbe(0x2000, 0);
+        std::vector<uint8_t> objProbe(0x4000, 0);
         while (m_ptrScanner.analyzePass1Cursor < m_ptrScanner.pass1Clusters.size()) {
             auto& cl = m_ptrScanner.pass1Clusters[m_ptrScanner.analyzePass1Cursor];
             uint64_t vptr = 0;
@@ -5116,13 +5273,34 @@ void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& mem
         memory.ReadPointerChainAddress(rootModBase + cand.moduleRva, cand.chainOffsets, resolved);
     }
 
+    uint64_t coordGap = 4ULL;
+    const uint64_t lookupTarget = (cand.targetAddress != 0)
+        ? cand.targetAddress
+        : (resolved != 0 ? (resolved + cand.structOffset) : 0ULL);
+    for (const auto& sp : m_ptrScanner.targetSpecs) {
+        if ((sp.address == lookupTarget || sp.address == m_coordScan.selectedPairAddress) &&
+            (sp.coordPairGap == 4u || sp.coordPairGap == 8u)) {
+            coordGap = static_cast<uint64_t>(sp.coordPairGap);
+            break;
+        }
+    }
+    if (coordGap == 4ULL) {
+        for (const auto& cc : m_coordScan.candidates) {
+            if ((cc.address == lookupTarget || cc.address == m_coordScan.selectedPairAddress) &&
+                (cc.pairGap == 4u || cc.pairGap == 8u)) {
+                coordGap = static_cast<uint64_t>(cc.pairGap);
+                break;
+            }
+        }
+    }
+
     if (resolved != 0 && m_playerBaseAddress != 0 && resolved == m_playerBaseAddress) {
         m_offsets.coordBase = 0;
         m_offsets.coordBaseModule.clear();
         m_offsets.coordChain.clear();
         m_coordBaseAddress = 0;
         m_offsets.offPosX = cand.structOffset;
-        m_offsets.offPosY = cand.structOffset + 4ULL;
+        m_offsets.offPosY = cand.structOffset + coordGap;
         AddLog("Koordinatlar LocalPlayer içinde bulundu: OffPosX=" +
                Metin2::FormatHex(m_offsets.offPosX) + ", OffPosY=" + Metin2::FormatHex(m_offsets.offPosY));
     } else {
@@ -5130,7 +5308,7 @@ void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& mem
         m_offsets.coordBaseModule = cand.moduleName;
         m_offsets.coordChain = cand.chainOffsets;
         m_offsets.offPosX = cand.structOffset;
-        m_offsets.offPosY = cand.structOffset + 4ULL;
+        m_offsets.offPosY = cand.structOffset + coordGap;
         m_coordBaseAddress = resolved;
         AddLog("CoordBase + OffPosX/Y atandı: " + (cand.moduleName.empty() ? std::string() : (cand.moduleName + "+")) + Metin2::FormatHex(cand.moduleRva) +
                " (+X=" + Metin2::FormatHex(m_offsets.offPosX) + ")");
@@ -5269,6 +5447,22 @@ void GameAutomationEngine::StepCoordPairScan(const MemoryManager& memory, uint64
                     chunkLen,
                     CoordScanState::kMaxCoordCandidates,
                     m_coordScan.candidates);
+            } else {
+                constexpr size_t kPage = 4096;
+                for (size_t pOff = 0; pOff < chunkLen; pOff += kPage) {
+                    const size_t pLen = std::min(kPage, chunkLen - pOff);
+                    if (memory.ReadBytes(reg.baseAddress + m_coordScan.regionOffset + pOff, m_coordScan.chunkBuffer.data(), pLen)) {
+                        M2BotLogic::ScanBufferForCoordPairs(
+                            reg.baseAddress + m_coordScan.regionOffset + pOff,
+                            m_coordScan.chunkBuffer.data(),
+                            pLen,
+                            CoordScanState::kMaxCoordCandidates,
+                            m_coordScan.candidates);
+                    }
+                    if (m_coordScan.candidates.size() >= CoordScanState::kMaxCoordCandidates) {
+                        break;
+                    }
+                }
             }
 
             m_coordScan.regionOffset += chunkLen;
@@ -5298,15 +5492,41 @@ void GameAutomationEngine::StepCoordPairScan(const MemoryManager& memory, uint64
     if (m_coordScan.phase == CoordScanState::Phase::Narrowing ||
         m_coordScan.phase == CoordScanState::Phase::StaticFilter) {
         const bool isStaticPass = (m_coordScan.phase == CoordScanState::Phase::StaticFilter);
+        auto evalCandFromPairBytes = [&](const M2BotLogic::CoordPairCandidate& origCand,
+                                         const uint8_t* ptr,
+                                         size_t availBytes) {
+            const uint32_t gap = (origCand.pairGap == 8u) ? 8u : 4u;
+            if (availBytes < static_cast<size_t>(gap) + 4u) {
+                return;
+            }
+            float fx = 0.0f;
+            float fy = 0.0f;
+            std::memcpy(&fx, ptr, sizeof(fx));
+            std::memcpy(&fy, ptr + gap, sizeof(fy));
+            const bool keep = isStaticPass
+                ? M2BotLogic::IsCoordPairStatic(origCand.lastX, origCand.lastY, fx, fy, 0.05f)
+                : M2BotLogic::EvaluateCoordPairMovement(origCand.lastX, origCand.lastY, fx, fy);
+            if (keep) {
+                auto updated = origCand;
+                updated.lastX = fx;
+                updated.lastY = fy;
+                updated.isStatic = isStaticPass;
+                m_coordScan.nextCandidates.push_back(updated);
+            }
+        };
+
         while (m_coordScan.candidateIdx < m_coordScan.candidates.size()) {
             const size_t groupStart = m_coordScan.candidateIdx;
             const uint64_t readStart = m_coordScan.candidates[groupStart].address;
-            uint64_t readEnd = readStart + 8ULL;
+            const uint64_t firstSpan = (m_coordScan.candidates[groupStart].pairGap == 8u) ? 12ULL : 8ULL;
+            uint64_t readEnd = readStart + firstSpan;
             size_t groupEnd = groupStart + 1;
 
             while (groupEnd < m_coordScan.candidates.size()) {
-                const uint64_t nextAddr = m_coordScan.candidates[groupEnd].address;
-                const uint64_t itemEnd = nextAddr + 8ULL;
+                const auto& nc = m_coordScan.candidates[groupEnd];
+                const uint64_t nextAddr = nc.address;
+                const uint64_t span = (nc.pairGap == 8u) ? 12ULL : 8ULL;
+                const uint64_t itemEnd = nextAddr + span;
                 if (itemEnd <= readEnd) {
                     ++groupEnd;
                     continue;
@@ -5325,22 +5545,17 @@ void GameAutomationEngine::StepCoordPairScan(const MemoryManager& memory, uint64
             m_coordScan.chunkBuffer.resize(batchLen);
             if (memory.ReadBytes(readStart, m_coordScan.chunkBuffer.data(), batchLen)) {
                 for (size_t i = groupStart; i < groupEnd; ++i) {
-                    auto cand = m_coordScan.candidates[i];
+                    const auto& cand = m_coordScan.candidates[i];
                     const size_t off = static_cast<size_t>(cand.address - readStart);
-                    if (off + 8 <= batchLen) {
-                        float fx = 0.0f;
-                        float fy = 0.0f;
-                        std::memcpy(&fx, m_coordScan.chunkBuffer.data() + off, sizeof(fx));
-                        std::memcpy(&fy, m_coordScan.chunkBuffer.data() + off + 4, sizeof(fy));
-                        const bool keep = isStaticPass
-                            ? M2BotLogic::IsCoordPairStatic(cand.lastX, cand.lastY, fx, fy, 0.05f)
-                            : M2BotLogic::EvaluateCoordPairMovement(cand.lastX, cand.lastY, fx, fy);
-                        if (keep) {
-                            cand.lastX = fx;
-                            cand.lastY = fy;
-                            cand.isStatic = isStaticPass;
-                            m_coordScan.nextCandidates.push_back(cand);
-                        }
+                    evalCandFromPairBytes(cand, m_coordScan.chunkBuffer.data() + off, batchLen - off);
+                }
+            } else {
+                for (size_t i = groupStart; i < groupEnd; ++i) {
+                    const auto& cand = m_coordScan.candidates[i];
+                    const size_t span = (cand.pairGap == 8u) ? 12u : 8u;
+                    uint8_t pairBuf[12]{};
+                    if (memory.ReadBytes(cand.address, pairBuf, span)) {
+                        evalCandFromPairBytes(cand, pairBuf, span);
                     }
                 }
             }
@@ -5465,18 +5680,24 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
         if (listPtr < 0x10000ULL || listPtr == playerBase) {
             return false;
         }
-        constexpr size_t kProbeSlots = 96;
-        std::vector<uint8_t> buf(kProbeSlots * ptrSize);
+        size_t probeSlots = 96;
+        std::vector<uint8_t> buf(probeSlots * ptrSize);
         if (!memory.ReadBytes(listPtr, buf.data(), buf.size())) {
-            return false;
+            probeSlots = 16;
+            buf.resize(probeSlots * ptrSize);
+            if (!memory.ReadBytes(listPtr, buf.data(), buf.size())) {
+                return false;
+            }
         }
 
         bool foundPlayer = false;
         int validCount = 0;
+        int coordNearPlayerCount = 0;
         float minDist = 999999.0f;
         uint64_t lastValidPtr = 0;
+        const size_t hpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
 
-        for (size_t i = 0; i < kProbeSlots; ++i) {
+        for (size_t i = 0; i < probeSlots; ++i) {
             uint64_t entPtr = 0;
             if (ptrSize == 4) {
                 uint32_t p32 = 0;
@@ -5499,19 +5720,29 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
             uint32_t vid = 0;
             float ex = 0.0f;
             float ey = 0.0f;
-            if ((checkEntityHp && !memory.ReadMemory<uint32_t>(entPtr + m_offsets.offHP, hp)) ||
-                !memory.ReadMemory<float>(entPtr + m_offsets.offPosX, ex) ||
+            if (!memory.ReadMemory<float>(entPtr + m_offsets.offPosX, ex) ||
                 !memory.ReadMemory<float>(entPtr + m_offsets.offPosY, ey)) {
                 continue;
             }
-            if (checkEntityHp && m_offsets.offMaxHP != 0) {
-                memory.ReadMemory<uint32_t>(entPtr + m_offsets.offMaxHP, maxHp);
+            bool hpOk = !checkEntityHp;
+            if (checkEntityHp) {
+                uint8_t hb[8]{};
+                if (memory.ReadBytes(entPtr + m_offsets.offHP, hb, hpBytes) &&
+                    M2BotLogic::DecodeHpFromBytes(hb, hpBytes, m_offsets.hpValueType, hp)) {
+                    hpOk = true;
+                }
+            }
+            if (checkEntityHp && hpOk && m_offsets.offMaxHP != 0) {
+                uint8_t mb[8]{};
+                if (memory.ReadBytes(entPtr + m_offsets.offMaxHP, mb, hpBytes)) {
+                    M2BotLogic::DecodeHpFromBytes(mb, hpBytes, m_offsets.hpValueType, maxHp);
+                }
             }
             if (m_offsets.offVID != 0) {
                 memory.ReadMemory<uint32_t>(entPtr + m_offsets.offVID, vid);
             }
 
-            if (M2BotLogic::IsPlausibleEntityRecord(
+            if (hpOk && M2BotLogic::IsPlausibleEntityRecord(
                     hp, maxHp, vid, m_offsets.offVID != 0, ex, ey, px, py, 60000.0f)) {
                 ++validCount;
                 lastValidPtr = entPtr;
@@ -5522,13 +5753,19 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
                 if (validCount >= 8 && foundPlayer) {
                     break;
                 }
+            } else if (checkEntityHp &&
+                       px > 100.0f && py > 100.0f &&
+                       M2BotLogic::IsValidCoordinate(ex, ey) &&
+                       M2BotLogic::Distance2D(px, py, ex, ey) <= 20000.0f) {
+                ++coordNearPlayerCount;
+                lastValidPtr = entPtr;
             }
         }
 
-        if ((foundPlayer && validCount >= 1) || validCount >= 3) {
+        if ((foundPlayer && validCount >= 1) || validCount >= 3 || (foundPlayer && coordNearPlayerCount >= 2)) {
             outCand.listAddress = listPtr;
             outCand.containsPlayer = foundPlayer;
-            outCand.validEntityCount = validCount;
+            outCand.validEntityCount = std::max(validCount, coordNearPlayerCount);
             outCand.nearestEntityDist = (validCount > 0) ? minDist : 0.0f;
             return true;
         }
@@ -5552,8 +5789,14 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
                 direct.moduleRva = static_cast<uint64_t>(m_elFinder.cursorOffset);
                 m_elFinder.results.push_back(std::move(direct));
             } else if (m_elFinder.includeManagerHop) {
-                std::vector<uint8_t> mgrBuf(0x80);
-                if (memory.ReadBytes(val, mgrBuf.data(), mgrBuf.size())) {
+                std::vector<uint8_t> mgrBuf(0x200);
+                if (!memory.ReadBytes(val, mgrBuf.data(), mgrBuf.size())) {
+                    mgrBuf.resize(0x80);
+                    if (!memory.ReadBytes(val, mgrBuf.data(), mgrBuf.size())) {
+                        mgrBuf.clear();
+                    }
+                }
+                if (!mgrBuf.empty()) {
                     for (size_t off = 0; off + ptrSize <= mgrBuf.size(); off += ptrSize) {
                         uint64_t subPtr = 0;
                         if (ptrSize == 4) {
@@ -6463,14 +6706,21 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::TableSetColumnIndex(1);
                             ImGui::TextColored(
                                 cc.isStatic ? ImVec4(0.32f, 0.95f, 0.50f, 1.0f) : ImVec4(1.0f, 0.72f, 0.25f, 1.0f),
-                                "%.0f, %.0f %s",
+                                "%.0f, %.0f%s %s",
                                 cc.lastX,
                                 cc.lastY,
+                                (cc.pairGap == 8u) ? " (+8)" : "",
                                 cc.isStatic ? "[Sabit]" : "[Oynuyor]");
                             ImGui::TableSetColumnIndex(2);
                             if (ImGui::SmallButton("Pointer Bul")) {
                                 m_coordScan.selectedPairAddress = cc.address;
-                                StartPointerScan(memory, cc.address, 2);
+                                PointerTargetSpec spec{};
+                                spec.address = cc.address;
+                                spec.valueType = 1;
+                                spec.analyticScore = cc.isStatic ? 500 : 100;
+                                spec.coordPairGap = cc.pairGap;
+                                m_wizard.autoBatchPtrMode = false;
+                                StartMultiPointerScan(memory, { spec }, 2);
                             }
                             ImGui::PopID();
                         }

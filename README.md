@@ -37,6 +37,7 @@ Proje sıfırdan temiz bir **External C++20** mimarisine taşındı; derleme kal
 M2Bot/
 ├── .gitignore                  # Derleme artıkları, imgui.ini, offsets.ini ve profiles/ hariç tutma
 ├── README.md                   # Bu kapsamlı teknik ve kullanım kılavuzu
+├── M2Bot.zip                   # Tüm kaynak kod, Visual Studio çözümü ve belgelerin tek parça ZIP paketi
 ├── m2bot_ui_preview.png        # 3 ana sekmenin yan yana birleşik önizlemesi
 ├── docs/images/                # Sekme bazlı arayüz ekran görüntüleri
 │   ├── tab_kontrol.png
@@ -109,7 +110,9 @@ M2Bot/
 
 ## 3. Ne Yapılmalı? (Kurulum, Derleme ve İlk Ayarlar)
 
-### Adım 1: Derleme (Windows + Visual Studio)
+### Adım 1: İndirme ve Derleme (Windows + Visual Studio)
+
+* Repoyu tek parça arşiv olarak indirmek isterseniz doğrudan kök dizindeki **[`M2Bot.zip`](M2Bot.zip)** paketini indirip klasöre çıkarabilirsiniz (içerisinde tüm C++20 kaynak kodları, Dear ImGui dosyaları, `Bot.slnx`, `offsets.example.ini`, `README.md` ve görseller yer alır; çalıştırılabilir `.exe` için Windows üzerinde aşağıdaki Visual Studio adımıyla derleme gerekir).
 
 1. `Bot/Bot/Bot.slnx` dosyasını Visual Studio ile açın.
 2. **Çözüm Platformu** olarak hedef oyunun mimarisini seçin:

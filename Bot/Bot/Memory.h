@@ -6,6 +6,7 @@
 #include <TlHelp32.h>
 #include <cstdint>
 #include <cstdio>
+#include <cwchar>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -208,6 +209,43 @@ public:
     size_t GetPointerSize() const noexcept { return m_pointerSize; }
     DWORD GetLastErrorCode() const noexcept { return m_lastErrorCode; }
     const std::string& GetLastErrorMessage() const noexcept { return m_lastErrorMessage; }
+
+    void ReadModuleFingerprint() {
+        m_fingerprint = {};
+        m_fingerprint.sizeOfImage = m_moduleSize;
+
+        if (m_moduleBase == 0) {
+            return;
+        }
+
+        IMAGE_DOS_HEADER dos{};
+        if (!ReadMemory<IMAGE_DOS_HEADER>(m_moduleBase, dos) ||
+            dos.e_magic != IMAGE_DOS_SIGNATURE ||
+            dos.e_lfanew <= 0 ||
+            dos.e_lfanew > 0x2000) {
+            m_fingerprint.valid = (m_moduleSize != 0);
+            return;
+        }
+
+        const uint64_t ntAddr = m_moduleBase + static_cast<uint64_t>(dos.e_lfanew);
+        IMAGE_NT_HEADERS32 nt32{};
+        if (!ReadMemory<IMAGE_NT_HEADERS32>(ntAddr, nt32) ||
+            nt32.Signature != IMAGE_NT_SIGNATURE) {
+            m_fingerprint.valid = (m_moduleSize != 0);
+            return;
+        }
+
+        m_fingerprint.timeDateStamp = nt32.FileHeader.TimeDateStamp;
+        if (nt32.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+            IMAGE_NT_HEADERS64 nt64{};
+            if (ReadMemory<IMAGE_NT_HEADERS64>(ntAddr, nt64) && nt64.OptionalHeader.SizeOfImage != 0) {
+                m_fingerprint.sizeOfImage = nt64.OptionalHeader.SizeOfImage;
+            }
+        } else if (nt32.OptionalHeader.SizeOfImage != 0) {
+            m_fingerprint.sizeOfImage = nt32.OptionalHeader.SizeOfImage;
+        }
+        m_fingerprint.valid = (m_fingerprint.sizeOfImage != 0);
+    }
 
     std::vector<MemoryRegion> QueryReadableRegions(bool writableOnly) const {
         std::vector<MemoryRegion> regions;
@@ -420,43 +458,6 @@ private:
             }
         }
         return true;
-    }
-
-    void ReadModuleFingerprint() {
-        m_fingerprint = {};
-        m_fingerprint.sizeOfImage = m_moduleSize;
-
-        if (m_moduleBase == 0) {
-            return;
-        }
-
-        IMAGE_DOS_HEADER dos{};
-        if (!ReadMemory<IMAGE_DOS_HEADER>(m_moduleBase, dos) ||
-            dos.e_magic != IMAGE_DOS_SIGNATURE ||
-            dos.e_lfanew <= 0 ||
-            dos.e_lfanew > 0x2000) {
-            m_fingerprint.valid = (m_moduleSize != 0);
-            return;
-        }
-
-        const uint64_t ntAddr = m_moduleBase + static_cast<uint64_t>(dos.e_lfanew);
-        IMAGE_NT_HEADERS32 nt32{};
-        if (!ReadMemory<IMAGE_NT_HEADERS32>(ntAddr, nt32) ||
-            nt32.Signature != IMAGE_NT_SIGNATURE) {
-            m_fingerprint.valid = (m_moduleSize != 0);
-            return;
-        }
-
-        m_fingerprint.timeDateStamp = nt32.FileHeader.TimeDateStamp;
-        if (nt32.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
-            IMAGE_NT_HEADERS64 nt64{};
-            if (ReadMemory<IMAGE_NT_HEADERS64>(ntAddr, nt64) && nt64.OptionalHeader.SizeOfImage != 0) {
-                m_fingerprint.sizeOfImage = nt64.OptionalHeader.SizeOfImage;
-            }
-        } else if (nt32.OptionalHeader.SizeOfImage != 0) {
-            m_fingerprint.sizeOfImage = nt32.OptionalHeader.SizeOfImage;
-        }
-        m_fingerprint.valid = (m_fingerprint.sizeOfImage != 0);
     }
 
     static DWORD GetProcessIdByName(const wchar_t* processName) {

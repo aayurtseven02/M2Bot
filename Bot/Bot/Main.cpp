@@ -483,7 +483,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 lastAttachAttemptTick = nowTick;
                 if (memory.Attach(targetExeW.c_str())) {
                     wasAttached = true;
-                    memory.ReadModuleFingerprint();
                     HWND gameHwnd = FindMainGameWindow(memory.GetPid());
                     bot.SetTarget(gameHwnd, memory.GetModuleBase());
                     bot.TryAutoLoadProfile(memory);
@@ -599,7 +598,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             bot.ResetTarget();
             if (memory.AttachByPid(cmds.requestedPid, targetExeW.c_str())) {
                 wasAttached = true;
-                memory.ReadModuleFingerprint();
                 bot.SetTarget(FindMainGameWindow(memory.GetPid()), memory.GetModuleBase());
                 bot.TryAutoLoadProfile(memory);
                 char logBuf[96]{};

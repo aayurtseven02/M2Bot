@@ -659,6 +659,73 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(ranked.back().track.address == 0x30002000ULL); // Monotonic up-only counter ranks lowest
         assert(!M2BotLogic::ShouldAutoLockHpCandidate(ranked.back())); // Never auto-locks on S:165 noise
     }
+
+    // 9. AutoAll unaligned 1-byte scan (UInt16, unaligned UInt32, Float64) & decimal-only guard
+    {
+        std::vector<uint8_t> mem(40, 0);
+        const uint16_t hpU16 = 2872u;
+        const uint16_t mpNeighbor = 1200u;
+        const uint32_t hpUnalignedU32 = 2872u;
+        const double hpF64 = 2872.0;
+        const float hpDecF32 = 2872.5f;
+        const double hpDecF64 = 2872.5;
+        std::memcpy(mem.data() + 0x01, &hpU16, sizeof(hpU16));                 // 0x01 -> UInt16
+        std::memcpy(mem.data() + 0x03, &mpNeighbor, sizeof(mpNeighbor));       // 0x03 -> neighbor MP != 0
+        std::memcpy(mem.data() + 0x05, &hpUnalignedU32, sizeof(hpUnalignedU32)); // 0x05 -> unaligned UInt32
+        std::memcpy(mem.data() + 0x10, &hpF64, sizeof(hpF64));           // 0x10 -> Float64
+        std::memcpy(mem.data() + 0x1B, &hpDecF32, sizeof(hpDecF32));     // 0x1B -> unaligned Float32 2872.5
+        std::memcpy(mem.data() + 0x20, &hpDecF64, sizeof(hpDecF64));     // 0x20 -> Float64 2872.5
+
+        std::vector<M2BotLogic::ScanCandidate> hits;
+        M2BotLogic::ScanBufferForCandidates(
+            0x20000000ULL, mem.data(), mem.size(),
+            M2BotLogic::ScanValueType::AutoAll,
+            2872u, 2872.0f, 0.25f,
+            0x400000ULL, 0x10000u, 100, hits, true);
+
+        bool foundU16 = false, foundU32 = false, foundF64 = false;
+        for (const auto& c : hits) {
+            if (c.address == 0x20000001ULL && c.detectedType == M2BotLogic::ScanValueType::UInt16) foundU16 = true;
+            if (c.address == 0x20000005ULL && c.detectedType == M2BotLogic::ScanValueType::UInt32) foundU32 = true;
+            if (c.address == 0x20000010ULL && c.detectedType == M2BotLogic::ScanValueType::Float64) foundF64 = true;
+        }
+        assert(foundU16 && foundU32 && foundF64);
+
+        // Narrowing Decreased/Increased for UInt16 and Float64
+        M2BotLogic::ScanCandidate u16Cand{};
+        u16Cand.rawUInt32 = 2872u;
+        u16Cand.detectedType = M2BotLogic::ScanValueType::UInt16;
+        assert(M2BotLogic::EvaluateScanCandidate(
+            u16Cand, M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+            2500u, 0.0f, 0u, 0.0f, 1.0f));
+
+        M2BotLogic::ScanCandidate f64Cand{};
+        f64Cand.rawDouble = 2872.0;
+        f64Cand.detectedType = M2BotLogic::ScanValueType::Float64;
+        assert(M2BotLogic::EvaluateScanCandidate(
+            f64Cand, M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+            0u, 0.0f, 0u, 0.0f, 1.0f, 2500.0));
+
+        // Decimal target (targetHasInt = false) skips zero integers and matches Float32 + Float64
+        std::vector<M2BotLogic::ScanCandidate> decHits;
+        M2BotLogic::ScanBufferForCandidates(
+            0x20000000ULL, mem.data(), mem.size(),
+            M2BotLogic::ScanValueType::AutoAll,
+            0u, 2872.5f, 0.1f,
+            0x400000ULL, 0x10000u, 100, decHits, false);
+        assert(decHits.size() == 2);
+        assert(decHits[0].address == 0x2000001BULL && decHits[0].detectedType == M2BotLogic::ScanValueType::Float32);
+        assert(decHits[1].address == 0x20000020ULL && decHits[1].detectedType == M2BotLogic::ScanValueType::Float64);
+
+        // AutoHpTrack supports UInt16 & Float64
+        M2BotLogic::ScanCandidate tr16Cand{};
+        tr16Cand.address = 0x50001000ULL;
+        tr16Cand.rawUInt32 = 2872u;
+        tr16Cand.detectedType = M2BotLogic::ScanValueType::UInt16;
+        auto tr16 = M2BotLogic::MakeAutoHpTrack(tr16Cand);
+        M2BotLogic::UpdateAutoHpTrackSample(tr16, 0xABCD09C4u, 0.0f); // Low 16-bit = 2500
+        assert(!tr16.eliminated && tr16.decreaseCount == 1 && tr16.minU32 == 2500u);
+    }
 }
 
 } // namespace

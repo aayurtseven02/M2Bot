@@ -642,7 +642,10 @@ struct EntitySliceLayout {
 enum class ScanValueType {
     UInt32 = 0,
     Float32 = 1,
-    AutoIntAndFloat = 2
+    AutoIntAndFloat = 2,
+    UInt16 = 3,
+    Float64 = 4,
+    AutoAll = 5
 };
 
 enum class ScanCompareMode {
@@ -657,6 +660,7 @@ struct ScanCandidate {
     uint64_t address = 0;
     uint32_t rawUInt32 = 0;
     float rawFloat = 0.0f;
+    double rawDouble = 0.0;
     bool isModuleStatic = false;
     uint64_t moduleRva = 0;
     ScanValueType detectedType = ScanValueType::UInt32;
@@ -718,10 +722,21 @@ inline bool MatchesExactScanValue(ScanValueType type,
                                   uint32_t targetU32,
                                   float targetF32,
                                   float floatTolerance,
-                                  ScanValueType* outMatchedType = nullptr) noexcept {
+                                  ScanValueType* outMatchedType = nullptr,
+                                  double f64Val = 0.0,
+                                  uint16_t u16Val = 0,
+                                  bool allowUInt16Auto = false,
+                                  bool targetHasInt = true) noexcept {
     if (type == ScanValueType::UInt32) {
-        if (u32Val == targetU32) {
+        if (targetHasInt && u32Val == targetU32) {
             if (outMatchedType) *outMatchedType = ScanValueType::UInt32;
+            return true;
+        }
+        return false;
+    }
+    if (type == ScanValueType::UInt16) {
+        if (targetHasInt && targetU32 <= 65535u && u16Val == static_cast<uint16_t>(targetU32)) {
+            if (outMatchedType) *outMatchedType = ScanValueType::UInt16;
             return true;
         }
         return false;
@@ -734,8 +749,17 @@ inline bool MatchesExactScanValue(ScanValueType type,
         }
         return false;
     }
-    // AutoIntAndFloat: ayni anda hem tam sayi hem float eslesmesini yakala
-    if (u32Val == targetU32) {
+    if (type == ScanValueType::Float64) {
+        const double targetF64 = static_cast<double>(targetF32);
+        if (std::isfinite(f64Val) && std::isfinite(targetF64) &&
+            std::abs(f64Val - targetF64) <= static_cast<double>(std::max(0.0f, floatTolerance))) {
+            if (outMatchedType) *outMatchedType = ScanValueType::Float64;
+            return true;
+        }
+        return false;
+    }
+    // AutoIntAndFloat / AutoAll
+    if (targetHasInt && u32Val == targetU32) {
         if (outMatchedType) *outMatchedType = ScanValueType::UInt32;
         return true;
     }
@@ -743,6 +767,19 @@ inline bool MatchesExactScanValue(ScanValueType type,
         std::abs(f32Val - targetF32) <= std::max(0.0f, floatTolerance)) {
         if (outMatchedType) *outMatchedType = ScanValueType::Float32;
         return true;
+    }
+    if (type == ScanValueType::AutoAll) {
+        const double targetF64 = static_cast<double>(targetF32);
+        if (std::isfinite(f64Val) && std::isfinite(targetF64) &&
+            std::abs(f64Val - targetF64) <= static_cast<double>(std::max(0.0f, floatTolerance))) {
+            if (outMatchedType) *outMatchedType = ScanValueType::Float64;
+            return true;
+        }
+        if (allowUInt16Auto && targetHasInt && targetU32 >= 20u && targetU32 <= 65535u &&
+            u16Val == static_cast<uint16_t>(targetU32)) {
+            if (outMatchedType) *outMatchedType = ScanValueType::UInt16;
+            return true;
+        }
     }
     return false;
 }
@@ -754,13 +791,18 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
                                   float newF32,
                                   uint32_t targetU32,
                                   float targetF32,
-                                  float floatTolerance) noexcept {
+                                  float floatTolerance,
+                                  double newF64 = 0.0,
+                                  bool targetHasInt = true) noexcept {
     const ScanValueType effectiveType =
-        (type == ScanValueType::AutoIntAndFloat) ? prev.detectedType : type;
+        (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
+            ? prev.detectedType
+            : type;
 
     if (mode == ScanCompareMode::Exact) {
         return MatchesExactScanValue(
-            effectiveType, newU32, newF32, targetU32, targetF32, floatTolerance);
+            effectiveType, newU32, newF32, targetU32, targetF32, floatTolerance,
+            nullptr, newF64, static_cast<uint16_t>(newU32 & 0xFFFFu), true, targetHasInt);
     }
 
     if (effectiveType == ScanValueType::UInt32) {
@@ -769,6 +811,32 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
         case ScanCompareMode::Unchanged: return newU32 == prev.rawUInt32;
         case ScanCompareMode::Increased: return newU32 > prev.rawUInt32;
         case ScanCompareMode::Decreased: return newU32 < prev.rawUInt32;
+        default: return false;
+        }
+    }
+
+    if (effectiveType == ScanValueType::UInt16) {
+        const uint16_t prev16 = static_cast<uint16_t>(prev.rawUInt32 & 0xFFFFu);
+        const uint16_t new16 = static_cast<uint16_t>(newU32 & 0xFFFFu);
+        switch (mode) {
+        case ScanCompareMode::Changed:   return new16 != prev16;
+        case ScanCompareMode::Unchanged: return new16 == prev16;
+        case ScanCompareMode::Increased: return new16 > prev16;
+        case ScanCompareMode::Decreased: return new16 < prev16;
+        default: return false;
+        }
+    }
+
+    if (effectiveType == ScanValueType::Float64) {
+        if (!std::isfinite(newF64) || !std::isfinite(prev.rawDouble)) {
+            return false;
+        }
+        constexpr double kEpsilon64 = 1e-4;
+        switch (mode) {
+        case ScanCompareMode::Changed:   return std::abs(newF64 - prev.rawDouble) > kEpsilon64;
+        case ScanCompareMode::Unchanged: return std::abs(newF64 - prev.rawDouble) <= kEpsilon64;
+        case ScanCompareMode::Increased: return newF64 > (prev.rawDouble + kEpsilon64);
+        case ScanCompareMode::Decreased: return newF64 < (prev.rawDouble - kEpsilon64);
         default: return false;
         }
     }
@@ -786,6 +854,17 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
     }
 }
 
+inline ScanValueType ComboIndexToScanValueType(int idx) noexcept {
+    switch (idx) {
+    case 0: return ScanValueType::UInt32;
+    case 1: return ScanValueType::Float32;
+    case 3: return ScanValueType::UInt16;
+    case 4: return ScanValueType::Float64;
+    case 2:
+    default: return ScanValueType::AutoAll;
+    }
+}
+
 inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
                                     const uint8_t* data,
                                     size_t size,
@@ -796,20 +875,46 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
                                     uint64_t moduleBase,
                                     uint32_t moduleSize,
                                     size_t maxCandidates,
-                                    std::vector<ScanCandidate>& outCandidates) {
+                                    std::vector<ScanCandidate>& outCandidates,
+                                    bool targetHasInt = true) {
     if (!data || size < 4 || outCandidates.size() >= maxCandidates) {
         return;
     }
 
-    const size_t limit = size - 3;
-    for (size_t off = 0; off < limit; off += 4) {
+    const size_t step = (type == ScanValueType::AutoAll)
+        ? 1u
+        : ((type == ScanValueType::UInt16) ? 2u : 4u);
+    const size_t minTail = (type == ScanValueType::Float64) ? 7u : 3u;
+    if (size <= minTail) {
+        return;
+    }
+    const size_t limit = size - minTail;
+    for (size_t off = 0; off < limit; off += step) {
         uint32_t u32 = 0;
+        uint16_t u16 = 0;
         float f32 = 0.0f;
+        double f64 = 0.0;
         std::memcpy(&u32, data + off, sizeof(u32));
+        std::memcpy(&u16, data + off, sizeof(u16));
         std::memcpy(&f32, data + off, sizeof(f32));
+        const bool hasF64 = (type == ScanValueType::Float64 || type == ScanValueType::AutoAll) && (off + 8 <= size);
+        if (hasF64) {
+            std::memcpy(&f64, data + off, sizeof(f64));
+        }
 
         ScanValueType matchedType = type;
-        if (!MatchesExactScanValue(type, u32, f32, targetU32, targetF32, floatTolerance, &matchedType)) {
+        if (!MatchesExactScanValue(
+                type,
+                u32,
+                f32,
+                targetU32,
+                targetF32,
+                floatTolerance,
+                &matchedType,
+                hasF64 ? f64 : std::numeric_limits<double>::quiet_NaN(),
+                u16,
+                true,
+                targetHasInt)) {
             continue;
         }
 
@@ -818,8 +923,9 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
 
         ScanCandidate cand{};
         cand.address = addr;
-        cand.rawUInt32 = u32;
+        cand.rawUInt32 = (matchedType == ScanValueType::UInt16) ? static_cast<uint32_t>(u16) : u32;
         cand.rawFloat = f32;
+        cand.rawDouble = hasF64 ? f64 : 0.0;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
         cand.detectedType = matchedType;
@@ -849,26 +955,48 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
     }
 
     const ScanValueType diffType =
-        (type == ScanValueType::AutoIntAndFloat) ? ScanValueType::UInt32 : type;
+        (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
+            ? ScanValueType::UInt32
+            : type;
 
-    const size_t limit = size - 3;
-    for (size_t off = 0; off < limit; off += 4) {
+    const size_t step = (diffType == ScanValueType::UInt16) ? 2u : 4u;
+    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u : 3u;
+    if (size <= minTail) {
+        return;
+    }
+    const size_t limit = size - minTail;
+    for (size_t off = 0; off < limit; off += step) {
         uint32_t prevU32 = 0;
         uint32_t currU32 = 0;
         float prevF32 = 0.0f;
         float currF32 = 0.0f;
-        std::memcpy(&prevU32, prevData + off, sizeof(prevU32));
-        std::memcpy(&currU32, currData + off, sizeof(currU32));
-        std::memcpy(&prevF32, prevData + off, sizeof(prevF32));
-        std::memcpy(&currF32, currData + off, sizeof(currF32));
+        double prevF64 = 0.0;
+        double currF64 = 0.0;
+        if (diffType == ScanValueType::UInt16) {
+            uint16_t p16 = 0, c16 = 0;
+            std::memcpy(&p16, prevData + off, sizeof(p16));
+            std::memcpy(&c16, currData + off, sizeof(c16));
+            prevU32 = p16;
+            currU32 = c16;
+        } else {
+            std::memcpy(&prevU32, prevData + off, sizeof(prevU32));
+            std::memcpy(&currU32, currData + off, sizeof(currU32));
+            std::memcpy(&prevF32, prevData + off, sizeof(prevF32));
+            std::memcpy(&currF32, currData + off, sizeof(currF32));
+            if (diffType == ScanValueType::Float64) {
+                std::memcpy(&prevF64, prevData + off, sizeof(prevF64));
+                std::memcpy(&currF64, currData + off, sizeof(currF64));
+            }
+        }
 
         ScanCandidate prevDummy{};
         prevDummy.rawUInt32 = prevU32;
         prevDummy.rawFloat = prevF32;
+        prevDummy.rawDouble = prevF64;
         prevDummy.detectedType = diffType;
 
         if (!EvaluateScanCandidate(
-                prevDummy, diffType, mode, currU32, currF32, targetU32, targetF32, floatTolerance)) {
+                prevDummy, diffType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64)) {
             continue;
         }
 
@@ -879,6 +1007,7 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         cand.address = addr;
         cand.rawUInt32 = currU32;
         cand.rawFloat = currF32;
+        cand.rawDouble = currF64;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
         cand.detectedType = diffType;
@@ -1032,6 +1161,11 @@ struct AutoHpTrack {
     float minF32 = 0.0f;
     float maxF32 = 0.0f;
 
+    double initialF64 = 0.0;
+    double lastF64 = 0.0;
+    double minF64 = 0.0;
+    double maxF64 = 0.0;
+
     uint16_t decreaseCount = 0;
     uint16_t increaseCount = 0;
 };
@@ -1056,38 +1190,73 @@ inline AutoHpTrack MakeAutoHpTrack(const ScanCandidate& cand) noexcept {
     t.lastF32 = cand.rawFloat;
     t.minF32 = cand.rawFloat;
     t.maxF32 = cand.rawFloat;
+    t.initialF64 = cand.rawDouble;
+    t.lastF64 = cand.rawDouble;
+    t.minF64 = cand.rawDouble;
+    t.maxF64 = cand.rawDouble;
     return t;
 }
 
-inline void UpdateAutoHpTrackSample(AutoHpTrack& track, uint32_t newU32, float newF32) noexcept {
+inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
+                                    uint32_t newU32,
+                                    float newF32,
+                                    double newF64 = 0.0) noexcept {
     if (track.eliminated) {
         return;
     }
 
-    if (track.detectedType == ScanValueType::UInt32) {
+    if (track.detectedType == ScanValueType::UInt32 || track.detectedType == ScanValueType::UInt16) {
+        const uint32_t sampleVal =
+            (track.detectedType == ScanValueType::UInt16) ? (newU32 & 0xFFFFu) : newU32;
         const uint64_t maxAllowed = std::max<uint64_t>(
             static_cast<uint64_t>(track.initialU32) * 4ULL,
             static_cast<uint64_t>(track.initialU32) + 50000ULL);
-        if (static_cast<uint64_t>(newU32) > maxAllowed) {
+        if (static_cast<uint64_t>(sampleVal) > maxAllowed) {
             track.eliminated = true;
             return;
         }
-        if (newU32 < track.lastU32) {
+        if (sampleVal < track.lastU32) {
             if (track.decreaseCount < 0xFFFFu) {
                 ++track.decreaseCount;
             }
-            if (newU32 < track.minU32) {
-                track.minU32 = newU32;
+            if (sampleVal < track.minU32) {
+                track.minU32 = sampleVal;
             }
-        } else if (newU32 > track.lastU32) {
+        } else if (sampleVal > track.lastU32) {
             if (track.increaseCount < 0xFFFFu) {
                 ++track.increaseCount;
             }
-            if (newU32 > track.maxU32) {
-                track.maxU32 = newU32;
+            if (sampleVal > track.maxU32) {
+                track.maxU32 = sampleVal;
             }
         }
-        track.lastU32 = newU32;
+        track.lastU32 = sampleVal;
+        return;
+    }
+
+    if (track.detectedType == ScanValueType::Float64) {
+        const double maxAllowedD = std::max(track.initialF64 * 4.0, track.initialF64 + 50000.0);
+        if (!std::isfinite(newF64) || newF64 < -1.0 || newF64 > maxAllowedD) {
+            track.eliminated = true;
+            return;
+        }
+        constexpr double kEpsD = 0.05;
+        if (newF64 + kEpsD < track.lastF64) {
+            if (track.decreaseCount < 0xFFFFu) {
+                ++track.decreaseCount;
+            }
+            if (newF64 < track.minF64) {
+                track.minF64 = newF64;
+            }
+        } else if (newF64 > track.lastF64 + kEpsD) {
+            if (track.increaseCount < 0xFFFFu) {
+                ++track.increaseCount;
+            }
+            if (newF64 > track.maxF64) {
+                track.maxF64 = newF64;
+            }
+        }
+        track.lastF64 = newF64;
         return;
     }
 
@@ -1158,15 +1327,18 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             continue;
         }
 
-        const bool droppedBelowInitial = (t.detectedType == ScanValueType::UInt32)
+        const bool isIntType =
+            (t.detectedType == ScanValueType::UInt32 || t.detectedType == ScanValueType::UInt16);
+        const bool isF64Type = (t.detectedType == ScanValueType::Float64);
+        const bool droppedBelowInitial = isIntType
             ? (t.minU32 < t.initialU32)
-            : (t.minF32 + 0.05f < t.initialF32);
-        const bool nonZeroMin = (t.detectedType == ScanValueType::UInt32)
+            : (isF64Type ? (t.minF64 + 0.05 < t.initialF64) : (t.minF32 + 0.05f < t.initialF32));
+        const bool nonZeroMin = isIntType
             ? (t.minU32 > 0u)
-            : (t.minF32 > 0.5f);
-        const bool cappedAtInitial = (t.detectedType == ScanValueType::UInt32)
+            : (isF64Type ? (t.minF64 > 0.5) : (t.minF32 > 0.5f));
+        const bool cappedAtInitial = isIntType
             ? (t.maxU32 <= t.initialU32)
-            : (t.maxF32 <= t.initialF32 + 0.05f);
+            : (isF64Type ? (t.maxF64 <= t.initialF64 + 0.05) : (t.maxF32 <= t.initialF32 + 0.05f));
 
         int score = 0;
         if (droppedBelowInitial) {

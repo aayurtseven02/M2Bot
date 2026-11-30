@@ -167,24 +167,28 @@ private:
     };
 
     struct PointerScannerState {
-        static constexpr size_t kMaxFrontier1 = 8192;
-        static constexpr size_t kMaxFrontier2 = 32768;
-        static constexpr size_t kMaxChainResults = 4000;
+        static constexpr size_t kMaxFrontier1 = 32768;
+        static constexpr size_t kMaxFrontier2 = 65536;
+        static constexpr size_t kMaxFrontier3 = 65536;
+        static constexpr size_t kMaxChainResults = 6000;
 
         enum class Phase {
             Idle = 0,
             Pass1 = 1,
             Pass2 = 2,
             Pass3 = 3,
-            VerifyStability = 4
+            Pass4 = 4,
+            VerifyStability = 5
         };
 
         char targetAddressInput[32] = "";
         uint64_t targetAddress = 0;
         int maxStructOffset = 0x2000;
-        int maxChainOffset = 0x800;
-        int maxDepth = 3; // 1, 2 or 3
+        int maxChainOffset = 0x1000;
+        int maxDepth = 3; // 1, 2, 3 or 4
         int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset, 2 = CoordBase, 3 = ManaBase + OffMP
+        bool includeGameDlls = true;
+        bool autoEscalatedDepth = false;
 
         Phase phase = Phase::Idle;
         bool scanning = false;
@@ -199,11 +203,13 @@ private:
         std::vector<uint64_t> verifyLastValues;
         std::vector<int8_t> verifyPrevDir;
         std::vector<uint16_t> verifyReversals;
+        std::vector<uint8_t> verifyWildJumps;
 
         std::vector<uint64_t> sortedTargets;
         std::vector<size_t> targetToFrontierIdx;
         std::vector<M2BotLogic::PointerFrontierNode> frontier1;
         std::vector<M2BotLogic::PointerFrontierNode> frontier2;
+        std::vector<M2BotLogic::PointerFrontierNode> frontier3;
         std::vector<M2BotLogic::PointerChainCandidate> results;
         std::vector<M2BotLogic::PointerMatch> passMatches;
         std::vector<uint8_t> chunkBuffer;
@@ -283,6 +289,15 @@ private:
         uint64_t autoStartMs = 0;
         uint64_t autoFirstSignalMs = 0;
         uint64_t autoFirstDropAnyMs = 0;
+        uint64_t hpProbeAddr = 0;
+        uint32_t hpProbeLastVal = 0;
+        uint32_t hpProbeLiveVal = 0;
+        uint16_t hpProbeFlipCount = 0;
+        uint64_t hpProbeWindowStartMs = 0;
+        uint64_t hpProbeLastTickMs = 0;
+        bool hpProbeReadable = false;
+        bool hpProbeVolatile = false;
+        bool hpProbeHasLast = false;
         M2BotLogic::CooldownTimer autoWatchTimer;
         std::vector<M2BotLogic::AutoHpTrack> autoTracks;
         std::vector<M2BotLogic::AutoHpScoredCandidate> autoRanked;

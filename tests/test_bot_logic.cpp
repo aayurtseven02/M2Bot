@@ -533,9 +533,9 @@ void TestBeginnerOffsetDiscoveryTools() {
 
     // 4. ComputePointerChainComplexityScore ordering
     {
-        M2BotLogic::PointerChainCandidate directVerified{ 0x1234, {}, 0x100, 0x5000, 5000, 0.f, true };
-        M2BotLogic::PointerChainCandidate deepVerified{ 0x2234, { 0x10, 0x20 }, 0x80, 0x5000, 5000, 0.f, true };
-        M2BotLogic::PointerChainCandidate directUnverified{ 0x3234, {}, 0x40, 0, 0, 0.f, false };
+        M2BotLogic::PointerChainCandidate directVerified{ 0x1234, {}, 0x100, 0x5000, 5000, 0.f, true, false, false, true, true, 0, 0, {} };
+        M2BotLogic::PointerChainCandidate deepVerified{ 0x2234, { 0x10, 0x20 }, 0x80, 0x5000, 5000, 0.f, true, false, false, true, true, 0, 0, {} };
+        M2BotLogic::PointerChainCandidate directUnverified{ 0x3234, {}, 0x40, 0, 0, 0.f, false, false, false, true, true, 0, 0, {} };
         assert(M2BotLogic::ComputePointerChainComplexityScore(directVerified) <
                M2BotLogic::ComputePointerChainComplexityScore(deepVerified));
         assert(M2BotLogic::ComputePointerChainComplexityScore(deepVerified) <
@@ -755,8 +755,8 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(sugg.foundXY && sugg.offPosX == 0x48ULL && sugg.offPosY == 0x4CULL);
         assert(sugg.foundMaxHp && sugg.offMaxHP == 0x14ULL && sugg.sampleMaxHp == 2872u);
 
-        M2BotLogic::PointerChainCandidate uiNoCoords{ 0x1111, { 0x10 }, 0x20, 0x6000, 2872, 0.f, true, false };
-        M2BotLogic::PointerChainCandidate realPlayer{ 0x2222, { 0x10, 0x20 }, 0x10, 0x7000, 2872, 0.f, true, true };
+        M2BotLogic::PointerChainCandidate uiNoCoords{ 0x1111, { 0x10 }, 0x20, 0x6000, 2872, 0.f, true, false, false, true, true, 0, 0, {} };
+        M2BotLogic::PointerChainCandidate realPlayer{ 0x2222, { 0x10, 0x20 }, 0x10, 0x7000, 2872, 0.f, true, true, false, true, true, 0, 0, {} };
         assert(M2BotLogic::ComputePointerChainComplexityScore(realPlayer) <
                M2BotLogic::ComputePointerChainComplexityScore(uiNoCoords));
     }
@@ -871,9 +871,9 @@ void TestBeginnerOffsetDiscoveryTools() {
     // 12. Pointer stability scoring, ASCII coord string rejection, IsCoordPairStatic, & noisy AutoWatch filtering
     {
         // Depth-3 fully stable chain must beat depth-1 unstable-base and volatile-value chains
-        M2BotLogic::PointerChainCandidate unstableBase{ 0x1000, { 0x10 }, 0x20, 0x7000, 2872, 0.f, true, false, false, false, false, 1, 0 };
-        M2BotLogic::PointerChainCandidate volatileVal{ 0x1010, { 0x10 }, 0x20, 0x7100, 2872, 0.f, true, false, false, true, false, 5, 4 };
-        M2BotLogic::PointerChainCandidate stableDeep{ 0x2000, { 0x10, 0x20 }, 0x30, 0x8000, 2872, 0.f, true, true, true, true, true, 5, 0 };
+        M2BotLogic::PointerChainCandidate unstableBase{ 0x1000, { 0x10 }, 0x20, 0x7000, 2872, 0.f, true, false, false, false, false, 1, 0, {} };
+        M2BotLogic::PointerChainCandidate volatileVal{ 0x1010, { 0x10 }, 0x20, 0x7100, 2872, 0.f, true, false, false, true, false, 5, 4, {} };
+        M2BotLogic::PointerChainCandidate stableDeep{ 0x2000, { 0x10, 0x20 }, 0x30, 0x8000, 2872, 0.f, true, true, true, true, true, 5, 0, {} };
 
         assert(M2BotLogic::ComputePointerChainComplexityScore(stableDeep) <
                M2BotLogic::ComputePointerChainComplexityScore(volatileVal));
@@ -994,7 +994,7 @@ void TestBeginnerOffsetDiscoveryTools() {
         assert(!M2BotLogic::EvaluateScanCandidate(deadF32, M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Exact, 0u, 0.45f, 0u, 0.0f, 0.05f));
 
         // Smooth regenerating [SABIT] pointer chain (valueStable=true, valueChanges=4) must still outrank volatile chain
-        M2BotLogic::PointerChainCandidate regenStable{ 0x3000, { 0x10 }, 0x40, 0x9000, 2680, 0.f, true, false, false, true, true, 5, 4 };
+        M2BotLogic::PointerChainCandidate regenStable{ 0x3000, { 0x10 }, 0x40, 0x9000, 2680, 0.f, true, false, false, true, true, 5, 4, {} };
         assert(M2BotLogic::ComputePointerChainComplexityScore(regenStable) <
                M2BotLogic::ComputePointerChainComplexityScore(volatileVal));
 
@@ -1153,6 +1153,52 @@ void TestAutoHpAlignedScanAndSingleDropFallback() {
     assert(!M2BotLogic::ShouldCommitAutoHpFallback(rankedJitter[0]));
 }
 
+void TestPointerChainMultiModuleAndVolatilityRules() {
+    // 1. Main EXE chain outranks secondary DLL chain at identical depth/offset
+    M2BotLogic::PointerChainCandidate exeCand{};
+    exeCand.moduleRva = 0x123400ULL;
+    exeCand.chainOffsets = { 0x10ULL, 0x18ULL };
+    exeCand.structOffset = 0x540ULL;
+    exeCand.verified = true;
+    exeCand.baseStable = true;
+    exeCand.valueStable = true;
+
+    M2BotLogic::PointerChainCandidate dllCand = exeCand;
+    dllCand.moduleName = "GameLib.dll";
+
+    assert(M2BotLogic::ComputePointerChainComplexityScore(exeCand) <
+           M2BotLogic::ComputePointerChainComplexityScore(dllCand));
+
+    // 2. Normal HP combat fluctuations (3 reversals under hit+pot) stay [SABIT],
+    // while wild multi-entity jumps or >=4 reversals mark [OYNAK]
+    assert(!M2BotLogic::IsWildHpStepJump(2872ULL, 2510ULL));
+    assert(M2BotLogic::IsWildHpStepJump(2872ULL, 999999ULL));
+    assert(!M2BotLogic::ShouldMarkVerifyValueVolatile(3u, 4u, false, true, false));
+    assert(M2BotLogic::ShouldMarkVerifyValueVolatile(3u, 4u, true, true, false));
+    assert(M2BotLogic::ShouldMarkVerifyValueVolatile(4u, 4u, false, true, false));
+
+    // 3. INI round-trip preserves optional *Module fields when set, and keeps default empty when unset
+    Metin2::OffsetConfig modCfg{};
+    modCfg.localPlayer = 0x45600ULL;
+    modCfg.localPlayerModule = "GameLib.dll";
+    modCfg.coordBase = 0x12000ULL;
+    modCfg.coordBaseModule = "ClientCore.dll";
+    modCfg.manaBase = 0x77880ULL;
+    modCfg.manaBaseModule = "python27.dll";
+    modCfg.offHP = 0x540ULL;
+    modCfg.offMP = 0x544ULL;
+
+    const std::string modIniPath = "/tmp/test_m2bot_mod_offsets.ini";
+    assert(Metin2::SaveOffsetsIni(modIniPath, modCfg));
+    Metin2::OffsetConfig loadedMod{};
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(modIniPath, loadedMod, &err));
+    assert(loadedMod.localPlayerModule == "GameLib.dll");
+    assert(loadedMod.coordBaseModule == "ClientCore.dll");
+    assert(loadedMod.manaBaseModule == "python27.dll");
+    std::remove(modIniPath.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -1165,6 +1211,7 @@ int main() {
     TestBeginnerOffsetDiscoveryTools();
     TestSpManaDetectionAndOffsets();
     TestAutoHpAlignedScanAndSingleDropFallback();
+    TestPointerChainMultiModuleAndVolatilityRules();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

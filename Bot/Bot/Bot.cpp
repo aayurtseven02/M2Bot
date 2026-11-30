@@ -548,7 +548,11 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
 
     uint64_t playerBase = 0;
     if (m_offsets.localPlayer != 0) {
-        if (!memory.ReadPointerChainAddress(m_moduleBase + m_offsets.localPlayer, m_offsets.playerChain, playerBase)) {
+        const uint64_t lpModBase = m_offsets.localPlayerModule.empty()
+            ? m_moduleBase
+            : memory.GetModuleBaseForName(m_offsets.localPlayerModule);
+        if (lpModBase == 0 ||
+            !memory.ReadPointerChainAddress(lpModBase + m_offsets.localPlayer, m_offsets.playerChain, playerBase)) {
             playerBase = 0;
         }
     }
@@ -557,7 +561,11 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
     uint64_t coordBase = playerBase;
     if (m_offsets.coordBase != 0) {
         coordBase = 0;
-        if (!memory.ReadPointerChainAddress(m_moduleBase + m_offsets.coordBase, m_offsets.coordChain, coordBase)) {
+        const uint64_t cbModBase = m_offsets.coordBaseModule.empty()
+            ? m_moduleBase
+            : memory.GetModuleBaseForName(m_offsets.coordBaseModule);
+        if (cbModBase == 0 ||
+            !memory.ReadPointerChainAddress(cbModBase + m_offsets.coordBase, m_offsets.coordChain, coordBase)) {
             coordBase = 0;
         }
         m_coordBaseAddress = coordBase;
@@ -568,7 +576,11 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
     uint64_t manaBase = playerBase;
     if (m_offsets.manaBase != 0) {
         manaBase = 0;
-        if (!memory.ReadPointerChainAddress(m_moduleBase + m_offsets.manaBase, m_offsets.manaChain, manaBase)) {
+        const uint64_t mbModBase = m_offsets.manaBaseModule.empty()
+            ? m_moduleBase
+            : memory.GetModuleBaseForName(m_offsets.manaBaseModule);
+        if (mbModBase == 0 ||
+            !memory.ReadPointerChainAddress(mbModBase + m_offsets.manaBase, m_offsets.manaChain, manaBase)) {
             manaBase = 0;
         }
         m_manaBaseAddress = manaBase;
@@ -779,8 +791,12 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
     const float posY = m_telemetry.posY;
     const uint64_t selfEntityBase = coordBase;
 
+    const uint64_t elModBase = m_offsets.entityListModule.empty()
+        ? m_moduleBase
+        : memory.GetModuleBaseForName(m_offsets.entityListModule);
     uint64_t listPtr = 0;
-    if (!memory.ReadPointerChainAddress(m_moduleBase + m_offsets.entityListBase, m_offsets.entityListChain, listPtr) ||
+    if (elModBase == 0 ||
+        !memory.ReadPointerChainAddress(elModBase + m_offsets.entityListBase, m_offsets.entityListChain, listPtr) ||
         listPtr == 0) {
         return;
     }
@@ -1065,9 +1081,13 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
 
         if (m_settings.lockTargetVID && targetVidToLock != 0 &&
             m_offsets.HasTargetLockOffset() && memory.HasWriteAccess()) {
+            const uint64_t tvModBase = m_offsets.targetVIDModule.empty()
+                ? m_moduleBase
+                : memory.GetModuleBaseForName(m_offsets.targetVIDModule);
             uint64_t targetAddr = 0;
-            if (memory.ResolveFinalAddress(
-                    m_moduleBase + m_offsets.targetVIDOffset, m_offsets.targetVIDChain, targetAddr)) {
+            if (tvModBase != 0 &&
+                memory.ResolveFinalAddress(
+                    tvModBase + m_offsets.targetVIDOffset, m_offsets.targetVIDChain, targetAddr)) {
                 memory.WriteMemory<uint32_t>(targetAddr, targetVidToLock);
             }
         }
@@ -1112,6 +1132,55 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
     StepCoordPairScan(memory, nowMs);
     RefreshTopScanCandidates(memory, nowMs);
     RefreshStructInspector(memory, nowMs, false);
+
+    // Secili HP adresinin canli degerini ve kendi kendine oynayip oynamadigini olc
+    if (m_wizard.selectedHpAddress == 0) {
+        m_wizard.hpProbeAddr = 0;
+        m_wizard.hpProbeReadable = false;
+        m_wizard.hpProbeVolatile = false;
+        m_wizard.hpProbeHasLast = false;
+        m_wizard.hpProbeFlipCount = 0;
+    } else {
+        if (m_wizard.hpProbeAddr != m_wizard.selectedHpAddress) {
+            m_wizard.hpProbeAddr = m_wizard.selectedHpAddress;
+            m_wizard.hpProbeFlipCount = 0;
+            m_wizard.hpProbeWindowStartMs = nowMs;
+            m_wizard.hpProbeLastTickMs = 0;
+            m_wizard.hpProbeVolatile = false;
+            m_wizard.hpProbeHasLast = false;
+            m_wizard.hpProbeReadable = false;
+        }
+        if (m_wizard.hpProbeLastTickMs == 0 || nowMs < m_wizard.hpProbeLastTickMs || (nowMs - m_wizard.hpProbeLastTickMs) >= 150ULL) {
+            m_wizard.hpProbeLastTickMs = nowMs;
+            if (m_wizard.hpProbeWindowStartMs == 0 || nowMs < m_wizard.hpProbeWindowStartMs || (nowMs - m_wizard.hpProbeWindowStartMs) >= 2000ULL) {
+                m_wizard.hpProbeVolatile = (!m_wizard.hpProbeReadable || m_wizard.hpProbeFlipCount >= 8u);
+                m_wizard.hpProbeFlipCount = 0;
+                m_wizard.hpProbeWindowStartMs = nowMs;
+            }
+            uint8_t pb[8]{};
+            const size_t pbBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
+            uint32_t pv = 0;
+            if (memory.ReadBytes(m_wizard.selectedHpAddress, pb, pbBytes) &&
+                M2BotLogic::DecodeHpFromBytes(pb, pbBytes, m_offsets.hpValueType, pv) &&
+                pv <= 200000000U) {
+                m_wizard.hpProbeReadable = true;
+                m_wizard.hpProbeLiveVal = pv;
+                if (m_wizard.hpProbeHasLast && pv != m_wizard.hpProbeLastVal) {
+                    if (m_wizard.hpProbeFlipCount < 0xFFFFu) {
+                        ++m_wizard.hpProbeFlipCount;
+                    }
+                    if (M2BotLogic::IsWildHpStepJump(m_wizard.hpProbeLastVal, pv)) {
+                        m_wizard.hpProbeVolatile = true;
+                    }
+                }
+                m_wizard.hpProbeLastVal = pv;
+                m_wizard.hpProbeHasLast = true;
+            } else {
+                m_wizard.hpProbeReadable = false;
+                m_wizard.hpProbeVolatile = true;
+            }
+        }
+    }
 }
 
 void GameAutomationEngine::SyncOffsetBuffersFromConfig() {
@@ -1167,27 +1236,32 @@ bool GameAutomationEngine::ApplyOffsetBuffersToConfig(std::string& outStatus) {
     };
 
     if (!parseField("LocalPlayer", m_editorBuffers.localPlayer, next.localPlayer)) return false;
+    if (next.localPlayer == 0) next.localPlayerModule.clear();
     if (!Metin2::ParsePointerChain(m_editorBuffers.playerChain, next.playerChain)) {
         outStatus = "Gecersiz PlayerChain (ornek: 0x10, 0x4)";
         return false;
     }
     if (!parseField("CoordBase", m_editorBuffers.coordBase, next.coordBase)) return false;
+    if (next.coordBase == 0) next.coordBaseModule.clear();
     if (!Metin2::ParsePointerChain(m_editorBuffers.coordChain, next.coordChain)) {
         outStatus = "Gecersiz CoordChain (ornek: 0x14)";
         return false;
     }
     if (!parseField("ManaBase", m_editorBuffers.manaBase, next.manaBase)) return false;
+    if (next.manaBase == 0) next.manaBaseModule.clear();
     if (!Metin2::ParsePointerChain(m_editorBuffers.manaChain, next.manaChain)) {
         outStatus = "Gecersiz ManaChain (ornek: 0x10)";
         return false;
     }
     next.hpValueType = std::clamp(m_editorBuffers.hpValueType, 0, 3);
     if (!parseField("EntityListBase", m_editorBuffers.entityListBase, next.entityListBase)) return false;
+    if (next.entityListBase == 0) next.entityListModule.clear();
     if (!Metin2::ParsePointerChain(m_editorBuffers.entityListChain, next.entityListChain)) {
         outStatus = "Gecersiz EntityListChain (ornek: 0x4)";
         return false;
     }
     if (!parseField("TargetVIDOffset", m_editorBuffers.targetVIDOffset, next.targetVIDOffset)) return false;
+    if (next.targetVIDOffset == 0) next.targetVIDModule.clear();
     if (!Metin2::ParsePointerChain(m_editorBuffers.targetVIDChain, next.targetVIDChain)) {
         outStatus = "Gecersiz TargetVIDChain (ornek: 0x18)";
         return false;
@@ -2734,12 +2808,30 @@ void GameAutomationEngine::StartPointerScan(const MemoryManager& memory, uint64_
         m_ptrScanner.totalBytes += reg.size;
     }
 
-    // Hedef zaten ana modul icindeyse (or. statik TargetVID) dogrudan 0-seviye aday ekle
+    // Hedef zaten ana modul veya oyun DLL'i icindeyse dogrudan 0-seviye aday ekle
     const uint64_t modBase = memory.GetModuleBase();
     const uint32_t modSize = memory.GetModuleSize();
+    uint64_t directRva = 0;
+    std::string directMod;
+    bool inStaticMod = false;
     if (M2BotLogic::IsInsideModule(targetAddr, modBase, modSize)) {
+        directRva = targetAddr - modBase;
+        inStaticMod = true;
+    } else if (m_ptrScanner.includeGameDlls) {
+        for (const auto& mod : memory.GetCachedModules()) {
+            if (!mod.isMainModule && !mod.isSystemModule &&
+                M2BotLogic::IsInsideModule(targetAddr, mod.base, mod.size)) {
+                directRva = targetAddr - mod.base;
+                directMod = mod.name;
+                inStaticMod = true;
+                break;
+            }
+        }
+    }
+    if (inStaticMod) {
         M2BotLogic::PointerChainCandidate direct{};
-        direct.moduleRva = targetAddr - modBase;
+        direct.moduleRva = directRva;
+        direct.moduleName = std::move(directMod);
         direct.structOffset = 0;
         direct.resolvedBase = targetAddr;
         uint32_t liveU32 = 0;
@@ -2748,7 +2840,7 @@ void GameAutomationEngine::StartPointerScan(const MemoryManager& memory, uint64_
             std::memcpy(&direct.liveFloat, &liveU32, sizeof(float));
             direct.verified = true;
         }
-        m_ptrScanner.results.push_back(direct);
+        m_ptrScanner.results.push_back(std::move(direct));
     }
 
     m_ptrScanner.sortedTargets = { targetAddr };
@@ -2763,6 +2855,7 @@ void GameAutomationEngine::StartPointerScan(const MemoryManager& memory, uint64_
 void GameAutomationEngine::ResetPointerScan() {
     m_ptrScanner.scanning = false;
     m_ptrScanner.phase = PointerScannerState::Phase::Idle;
+    m_ptrScanner.autoEscalatedDepth = false;
     m_ptrScanner.regions.clear();
     m_ptrScanner.regionIdx = 0;
     m_ptrScanner.regionOffset = 0;
@@ -2774,10 +2867,12 @@ void GameAutomationEngine::ResetPointerScan() {
     m_ptrScanner.verifyLastValues.clear();
     m_ptrScanner.verifyPrevDir.clear();
     m_ptrScanner.verifyReversals.clear();
+    m_ptrScanner.verifyWildJumps.clear();
     m_ptrScanner.sortedTargets.clear();
     m_ptrScanner.targetToFrontierIdx.clear();
     m_ptrScanner.frontier1.clear();
     m_ptrScanner.frontier2.clear();
+    m_ptrScanner.frontier3.clear();
     m_ptrScanner.results.clear();
     m_ptrScanner.passMatches.clear();
     m_ptrScanner.statusMessage.clear();
@@ -2789,13 +2884,120 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
     }
 
     const ULONGLONG startTick = GetTickCount64();
-    constexpr ULONGLONG kFrameBudgetMs = 12;
+    constexpr ULONGLONG kFrameBudgetMs = 24;
 
     const size_t ptrSize = memory.GetPointerSize();
     const uint64_t modBase = memory.GetModuleBase();
     const uint32_t modSize = memory.GetModuleSize();
+    const int scanMaxDepth = m_ptrScanner.autoEscalatedDepth
+        ? 4
+        : std::clamp(m_ptrScanner.maxDepth, 1, 4);
     const uint64_t maxStructOff = static_cast<uint64_t>(std::clamp(m_ptrScanner.maxStructOffset, 0x100, 0x4000));
     const uint64_t maxChainOff = static_cast<uint64_t>(std::clamp(m_ptrScanner.maxChainOffset, 0x40, 0x2000));
+
+    auto resolveStaticModulePtr = [&](uint64_t ptrAddr, uint64_t& outRva, std::string& outModName) -> bool {
+        if (M2BotLogic::IsInsideModule(ptrAddr, modBase, modSize)) {
+            outRva = ptrAddr - modBase;
+            outModName.clear();
+            return true;
+        }
+        if (m_ptrScanner.includeGameDlls) {
+            for (const auto& mod : memory.GetCachedModules()) {
+                if (!mod.isMainModule && !mod.isSystemModule &&
+                    M2BotLogic::IsInsideModule(ptrAddr, mod.base, mod.size)) {
+                    outRva = ptrAddr - mod.base;
+                    outModName = mod.name;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    auto getCandidateRootAddress = [&](const M2BotLogic::PointerChainCandidate& cand) -> uint64_t {
+        const uint64_t base = cand.moduleName.empty()
+            ? modBase
+            : memory.GetModuleBaseForName(cand.moduleName);
+        return (base != 0) ? (base + cand.moduleRva) : 0;
+    };
+
+    auto buildStaticModuleRegions = [&](std::vector<MemoryRegion>& outRegs, uint64_t& outTotalBytes) {
+        outRegs.clear();
+        outTotalBytes = 0;
+        const auto writableAll = memory.QueryReadableRegions(true);
+        auto addModuleRange = [&](uint64_t mBase, uint32_t mSize) {
+            if (mBase == 0 || mSize == 0) {
+                return;
+            }
+            const uint64_t mEnd = mBase + static_cast<uint64_t>(mSize);
+            bool added = false;
+            for (const auto& w : writableAll) {
+                const uint64_t wEnd = w.baseAddress + static_cast<uint64_t>(w.size);
+                const uint64_t clipStart = std::max(w.baseAddress, mBase);
+                const uint64_t clipEnd = std::min(wEnd, mEnd);
+                if (clipEnd > clipStart) {
+                    const size_t clipSize = static_cast<size_t>(clipEnd - clipStart);
+                    outRegs.push_back({ clipStart, clipSize, true });
+                    outTotalBytes += clipSize;
+                    added = true;
+                }
+            }
+            if (!added) {
+                outRegs.push_back({ mBase, static_cast<size_t>(mSize), false });
+                outTotalBytes += static_cast<uint64_t>(mSize);
+            }
+        };
+        addModuleRange(modBase, modSize);
+        if (m_ptrScanner.includeGameDlls) {
+            for (const auto& mod : memory.GetCachedModules()) {
+                if (!mod.isMainModule && !mod.isSystemModule) {
+                    addModuleRange(mod.base, mod.size);
+                }
+            }
+        }
+    };
+
+    auto scanChunkOrPagesForMatches = [&](uint64_t baseAddr,
+                                          size_t chunkLen,
+                                          uint64_t maxOff,
+                                          auto&& onMatch) {
+        m_ptrScanner.chunkBuffer.resize(chunkLen);
+        if (memory.ReadBytes(baseAddr, m_ptrScanner.chunkBuffer.data(), chunkLen)) {
+            m_ptrScanner.passMatches.clear();
+            M2BotLogic::FindPointerMatchesInBuffer(
+                baseAddr,
+                m_ptrScanner.chunkBuffer.data(),
+                chunkLen,
+                ptrSize,
+                m_ptrScanner.sortedTargets,
+                maxOff,
+                32768,
+                m_ptrScanner.passMatches);
+            for (const auto& m : m_ptrScanner.passMatches) {
+                onMatch(m);
+            }
+        } else {
+            constexpr size_t kPage = 4096;
+            for (size_t pOff = 0; pOff < chunkLen; pOff += kPage) {
+                const size_t pLen = std::min(kPage, chunkLen - pOff);
+                if (memory.ReadBytes(baseAddr + pOff, m_ptrScanner.chunkBuffer.data(), pLen)) {
+                    m_ptrScanner.passMatches.clear();
+                    M2BotLogic::FindPointerMatchesInBuffer(
+                        baseAddr + pOff,
+                        m_ptrScanner.chunkBuffer.data(),
+                        pLen,
+                        ptrSize,
+                        m_ptrScanner.sortedTargets,
+                        maxOff,
+                        4096,
+                        m_ptrScanner.passMatches);
+                    for (const auto& m : m_ptrScanner.passMatches) {
+                        onMatch(m);
+                    }
+                }
+            }
+        }
+    };
 
     auto readTargetSnapshot = [&](uint64_t addr, uint32_t& outU32, float& outF32, uint64_t& outPackedVal, bool& outSane) -> bool {
         outSane = false;
@@ -2850,6 +3052,11 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         m_ptrScanner.phase = PointerScannerState::Phase::Idle;
         m_ptrScanner.regions.clear();
         m_ptrScanner.passMatches.clear();
+        m_ptrScanner.sortedTargets.clear();
+        m_ptrScanner.targetToFrontierIdx.clear();
+        m_ptrScanner.frontier1.clear();
+        m_ptrScanner.frontier2.clear();
+        m_ptrScanner.frontier3.clear();
 
         std::sort(
             m_ptrScanner.results.begin(),
@@ -2858,6 +3065,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 const uint64_t sa = M2BotLogic::ComputePointerChainComplexityScore(a);
                 const uint64_t sb = M2BotLogic::ComputePointerChainComplexityScore(b);
                 if (sa != sb) return sa < sb;
+                if (a.moduleName != b.moduleName) return a.moduleName < b.moduleName;
                 if (a.moduleRva != b.moduleRva) return a.moduleRva < b.moduleRva;
                 return a.structOffset < b.structOffset;
             });
@@ -2873,13 +3081,22 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             }
         }
 
-        char msg[160]{};
-        std::snprintf(
-            msg,
-            sizeof(msg),
-            "Bulunan zincir: %zu (Kararlı [SABİT]: %zu)",
-            m_ptrScanner.results.size(),
-            stableCount);
+        char msg[192]{};
+        if (stableCount == 0 && (m_ptrScanner.assignPurpose == 0 || m_ptrScanner.assignPurpose == 3)) {
+            std::snprintf(
+                msg,
+                sizeof(msg),
+                "Bulunan zincir: %zu (Kararlı [SABİT]: 0 - oynak/şifreli değer olabilir!)",
+                m_ptrScanner.results.size());
+        } else {
+            std::snprintf(
+                msg,
+                sizeof(msg),
+                "Bulunan zincir: %zu (Kararlı [SABİT]: %zu%s)",
+                m_ptrScanner.results.size(),
+                stableCount,
+                m_ptrScanner.autoEscalatedDepth ? ", 4. Seviye" : "");
+        }
         m_ptrScanner.statusMessage = msg;
         AddLog("Pointer tarama tamamlandı: " + m_ptrScanner.statusMessage);
 
@@ -3060,16 +3277,39 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             m_wizard.autoPipelineActive = false;
             if (m_wizard.autoMaxRawChainsSeen == 0) {
                 m_ptrScanner.statusMessage =
-                    "Ana modül içinde HP adresine giden pointer zinciri bulunamadı (0 zincir). Adım 1'den başka HP adayı seçin veya manuel 'İlk Tara -> Ölüp 0 Daralt -> HP Seç' deneyin.";
+                    "Ana modül/DLL içinde HP adresine giden pointer zinciri bulunamadı (0 zincir). Adım 2'deki 'Yürüyerek X/Y ile LocalPlayer Bul' aracını deneyin.";
             } else {
-                char errMsg[220]{};
+                char errMsg[240]{};
                 std::snprintf(
                     errMsg,
                     sizeof(errMsg),
-                    "Bulunan %zu pointer zincirinden hiçbiri [SABİT] çıkmadı (oynak/geçici). Adım 1'de başka HP adayı seçip tekrar deneyin.",
+                    "Bulunan %zu pointer zincirinden hiçbiri [SABİT] çıkmadı (oynak/şifreli HP olabilir). Adım 2'den 'Yürüyerek X/Y ile LocalPlayer Bul' deneyin.",
                     m_wizard.autoMaxRawChainsSeen);
                 m_ptrScanner.statusMessage = errMsg;
             }
+        }
+    };
+
+    auto prepareNextPassTargets = [&](const std::vector<M2BotLogic::PointerFrontierNode>& frontier) {
+        std::vector<std::pair<uint64_t, size_t>> pairs;
+        pairs.reserve(frontier.size());
+        for (size_t i = 0; i < frontier.size(); ++i) {
+            pairs.emplace_back(frontier[i].ptrAddress, i);
+        }
+        std::sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) {
+            return a.first < b.first;
+        });
+
+        m_ptrScanner.sortedTargets.clear();
+        m_ptrScanner.targetToFrontierIdx.clear();
+        m_ptrScanner.sortedTargets.reserve(pairs.size());
+        m_ptrScanner.targetToFrontierIdx.reserve(pairs.size());
+        for (const auto& p : pairs) {
+            if (!m_ptrScanner.sortedTargets.empty() && m_ptrScanner.sortedTargets.back() == p.first) {
+                continue;
+            }
+            m_ptrScanner.sortedTargets.push_back(p.first);
+            m_ptrScanner.targetToFrontierIdx.push_back(p.second);
         }
     };
 
@@ -3079,9 +3319,12 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
 
         std::vector<uint8_t> structProbeBuf(8192, 0);
         for (auto& res : m_ptrScanner.results) {
+            const uint64_t rootAddr = getCandidateRootAddress(res);
+            if (rootAddr == 0) {
+                continue;
+            }
             if (res.chainOffsets.empty() && res.structOffset == 0 &&
-                M2BotLogic::IsInsideModule(modBase + res.moduleRva, modBase, modSize) &&
-                (modBase + res.moduleRva) == m_ptrScanner.targetAddress) {
+                rootAddr == m_ptrScanner.targetAddress) {
                 res.resolvedBase = m_ptrScanner.targetAddress;
                 uint32_t v = 0;
                 float fv = 0.0f;
@@ -3098,7 +3341,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 continue;
             }
             uint64_t baseAddr = 0;
-            if (memory.ReadPointerChainAddress(modBase + res.moduleRva, res.chainOffsets, baseAddr) && baseAddr != 0) {
+            if (memory.ReadPointerChainAddress(rootAddr, res.chainOffsets, baseAddr) && baseAddr != 0) {
                 res.resolvedBase = baseAddr;
                 uint32_t v = 0;
                 float fv = 0.0f;
@@ -3120,15 +3363,17 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                         if ((m_ptrScanner.assignPurpose == 0 || m_ptrScanner.assignPurpose == 3) &&
                             v >= 50u && v <= 50000000u) {
                             const size_t hpOff = static_cast<size_t>(res.structOffset);
-                            const size_t minProbe = (hpOff > 0x20) ? (hpOff - 0x20) : 0;
-                            const size_t maxProbe = std::min(structProbeBuf.size(), hpOff + 0x24);
-                            for (size_t off = minProbe; off + 4 <= maxProbe; off += 4) {
+                            const size_t valBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
+                            const size_t stepBytes = (m_offsets.hpValueType == 2) ? 2u : 4u;
+                            const size_t minProbe = (hpOff > 0x80) ? (hpOff - 0x80) : 0;
+                            const size_t maxProbe = std::min(structProbeBuf.size(), hpOff + 0x80 + valBytes);
+                            for (size_t off = minProbe; off + valBytes <= maxProbe; off += stepBytes) {
                                 if (off == hpOff) {
                                     continue;
                                 }
                                 uint32_t sib = 0;
-                                std::memcpy(&sib, structProbeBuf.data() + off, sizeof(sib));
-                                if (sib >= v && sib <= 50000000u &&
+                                if (M2BotLogic::DecodeHpFromBytes(structProbeBuf.data() + off, valBytes, m_offsets.hpValueType, sib) &&
+                                    sib >= v && sib <= 50000000u &&
                                     static_cast<uint64_t>(sib) <= static_cast<uint64_t>(v) * 5ULL) {
                                     res.hasSiblingMaxHp = true;
                                     break;
@@ -3147,6 +3392,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 const uint64_t sa = M2BotLogic::ComputePointerChainComplexityScore(a);
                 const uint64_t sb = M2BotLogic::ComputePointerChainComplexityScore(b);
                 if (sa != sb) return sa < sb;
+                if (a.moduleName != b.moduleName) return a.moduleName < b.moduleName;
                 if (a.moduleRva != b.moduleRva) return a.moduleRva < b.moduleRva;
                 return a.structOffset < b.structOffset;
             });
@@ -3159,7 +3405,8 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             }
             bool dup = false;
             for (const auto& u : uniqueRes) {
-                if (u.moduleRva == r.moduleRva &&
+                if (u.moduleName == r.moduleName &&
+                    u.moduleRva == r.moduleRva &&
                     u.structOffset == r.structOffset &&
                     u.chainOffsets == r.chainOffsets) {
                     dup = true;
@@ -3176,6 +3423,29 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         m_ptrScanner.results = std::move(uniqueRes);
 
         if (m_ptrScanner.results.empty()) {
+            if (!m_ptrScanner.autoEscalatedDepth &&
+                scanMaxDepth == 3 &&
+                !m_ptrScanner.frontier2.empty() &&
+                (m_ptrScanner.assignPurpose == 0 || m_ptrScanner.assignPurpose == 2 || m_ptrScanner.assignPurpose == 3)) {
+                m_ptrScanner.autoEscalatedDepth = true;
+                m_ptrScanner.regions = memory.QueryReadableRegions(true);
+                if (m_ptrScanner.regions.empty()) {
+                    m_ptrScanner.regions = memory.QueryReadableRegions(false);
+                }
+                m_ptrScanner.totalBytes = 0;
+                for (const auto& reg : m_ptrScanner.regions) {
+                    m_ptrScanner.totalBytes += reg.size;
+                }
+                prepareNextPassTargets(m_ptrScanner.frontier2);
+                m_ptrScanner.frontier3.clear();
+                m_ptrScanner.regionIdx = 0;
+                m_ptrScanner.regionOffset = 0;
+                m_ptrScanner.bytesScanned = 0;
+                m_ptrScanner.phase = PointerScannerState::Phase::Pass3;
+                m_ptrScanner.scanning = true;
+                m_ptrScanner.statusMessage = "Seviye 3 boş döndü - Seviye 4 derin zincirler taranıyor...";
+                return;
+            }
             commitOrReportPointerResults();
             return;
         }
@@ -3184,6 +3454,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         m_ptrScanner.verifyLastValues.resize(m_ptrScanner.results.size(), 0);
         m_ptrScanner.verifyPrevDir.assign(m_ptrScanner.results.size(), 0);
         m_ptrScanner.verifyReversals.assign(m_ptrScanner.results.size(), 0);
+        m_ptrScanner.verifyWildJumps.assign(m_ptrScanner.results.size(), 0);
         for (size_t i = 0; i < m_ptrScanner.results.size(); ++i) {
             const auto& r = m_ptrScanner.results[i];
             m_ptrScanner.verifyInitialBases[i] = r.resolvedBase;
@@ -3215,12 +3486,15 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             if (!r.verified) {
                 continue;
             }
+            const uint64_t rootAddr = getCandidateRootAddress(r);
             uint64_t baseAddr = 0;
-            if (r.chainOffsets.empty() && r.structOffset == 0) {
-                baseAddr = modBase + r.moduleRva;
-            } else {
-                if (!memory.ReadPointerChainAddress(modBase + r.moduleRva, r.chainOffsets, baseAddr)) {
-                    baseAddr = 0;
+            if (rootAddr != 0) {
+                if (r.chainOffsets.empty() && r.structOffset == 0) {
+                    baseAddr = rootAddr;
+                } else {
+                    if (!memory.ReadPointerChainAddress(rootAddr, r.chainOffsets, baseAddr)) {
+                        baseAddr = 0;
+                    }
                 }
             }
             if (baseAddr == 0 ||
@@ -3254,6 +3528,10 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                         r.valueStable = false;
                     }
                 } else if (m_ptrScanner.assignPurpose == 0 || m_ptrScanner.assignPurpose == 3) {
+                    if (M2BotLogic::IsWildHpStepJump(m_ptrScanner.verifyLastValues[i], pv) &&
+                        i < m_ptrScanner.verifyWildJumps.size()) {
+                        m_ptrScanner.verifyWildJumps[i] = 1;
+                    }
                     const int8_t dir = (pv > m_ptrScanner.verifyLastValues[i]) ? 1 : -1;
                     if (m_ptrScanner.verifyPrevDir[i] != 0 && m_ptrScanner.verifyPrevDir[i] != dir) {
                         ++m_ptrScanner.verifyReversals[i];
@@ -3289,44 +3567,53 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             return;
         }
 
+        size_t stableCount = 0;
         for (size_t i = 0; i < m_ptrScanner.results.size(); ++i) {
             auto& r = m_ptrScanner.results[i];
             if (m_ptrScanner.assignPurpose == 0 || m_ptrScanner.assignPurpose == 3) {
-                // HP/SP icin yalnizca her adimda ileri-geri salinim (yon degisimi >= 3) oynak sayilir;
-                // duzgun yenilenme veya harcama + yenilenme gecerlidir!
-                if (i < m_ptrScanner.verifyReversals.size() && m_ptrScanner.verifyReversals[i] >= 3u) {
+                const uint16_t rev = (i < m_ptrScanner.verifyReversals.size()) ? m_ptrScanner.verifyReversals[i] : 0;
+                const bool wild = (i < m_ptrScanner.verifyWildJumps.size()) && (m_ptrScanner.verifyWildJumps[i] != 0);
+                if (M2BotLogic::ShouldMarkVerifyValueVolatile(rev, r.valueChanges, wild, true, false)) {
                     r.valueStable = false;
                 }
-            } else if (m_ptrScanner.assignPurpose != 2 && r.valueChanges >= 3u) {
+            } else if (m_ptrScanner.assignPurpose != 2 &&
+                       M2BotLogic::ShouldMarkVerifyValueVolatile(0, r.valueChanges, false, false, false)) {
                 r.valueStable = false;
             }
+            if (r.verified && r.baseStable && r.valueStable &&
+                (m_ptrScanner.assignPurpose == 1 || r.structOffset > 0)) {
+                ++stableCount;
+            }
         }
+
+        if (stableCount == 0 &&
+            !m_ptrScanner.autoEscalatedDepth &&
+            scanMaxDepth == 3 &&
+            !m_ptrScanner.frontier2.empty() &&
+            (m_ptrScanner.assignPurpose == 0 || m_ptrScanner.assignPurpose == 2 || m_ptrScanner.assignPurpose == 3)) {
+            m_ptrScanner.autoEscalatedDepth = true;
+            m_ptrScanner.regions = memory.QueryReadableRegions(true);
+            if (m_ptrScanner.regions.empty()) {
+                m_ptrScanner.regions = memory.QueryReadableRegions(false);
+            }
+            m_ptrScanner.totalBytes = 0;
+            for (const auto& reg : m_ptrScanner.regions) {
+                m_ptrScanner.totalBytes += reg.size;
+            }
+            prepareNextPassTargets(m_ptrScanner.frontier2);
+            m_ptrScanner.frontier3.clear();
+            m_ptrScanner.regionIdx = 0;
+            m_ptrScanner.regionOffset = 0;
+            m_ptrScanner.bytesScanned = 0;
+            m_ptrScanner.phase = PointerScannerState::Phase::Pass3;
+            m_ptrScanner.scanning = true;
+            m_ptrScanner.statusMessage = "3 seviyede sabit zincir yok - Seviye 4 + DLL kökler taranıyor...";
+            return;
+        }
+
         commitOrReportPointerResults();
         return;
     }
-
-    auto prepareNextPassTargets = [&](const std::vector<M2BotLogic::PointerFrontierNode>& frontier) {
-        std::vector<std::pair<uint64_t, size_t>> pairs;
-        pairs.reserve(frontier.size());
-        for (size_t i = 0; i < frontier.size(); ++i) {
-            pairs.emplace_back(frontier[i].ptrAddress, i);
-        }
-        std::sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) {
-            return a.first < b.first;
-        });
-
-        m_ptrScanner.sortedTargets.clear();
-        m_ptrScanner.targetToFrontierIdx.clear();
-        m_ptrScanner.sortedTargets.reserve(pairs.size());
-        m_ptrScanner.targetToFrontierIdx.reserve(pairs.size());
-        for (const auto& p : pairs) {
-            if (!m_ptrScanner.sortedTargets.empty() && m_ptrScanner.sortedTargets.back() == p.first) {
-                continue;
-            }
-            m_ptrScanner.sortedTargets.push_back(p.first);
-            m_ptrScanner.targetToFrontierIdx.push_back(p.second);
-        }
-    };
 
     if (m_ptrScanner.phase == PointerScannerState::Phase::Pass1 ||
         m_ptrScanner.phase == PointerScannerState::Phase::Pass2) {
@@ -3343,26 +3630,18 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
 
             const size_t remaining = reg.size - m_ptrScanner.regionOffset;
             const size_t chunkLen = std::min(remaining, ScannerState::kChunkSize);
-            m_ptrScanner.chunkBuffer.resize(chunkLen);
-
-            if (memory.ReadBytes(reg.baseAddress + m_ptrScanner.regionOffset, m_ptrScanner.chunkBuffer.data(), chunkLen)) {
-                m_ptrScanner.passMatches.clear();
-                M2BotLogic::FindPointerMatchesInBuffer(
-                    reg.baseAddress + m_ptrScanner.regionOffset,
-                    m_ptrScanner.chunkBuffer.data(),
-                    chunkLen,
-                    ptrSize,
-                    m_ptrScanner.sortedTargets,
-                    currMaxOff,
-                    8192,
-                    m_ptrScanner.passMatches);
-
-                for (const auto& m : m_ptrScanner.passMatches) {
-                    const bool isStatic = M2BotLogic::IsInsideModule(m.pointerAddress, modBase, modSize);
-                    if (isStatic) {
+            scanChunkOrPagesForMatches(
+                reg.baseAddress + m_ptrScanner.regionOffset,
+                chunkLen,
+                currMaxOff,
+                [&](const M2BotLogic::PointerMatch& m) {
+                    uint64_t rva = 0;
+                    std::string modName;
+                    if (resolveStaticModulePtr(m.pointerAddress, rva, modName)) {
                         if (m_ptrScanner.results.size() < PointerScannerState::kMaxChainResults) {
                             M2BotLogic::PointerChainCandidate cand{};
-                            cand.moduleRva = m.pointerAddress - modBase;
+                            cand.moduleRva = rva;
+                            cand.moduleName = std::move(modName);
                             if (isPass1) {
                                 cand.structOffset = m.offset;
                             } else {
@@ -3387,8 +3666,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                         node.childIndex = static_cast<int32_t>(f1Idx);
                         m_ptrScanner.frontier2.push_back(node);
                     }
-                }
-            }
+                });
 
             m_ptrScanner.regionOffset += chunkLen;
             m_ptrScanner.bytesScanned += chunkLen;
@@ -3399,7 +3677,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         }
 
         if (isPass1) {
-            if (m_ptrScanner.maxDepth >= 2 && !m_ptrScanner.frontier1.empty()) {
+            if (scanMaxDepth >= 2 && !m_ptrScanner.frontier1.empty()) {
                 prepareNextPassTargets(m_ptrScanner.frontier1);
                 m_ptrScanner.regionIdx = 0;
                 m_ptrScanner.regionOffset = 0;
@@ -3412,31 +3690,30 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             return;
         }
 
-        // Pass 2 tamamlandi -> Pass 3 (ana modulun yazilabilir statik bolumleri)
-        if (m_ptrScanner.maxDepth >= 3 && !m_ptrScanner.frontier2.empty() && modBase != 0 && modSize > 0) {
+        // Pass 2 tamamlandi -> Seviye 3 (3 seviye ise yalnizca statik moduller; 4 seviye ise tum bellek -> Pass 4)
+        if (scanMaxDepth >= 3 && !m_ptrScanner.frontier2.empty() && modBase != 0 && modSize > 0) {
             prepareNextPassTargets(m_ptrScanner.frontier2);
-            m_ptrScanner.regions.clear();
-            const uint64_t modEnd = modBase + static_cast<uint64_t>(modSize);
-            const auto writableAll = memory.QueryReadableRegions(true);
-            uint64_t totalStaticWritable = 0;
-            for (const auto& w : writableAll) {
-                const uint64_t wEnd = w.baseAddress + static_cast<uint64_t>(w.size);
-                const uint64_t clipStart = std::max(w.baseAddress, modBase);
-                const uint64_t clipEnd = std::min(wEnd, modEnd);
-                if (clipEnd > clipStart) {
-                    const size_t clipSize = static_cast<size_t>(clipEnd - clipStart);
-                    m_ptrScanner.regions.push_back({ clipStart, clipSize, true });
-                    totalStaticWritable += clipSize;
+            if (scanMaxDepth >= 4) {
+                m_ptrScanner.regions = memory.QueryReadableRegions(true);
+                if (m_ptrScanner.regions.empty()) {
+                    m_ptrScanner.regions = memory.QueryReadableRegions(false);
                 }
+                m_ptrScanner.totalBytes = 0;
+                for (const auto& reg : m_ptrScanner.regions) {
+                    m_ptrScanner.totalBytes += reg.size;
+                }
+                m_ptrScanner.frontier3.clear();
+                m_ptrScanner.regionIdx = 0;
+                m_ptrScanner.regionOffset = 0;
+                m_ptrScanner.bytesScanned = 0;
+                m_ptrScanner.phase = PointerScannerState::Phase::Pass3;
+                m_ptrScanner.statusMessage = "Seviye 3 ara pointer zincirleri taranıyor...";
+                return;
             }
-            if (m_ptrScanner.regions.empty()) {
-                m_ptrScanner.regions.push_back({ modBase, static_cast<size_t>(modSize), false });
-                totalStaticWritable = static_cast<uint64_t>(modSize);
-            }
+            buildStaticModuleRegions(m_ptrScanner.regions, m_ptrScanner.totalBytes);
             m_ptrScanner.regionIdx = 0;
             m_ptrScanner.regionOffset = 0;
             m_ptrScanner.bytesScanned = 0;
-            m_ptrScanner.totalBytes = totalStaticWritable;
             m_ptrScanner.phase = PointerScannerState::Phase::Pass3;
             m_ptrScanner.statusMessage = "Seviye 3 statik kökler taranıyor...";
             return;
@@ -3445,7 +3722,72 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
         return;
     }
 
-    // Pass 3: Yalnizca ana modul icini tara
+    if (m_ptrScanner.phase == PointerScannerState::Phase::Pass3) {
+        const bool expandToPass4 = (scanMaxDepth >= 4);
+        while (m_ptrScanner.regionIdx < m_ptrScanner.regions.size()) {
+            const auto& reg = m_ptrScanner.regions[m_ptrScanner.regionIdx];
+            if (m_ptrScanner.regionOffset >= reg.size) {
+                ++m_ptrScanner.regionIdx;
+                m_ptrScanner.regionOffset = 0;
+                continue;
+            }
+
+            const size_t remaining = reg.size - m_ptrScanner.regionOffset;
+            const size_t chunkLen = std::min(remaining, ScannerState::kChunkSize);
+            scanChunkOrPagesForMatches(
+                reg.baseAddress + m_ptrScanner.regionOffset,
+                chunkLen,
+                maxChainOff,
+                [&](const M2BotLogic::PointerMatch& m) {
+                    const size_t f2Idx = m_ptrScanner.targetToFrontierIdx[m.targetIndex];
+                    const auto& f2 = m_ptrScanner.frontier2[f2Idx];
+                    if (f2.childIndex < 0 || static_cast<size_t>(f2.childIndex) >= m_ptrScanner.frontier1.size()) {
+                        return;
+                    }
+                    uint64_t rva = 0;
+                    std::string modName;
+                    if (resolveStaticModulePtr(m.pointerAddress, rva, modName)) {
+                        if (m_ptrScanner.results.size() < PointerScannerState::kMaxChainResults) {
+                            const auto& f1 = m_ptrScanner.frontier1[static_cast<size_t>(f2.childIndex)];
+                            M2BotLogic::PointerChainCandidate cand{};
+                            cand.moduleRva = rva;
+                            cand.moduleName = std::move(modName);
+                            cand.chainOffsets = { m.offset, f2.offsetToChild };
+                            cand.structOffset = f1.offsetToChild;
+                            m_ptrScanner.results.push_back(std::move(cand));
+                        }
+                    } else if (expandToPass4 && m_ptrScanner.frontier3.size() < PointerScannerState::kMaxFrontier3) {
+                        M2BotLogic::PointerFrontierNode node{};
+                        node.ptrAddress = m.pointerAddress;
+                        node.offsetToChild = m.offset;
+                        node.childIndex = static_cast<int32_t>(f2Idx);
+                        m_ptrScanner.frontier3.push_back(node);
+                    }
+                });
+
+            m_ptrScanner.regionOffset += chunkLen;
+            m_ptrScanner.bytesScanned += chunkLen;
+            if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
+                return;
+            }
+        }
+
+        if (expandToPass4 && !m_ptrScanner.frontier3.empty()) {
+            prepareNextPassTargets(m_ptrScanner.frontier3);
+            buildStaticModuleRegions(m_ptrScanner.regions, m_ptrScanner.totalBytes);
+            m_ptrScanner.regionIdx = 0;
+            m_ptrScanner.regionOffset = 0;
+            m_ptrScanner.bytesScanned = 0;
+            m_ptrScanner.phase = PointerScannerState::Phase::Pass4;
+            m_ptrScanner.statusMessage = "Seviye 4 statik kökler (EXE/DLL) taranıyor...";
+            return;
+        }
+
+        beginPointerStabilityVerify();
+        return;
+    }
+
+    // Pass 4: Yalnizca ana modul ve oyun DLL statik bolumlerini tara (4 seviyeli zincir)
     while (m_ptrScanner.regionIdx < m_ptrScanner.regions.size()) {
         const auto& reg = m_ptrScanner.regions[m_ptrScanner.regionIdx];
         if (m_ptrScanner.regionOffset >= reg.size) {
@@ -3456,41 +3798,37 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
 
         const size_t remaining = reg.size - m_ptrScanner.regionOffset;
         const size_t chunkLen = std::min(remaining, ScannerState::kChunkSize);
-        m_ptrScanner.chunkBuffer.resize(chunkLen);
-
-        if (memory.ReadBytes(reg.baseAddress + m_ptrScanner.regionOffset, m_ptrScanner.chunkBuffer.data(), chunkLen)) {
-            m_ptrScanner.passMatches.clear();
-            M2BotLogic::FindPointerMatchesInBuffer(
-                reg.baseAddress + m_ptrScanner.regionOffset,
-                m_ptrScanner.chunkBuffer.data(),
-                chunkLen,
-                ptrSize,
-                m_ptrScanner.sortedTargets,
-                maxChainOff,
-                8192,
-                m_ptrScanner.passMatches);
-
-            for (const auto& m : m_ptrScanner.passMatches) {
-                if (!M2BotLogic::IsInsideModule(m.pointerAddress, modBase, modSize)) {
-                    continue;
+        scanChunkOrPagesForMatches(
+            reg.baseAddress + m_ptrScanner.regionOffset,
+            chunkLen,
+            maxChainOff,
+            [&](const M2BotLogic::PointerMatch& m) {
+                uint64_t rva = 0;
+                std::string modName;
+                if (!resolveStaticModulePtr(m.pointerAddress, rva, modName)) {
+                    return;
                 }
                 if (m_ptrScanner.results.size() >= PointerScannerState::kMaxChainResults) {
-                    break;
+                    return;
                 }
-                const size_t f2Idx = m_ptrScanner.targetToFrontierIdx[m.targetIndex];
-                const auto& f2 = m_ptrScanner.frontier2[f2Idx];
+                const size_t f3Idx = m_ptrScanner.targetToFrontierIdx[m.targetIndex];
+                const auto& f3 = m_ptrScanner.frontier3[f3Idx];
+                if (f3.childIndex < 0 || static_cast<size_t>(f3.childIndex) >= m_ptrScanner.frontier2.size()) {
+                    return;
+                }
+                const auto& f2 = m_ptrScanner.frontier2[static_cast<size_t>(f3.childIndex)];
                 if (f2.childIndex < 0 || static_cast<size_t>(f2.childIndex) >= m_ptrScanner.frontier1.size()) {
-                    continue;
+                    return;
                 }
                 const auto& f1 = m_ptrScanner.frontier1[static_cast<size_t>(f2.childIndex)];
 
                 M2BotLogic::PointerChainCandidate cand{};
-                cand.moduleRva = m.pointerAddress - modBase;
-                cand.chainOffsets = { m.offset, f2.offsetToChild };
+                cand.moduleRva = rva;
+                cand.moduleName = std::move(modName);
+                cand.chainOffsets = { m.offset, f3.offsetToChild, f2.offsetToChild };
                 cand.structOffset = f1.offsetToChild;
                 m_ptrScanner.results.push_back(std::move(cand));
-            }
-        }
+            });
 
         m_ptrScanner.regionOffset += chunkLen;
         m_ptrScanner.bytesScanned += chunkLen;
@@ -3520,19 +3858,24 @@ void GameAutomationEngine::ResetTelemetryStabilityStats() noexcept {
 void GameAutomationEngine::ApplyPointerChainAsLocalPlayer(const MemoryManager& memory,
                                                           const M2BotLogic::PointerChainCandidate& cand) {
     const uint64_t prevLp = m_offsets.localPlayer;
+    const std::string prevMod = m_offsets.localPlayerModule;
     const uint64_t prevHpOff = m_offsets.offHP;
     m_offsets.localPlayer = cand.moduleRva;
+    m_offsets.localPlayerModule = cand.moduleName;
     m_offsets.playerChain = cand.chainOffsets;
     if (cand.structOffset != 0) {
         m_offsets.offHP = cand.structOffset;
     }
 
     uint64_t playerBase = cand.resolvedBase;
-    if (playerBase == 0 && m_moduleBase != 0) {
-        memory.ReadPointerChainAddress(m_moduleBase + m_offsets.localPlayer, m_offsets.playerChain, playerBase);
+    const uint64_t rootModBase = cand.moduleName.empty()
+        ? m_moduleBase
+        : memory.GetModuleBaseForName(cand.moduleName);
+    if (playerBase == 0 && rootModBase != 0) {
+        memory.ReadPointerChainAddress(rootModBase + m_offsets.localPlayer, m_offsets.playerChain, playerBase);
     }
 
-    if (prevLp != m_offsets.localPlayer || prevHpOff != m_offsets.offHP) {
+    if (prevLp != m_offsets.localPlayer || prevMod != m_offsets.localPlayerModule || prevHpOff != m_offsets.offHP) {
         m_observedMaxHp = 0;
         if (!m_wizard.autoPipelineActive && m_offsets.offMaxHP != 0 && playerBase != 0) {
             uint8_t hb[8]{};
@@ -3562,28 +3905,34 @@ void GameAutomationEngine::ApplyPointerChainAsLocalPlayer(const MemoryManager& m
         RefreshStructInspector(memory, GetTickCount64(), true);
         CaptureStructSnapshot(memory);
     }
-    AddLog("LocalPlayer + PlayerChain + OffHP atandı: " + Metin2::FormatHex(cand.moduleRva));
+    const std::string srcPrefix = cand.moduleName.empty() ? std::string() : (cand.moduleName + "+");
+    AddLog("LocalPlayer + PlayerChain + OffHP atandı: " + srcPrefix + Metin2::FormatHex(cand.moduleRva));
 }
 
 void GameAutomationEngine::ApplyPointerChainAsTargetVid(const M2BotLogic::PointerChainCandidate& cand) {
     m_offsets.targetVIDOffset = cand.moduleRva;
+    m_offsets.targetVIDModule = cand.moduleName;
     m_offsets.targetVIDChain = cand.chainOffsets;
     if (cand.structOffset != 0) {
         m_offsets.targetVIDChain.push_back(cand.structOffset);
     }
     SyncOffsetBuffersFromConfig();
-    AddLog("TargetVIDOffset atandı: " + Metin2::FormatHex(cand.moduleRva));
+    AddLog("TargetVIDOffset atandı: " + (cand.moduleName.empty() ? std::string() : (cand.moduleName + "+")) + Metin2::FormatHex(cand.moduleRva));
 }
 
 void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& memory,
                                                          const M2BotLogic::PointerChainCandidate& cand) {
     uint64_t resolved = cand.resolvedBase;
-    if (resolved == 0 && m_moduleBase != 0) {
-        memory.ReadPointerChainAddress(m_moduleBase + cand.moduleRva, cand.chainOffsets, resolved);
+    const uint64_t rootModBase = cand.moduleName.empty()
+        ? m_moduleBase
+        : memory.GetModuleBaseForName(cand.moduleName);
+    if (resolved == 0 && rootModBase != 0) {
+        memory.ReadPointerChainAddress(rootModBase + cand.moduleRva, cand.chainOffsets, resolved);
     }
 
     if (resolved != 0 && m_playerBaseAddress != 0 && resolved == m_playerBaseAddress) {
         m_offsets.coordBase = 0;
+        m_offsets.coordBaseModule.clear();
         m_offsets.coordChain.clear();
         m_coordBaseAddress = 0;
         m_offsets.offPosX = cand.structOffset;
@@ -3592,11 +3941,12 @@ void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& mem
                Metin2::FormatHex(m_offsets.offPosX) + ", OffPosY=" + Metin2::FormatHex(m_offsets.offPosY));
     } else {
         m_offsets.coordBase = cand.moduleRva;
+        m_offsets.coordBaseModule = cand.moduleName;
         m_offsets.coordChain = cand.chainOffsets;
         m_offsets.offPosX = cand.structOffset;
         m_offsets.offPosY = cand.structOffset + 4ULL;
         m_coordBaseAddress = resolved;
-        AddLog("CoordBase + OffPosX/Y atandı: " + Metin2::FormatHex(cand.moduleRva) +
+        AddLog("CoordBase + OffPosX/Y atandı: " + (cand.moduleName.empty() ? std::string() : (cand.moduleName + "+")) + Metin2::FormatHex(cand.moduleRva) +
                " (+X=" + Metin2::FormatHex(m_offsets.offPosX) + ")");
     }
     ResetTelemetryStabilityStats();
@@ -3606,12 +3956,16 @@ void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& mem
 void GameAutomationEngine::ApplyPointerChainAsManaBase(const MemoryManager& memory,
                                                          const M2BotLogic::PointerChainCandidate& cand) {
     uint64_t resolved = cand.resolvedBase;
-    if (resolved == 0 && m_moduleBase != 0) {
-        memory.ReadPointerChainAddress(m_moduleBase + cand.moduleRva, cand.chainOffsets, resolved);
+    const uint64_t rootModBase = cand.moduleName.empty()
+        ? m_moduleBase
+        : memory.GetModuleBaseForName(cand.moduleName);
+    if (resolved == 0 && rootModBase != 0) {
+        memory.ReadPointerChainAddress(rootModBase + cand.moduleRva, cand.chainOffsets, resolved);
     }
 
     if (resolved != 0 && m_playerBaseAddress != 0 && resolved == m_playerBaseAddress) {
         m_offsets.manaBase = 0;
+        m_offsets.manaBaseModule.clear();
         m_offsets.manaChain.clear();
         m_manaBaseAddress = 0;
         if (cand.structOffset != 0) {
@@ -3620,12 +3974,13 @@ void GameAutomationEngine::ApplyPointerChainAsManaBase(const MemoryManager& memo
         AddLog("SP (OffMP) LocalPlayer içinde bulundu: " + Metin2::FormatHex(m_offsets.offMP));
     } else {
         m_offsets.manaBase = cand.moduleRva;
+        m_offsets.manaBaseModule = cand.moduleName;
         m_offsets.manaChain = cand.chainOffsets;
         if (cand.structOffset != 0) {
             m_offsets.offMP = cand.structOffset;
         }
         m_manaBaseAddress = resolved;
-        AddLog("ManaBase + OffMP atandı: " + Metin2::FormatHex(cand.moduleRva) +
+        AddLog("ManaBase + OffMP atandı: " + (cand.moduleName.empty() ? std::string() : (cand.moduleName + "+")) + Metin2::FormatHex(cand.moduleRva) +
                " (+SP=" + Metin2::FormatHex(m_offsets.offMP) + ")");
     }
     m_observedMaxMp = 0;
@@ -3852,12 +4207,22 @@ void GameAutomationEngine::StartEntityListScan(const MemoryManager& memory) {
     }
 
     if (m_playerBaseAddress == 0 && m_offsets.localPlayer != 0) {
-        memory.ReadPointerChainAddress(
-            modBase + m_offsets.localPlayer, m_offsets.playerChain, m_playerBaseAddress);
+        const uint64_t lpModBase = m_offsets.localPlayerModule.empty()
+            ? modBase
+            : memory.GetModuleBaseForName(m_offsets.localPlayerModule);
+        if (lpModBase != 0) {
+            memory.ReadPointerChainAddress(
+                lpModBase + m_offsets.localPlayer, m_offsets.playerChain, m_playerBaseAddress);
+        }
     }
     if (m_coordBaseAddress == 0 && m_offsets.coordBase != 0) {
-        memory.ReadPointerChainAddress(
-            modBase + m_offsets.coordBase, m_offsets.coordChain, m_coordBaseAddress);
+        const uint64_t cbModBase = m_offsets.coordBaseModule.empty()
+            ? modBase
+            : memory.GetModuleBaseForName(m_offsets.coordBaseModule);
+        if (cbModBase != 0) {
+            memory.ReadPointerChainAddress(
+                cbModBase + m_offsets.coordBase, m_offsets.coordChain, m_coordBaseAddress);
+        }
     }
 
     m_elFinder.results.clear();
@@ -4415,19 +4780,33 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
         if (ImGui::CollapsingHeader(s2Title, ImGuiTreeNodeFlags_DefaultOpen)) {
             if (m_wizard.selectedHpAddress != 0) {
                 ImGui::Text("Seçili HP Adresi: 0x%llX", static_cast<unsigned long long>(m_wizard.selectedHpAddress));
+                ImGui::SameLine();
+                if (!m_wizard.hpProbeReadable) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.50f, 0.25f, 1.0f), "[Okunamıyor / Geçersiz!]");
+                } else if (m_wizard.hpProbeVolatile) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.25f, 1.0f),
+                                       "[Canlı: %u - UYARI: Kendi kendine sıçrıyor/oynak!]",
+                                       m_wizard.hpProbeLiveVal);
+                } else {
+                    ImGui::TextColored(ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
+                                       "[Canlı: %u - Sabit]",
+                                       m_wizard.hpProbeLiveVal);
+                }
             } else {
                 ImGui::TextDisabled("Adım 1'den bir HP adresi seçin (veya elle girin).");
             }
 
-            const char* depthItems[] = { "1 Seviye", "2 Seviye", "3 Seviye" };
-            int depthIdx = std::clamp(m_ptrScanner.maxDepth - 1, 0, 2);
+            const char* depthItems[] = { "1 Seviye", "2 Seviye", "3 Seviye", "4 Seviye" };
+            int depthIdx = std::clamp(m_ptrScanner.maxDepth - 1, 0, 3);
             ImGui::PushItemWidth(115.0f);
             ImGui::InputText("Hedef Adres##WizPtr", m_ptrScanner.targetAddressInput, sizeof(m_ptrScanner.targetAddressInput));
             ImGui::SameLine();
-            if (ImGui::Combo("Seviye##WizDepth", &depthIdx, depthItems, 3)) {
+            if (ImGui::Combo("Seviye##WizDepth", &depthIdx, depthItems, 4)) {
                 m_ptrScanner.maxDepth = depthIdx + 1;
             }
             ImGui::PopItemWidth();
+            ImGui::SameLine();
+            ImGui::Checkbox("DLL Kökleri##WizDll", &m_ptrScanner.includeGameDlls);
 
             if (m_ptrScanner.scanning) {
                 if (m_ptrScanner.phase == PointerScannerState::Phase::VerifyStability) {
@@ -4466,11 +4845,26 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 ImGui::PopTextWrapPos();
             }
 
+            size_t wizStablePtrs = 0;
+            for (const auto& r : m_ptrScanner.results) {
+                if (r.verified && r.baseStable && r.valueStable) {
+                    ++wizStablePtrs;
+                }
+            }
+            if (!m_ptrScanner.scanning && (wizStablePtrs == 0 || m_wizard.hpProbeVolatile)) {
+                if (ImGui::SmallButton("Alternatif: Yürüyerek X/Y ile LocalPlayer Bul##WizWalkRescue")) {
+                    m_coordScan.showWalkFinder = true;
+                    StartCoordPairFirstScan(memory);
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("(Şifreli/oynak HP'de X/Y sabittir)");
+            }
+
             if (!m_ptrScanner.results.empty()) {
                 if (ImGui::BeginTable("WizPtrTable", 4,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                         ImVec2(0.0f, 108.0f))) {
-                    ImGui::TableSetupColumn("RVA", ImGuiTableColumnFlags_WidthFixed, 74.0f);
+                    ImGui::TableSetupColumn("RVA", ImGuiTableColumnFlags_WidthFixed, 92.0f);
                     ImGui::TableSetupColumn("Zincir [Durum]", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableSetupColumn("OffHP", ImGuiTableColumnFlags_WidthFixed, 54.0f);
                     ImGui::TableSetupColumn("İşlem", ImGuiTableColumnFlags_WidthFixed, 76.0f);
@@ -4482,6 +4876,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         const bool isAssignedLp =
                             (m_offsets.localPlayer != 0 &&
                              m_offsets.localPlayer == res.moduleRva &&
+                             m_offsets.localPlayerModule == res.moduleName &&
                              m_offsets.playerChain == res.chainOffsets &&
                              (res.structOffset == 0 || m_offsets.offHP == res.structOffset));
                         const bool isFullyStable = (res.verified && res.baseStable && res.valueStable);
@@ -4489,12 +4884,14 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::PushID(30000 + static_cast<int>(i));
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
-                        ImGui::TextColored(
-                            isFullyStable
-                                ? (res.hasCoordPair ? ImVec4(0.32f, 0.95f, 0.50f, 1.0f) : ImVec4(0.45f, 0.85f, 0.95f, 1.0f))
-                                : (res.verified ? ImVec4(1.0f, 0.72f, 0.25f, 1.0f) : ImVec4(0.68f, 0.68f, 0.68f, 1.0f)),
-                            "0x%llX",
-                            static_cast<unsigned long long>(res.moduleRva));
+                        const ImVec4 col = isFullyStable
+                            ? (res.hasCoordPair ? ImVec4(0.32f, 0.95f, 0.50f, 1.0f) : ImVec4(0.45f, 0.85f, 0.95f, 1.0f))
+                            : (res.verified ? ImVec4(1.0f, 0.72f, 0.25f, 1.0f) : ImVec4(0.68f, 0.68f, 0.68f, 1.0f));
+                        if (res.moduleName.empty()) {
+                            ImGui::TextColored(col, "0x%llX", static_cast<unsigned long long>(res.moduleRva));
+                        } else {
+                            ImGui::TextColored(col, "%s+0x%llX", res.moduleName.c_str(), static_cast<unsigned long long>(res.moduleRva));
+                        }
                         ImGui::TableSetColumnIndex(1);
                         const std::string chainStr = Metin2::FormatPointerChain(res.chainOffsets);
                         const char* baseTag = chainStr.empty() ? "(Doğrudan)" : chainStr.c_str();
@@ -5207,6 +5604,9 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
 
             ImGui::TableSetColumnIndex(3);
             if (ImGui::SmallButton("Ptr")) {
+                m_wizard.selectedHpAddress = cand.address;
+                m_offsets.hpValueType = M2BotLogic::ScanValueTypeToHpEncoding(dispType);
+                SyncOffsetBuffersFromConfig();
                 StartPointerScan(memory, cand.address, 0);
             }
             ImGui::SameLine();
@@ -5220,11 +5620,13 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
                 ImGui::SameLine();
                 if (ImGui::SmallButton("LP")) {
                     m_offsets.localPlayer = cand.moduleRva;
+                    m_offsets.localPlayerModule.clear();
                     SyncOffsetBuffersFromConfig();
                 }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("TV")) {
                     m_offsets.targetVIDOffset = cand.moduleRva;
+                    m_offsets.targetVIDModule.clear();
                     m_offsets.targetVIDChain.clear();
                     SyncOffsetBuffersFromConfig();
                 }
@@ -5238,15 +5640,17 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
 
     // 2. Bagimsiz Pointer Tarayici
     ImGui::Text("Pointer Zinciri Tarayıcı (TargetVID / LocalPlayer)");
-    const char* depthItems[] = { "1 Seviye", "2 Seviye", "3 Seviye" };
-    int depthIdx = std::clamp(m_ptrScanner.maxDepth - 1, 0, 2);
+    const char* depthItems[] = { "1 Seviye", "2 Seviye", "3 Seviye", "4 Seviye" };
+    int depthIdx = std::clamp(m_ptrScanner.maxDepth - 1, 0, 3);
     ImGui::PushItemWidth(120.0f);
     ImGui::InputText("Hedef##AdvPtrAddr", m_ptrScanner.targetAddressInput, sizeof(m_ptrScanner.targetAddressInput));
     ImGui::SameLine();
-    if (ImGui::Combo("Derinlik##AdvDepth", &depthIdx, depthItems, 3)) {
+    if (ImGui::Combo("Derinlik##AdvDepth", &depthIdx, depthItems, 4)) {
         m_ptrScanner.maxDepth = depthIdx + 1;
     }
     ImGui::PopItemWidth();
+    ImGui::SameLine();
+    ImGui::Checkbox("DLL Kökleri##AdvDll", &m_ptrScanner.includeGameDlls);
 
     if (!m_ptrScanner.scanning) {
         if (ImGui::Button("Pointer Tara##Adv")) {
@@ -5268,7 +5672,7 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
     if (ImGui::BeginTable("AdvPtrResultsTable", 4,
             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
             ImVec2(0.0f, 0.0f))) {
-        ImGui::TableSetupColumn("RVA", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+        ImGui::TableSetupColumn("RVA", ImGuiTableColumnFlags_WidthFixed, 92.0f);
         ImGui::TableSetupColumn("Zincir", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Ofset", ImGuiTableColumnFlags_WidthFixed, 56.0f);
         ImGui::TableSetupColumn("Ata", ImGuiTableColumnFlags_WidthFixed, 154.0f);
@@ -5280,7 +5684,11 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
             ImGui::PushID(60000 + static_cast<int>(i));
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ImGui::Text("0x%llX", static_cast<unsigned long long>(r.moduleRva));
+            if (r.moduleName.empty()) {
+                ImGui::Text("0x%llX", static_cast<unsigned long long>(r.moduleRva));
+            } else {
+                ImGui::Text("%s+0x%llX", r.moduleName.c_str(), static_cast<unsigned long long>(r.moduleRva));
+            }
             ImGui::TableSetColumnIndex(1);
             const std::string cStr = Metin2::FormatPointerChain(r.chainOffsets);
             const bool isFullyStable = (r.verified && r.baseStable && r.valueStable);

@@ -2298,7 +2298,12 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             }
         }
         if (!cappedAtInitial) {
-            score -= 400;
+            const bool slightRegenAbove = isIntType
+                ? (t.maxU32 <= t.initialU32 + std::max(t.initialU32 / 100u, 10u))
+                : (isF64Type
+                    ? (t.maxF64 <= t.initialF64 + std::max(t.initialF64 * 0.01, 10.0))
+                    : (t.maxF32 <= t.initialF32 + std::max(t.initialF32 * 0.01f, 10.0f)));
+            score -= slightRegenAbove ? 80 : 400;
             const bool roseFarAbove = isIntType
                 ? (t.maxU32 > t.initialU32 + std::max(t.initialU32 / 10u, 50u))
                 : (isF64Type
@@ -2429,14 +2434,20 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
             : (item.track.initialF32 > item.track.minF32 &&
                (item.track.initialF32 - item.track.minF32) >=
                    std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f)));
-    // Kardeş MaxHP veya yenilenme yokken surekli asagi sayan zamanlayicilari (decreaseCount >= 5, increaseCount == 0) ele
+    // Kardeş MaxHP veya yenilenme yokken surekli asagi sayan zamanlayicilari (decreaseCount >= 8, increaseCount == 0)
+    // veya toplam dususu < %1 olan ufak arka plan titremelerini ele; gercek 1..7 mob vurusunu koru!
     const bool looksLikeDownCounter =
-        (item.siblingMaxHpAddress == 0 && item.track.increaseCount == 0 && item.track.decreaseCount >= 5u);
+        (item.siblingMaxHpAddress == 0 && item.track.increaseCount == 0 && item.track.decreaseCount >= 8u);
+    const bool multiTickTinyJitter = isIntType &&
+        (item.siblingMaxHpAddress == 0 && item.track.increaseCount == 0 && item.track.decreaseCount >= 2u &&
+         item.track.initialU32 >= 200u &&
+         (item.track.initialU32 - item.track.minU32) < std::max<uint32_t>(item.track.initialU32 / 100u, 15u));
     return !item.track.eliminated &&
            !droppedToTiny &&
            aligned32 &&
            !roseFarAbove &&
            !looksLikeDownCounter &&
+           !multiTickTinyJitter &&
            item.track.decreaseCount >= 1 &&
            item.track.increaseCount <= (item.track.decreaseCount + 1u) &&
            droppedSignificant &&

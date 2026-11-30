@@ -308,7 +308,7 @@ private:
     };
 
     struct OffsetWizardState {
-        static constexpr size_t kMaxAutoWatchTracks = 250000;
+        static constexpr size_t kMaxAutoWatchTracks = 500000;
 
         uint64_t selectedHpAddress = 0;
         uint64_t autoMaxHpAddress = 0;

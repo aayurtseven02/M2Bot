@@ -1696,14 +1696,68 @@ void TestNoIdleFalseLockOrBogusMaxHpSp() {
             assert(!M2BotLogic::ShouldAutoLockHpCandidate(r));
         }
 
-        // Continuous down-counter (5 drops, 0 regen, 0 sibling) must also fail ShouldCommitAutoHpFallback
-        for (int s = 0; s < 3; ++s) {
+        // Tiny 2-tick jitter (2908 -> 2907 -> 2906, no sibling) must fail both auto-lock and fallback
+        assert(!M2BotLogic::ShouldCommitAutoHpFallback(ranked[0].track.address == 0x30001000ULL ? ranked[0] : ranked[1]));
+
+        // 5 real combat hits without sibling or regen (2908 -> 2650 -> ... -> 1650) MUST still qualify for fallback!
+        M2BotLogic::ScanCandidate cCombat5{};
+        cCombat5.address = 0x30003000ULL;
+        cCombat5.rawUInt32 = 2908u;
+        cCombat5.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tCombat5 = M2BotLogic::MakeAutoHpTrack(cCombat5);
+        for (int s = 1; s <= 5; ++s) {
+            M2BotLogic::UpdateAutoHpTrackSample(tCombat5, 2908u - static_cast<uint32_t>(s * 250), 0.0f);
+        }
+        const auto rankedCombat5 = M2BotLogic::RankAutoHpTracks({ tCombat5 }, 4);
+        assert(rankedCombat5.size() == 1);
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(rankedCombat5[0]));
+
+        // Continuous down-counter (8+ drops, 0 regen, 0 sibling) must fail ShouldCommitAutoHpFallback
+        for (int s = 0; s < 6; ++s) {
             M2BotLogic::UpdateAutoHpTrackSample(tDown, 2820u - static_cast<uint32_t>(s * 30), 0.0f);
         }
         const auto rankedTimer = M2BotLogic::RankAutoHpTracks({ tDown }, 4);
         assert(rankedTimer.size() == 1);
         assert(!M2BotLogic::ShouldAutoLockHpCandidate(rankedTimer[0]));
         assert(!M2BotLogic::ShouldCommitAutoHpFallback(rankedTimer[0]));
+    }
+
+    // 3. Natural HP regen before combat hit (2908 -> 2909 -> 2910 -> 2650 -> 2400) and truncated Float32 (2908.7f)
+    {
+        M2BotLogic::ScanCandidate cRegenHit{};
+        cRegenHit.address = 0x30004000ULL;
+        cRegenHit.rawUInt32 = 2908u;
+        cRegenHit.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tRegenHit = M2BotLogic::MakeAutoHpTrack(cRegenHit);
+        M2BotLogic::UpdateAutoHpTrackSample(tRegenHit, 2909u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tRegenHit, 2910u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tRegenHit, 2650u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tRegenHit, 2400u, 0.0f);
+        const auto rankedRegen = M2BotLogic::RankAutoHpTracks({ tRegenHit }, 4);
+        assert(rankedRegen.size() == 1);
+        assert(rankedRegen[0].score >= 700);
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(rankedRegen[0]));
+
+        // Float32 2908.7f (displayed truncated as 2908) must be captured when tolerance is 0.99f
+        const float hpFloat = 2908.7f;
+        std::vector<uint8_t> fbuf(16, 0);
+        std::memcpy(fbuf.data() + 4, &hpFloat, 4);
+        std::vector<M2BotLogic::ScanCandidate> fcands;
+        M2BotLogic::ScanBufferForCandidates(
+            0x40000000ULL,
+            fbuf.data(),
+            fbuf.size(),
+            M2BotLogic::ScanValueType::AutoAll,
+            2908u,
+            2908.0f,
+            0.99f,
+            0ULL,
+            0ULL,
+            64u,
+            fcands,
+            true,
+            true);
+        assert(!fcands.empty());
     }
 }
 

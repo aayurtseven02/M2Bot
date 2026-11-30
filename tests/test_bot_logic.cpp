@@ -444,6 +444,135 @@ void TestAdvancedCombatRecoveryAndMapLogic() {
     assert(std::abs(nx - 300.0f) < 0.01f && std::abs(ny) < 0.01f);
 }
 
+void TestBeginnerOffsetDiscoveryTools() {
+    // 1. EntityListChain INI roundtrip
+    {
+        Metin2::OffsetConfig cfg;
+        cfg.entityListBase = 0x1A2B3CULL;
+        cfg.entityListChain = { 0x18ULL, 0x20ULL };
+        const auto tempFile = (std::filesystem::temp_directory_path() / "m2bot_test_elchain.ini").string();
+        assert(Metin2::SaveOffsetsIni(tempFile, cfg));
+        Metin2::OffsetConfig parsed;
+        std::string err;
+        assert(Metin2::LoadOffsetsIni(tempFile, parsed, &err));
+        std::filesystem::remove(tempFile);
+        assert(parsed.entityListBase == 0x1A2B3CULL);
+        assert(parsed.entityListChain.size() == 2);
+        assert(parsed.entityListChain[0] == 0x18ULL && parsed.entityListChain[1] == 0x20ULL);
+    }
+
+    // 2. ScanBufferUnknownDiff (Decreased / Increased / Changed for UInt32 & Float32)
+    {
+        std::vector<uint8_t> prev(32, 0);
+        std::vector<uint8_t> curr(32, 0);
+        const uint32_t hpBefore = 8000, hpAfter = 7650;
+        const float xBefore = 1200.0f, xAfter = 1480.0f;
+        const uint32_t unchanged = 42;
+        std::memcpy(prev.data() + 0x04, &hpBefore, 4);
+        std::memcpy(curr.data() + 0x04, &hpAfter, 4);
+        std::memcpy(prev.data() + 0x0C, &unchanged, 4);
+        std::memcpy(curr.data() + 0x0C, &unchanged, 4);
+        std::memcpy(prev.data() + 0x14, &xBefore, 4);
+        std::memcpy(curr.data() + 0x14, &xAfter, 4);
+
+        std::vector<M2BotLogic::ScanCandidate> decCands;
+        M2BotLogic::ScanBufferUnknownDiff(
+            0x401000ULL, prev.data(), curr.data(), prev.size(),
+            M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::Decreased,
+            0, 0.0f, 0.0f, 0x400000ULL, 0x10000u, 100, decCands);
+        assert(decCands.size() == 1);
+        assert(decCands[0].address == 0x401004ULL);
+        assert(decCands[0].isModuleStatic && decCands[0].moduleRva == 0x1004ULL);
+        assert(decCands[0].rawUInt32 == hpAfter);
+
+        std::vector<M2BotLogic::ScanCandidate> incFloatCands;
+        M2BotLogic::ScanBufferUnknownDiff(
+            0x20000000ULL, prev.data(), curr.data(), prev.size(),
+            M2BotLogic::ScanValueType::Float32, M2BotLogic::ScanCompareMode::Increased,
+            0, 0.0f, 0.0f, 0x400000ULL, 0x10000u, 100, incFloatCands);
+        bool foundX = false;
+        for (const auto& c : incFloatCands) {
+            if (c.address == 0x20000014ULL) {
+                foundX = true;
+                assert(std::abs(c.rawFloat - xAfter) < 0.01f);
+            }
+        }
+        assert(foundX);
+    }
+
+    // 3. FindPointerMatchesInBuffer (x86 4-byte & x64 8-byte reverse BFS step)
+    {
+        // 32-bit pointers: target at 0x12340118 -> pointer value 0x12340000 gives offset 0x118
+        std::vector<uint8_t> buf32(32, 0);
+        const uint32_t ptrValid = 0x12340000u;
+        const uint32_t ptrTooFar = 0x12300000u;
+        const uint32_t ptrNull = 0x00001000u;
+        std::memcpy(buf32.data() + 0x04, &ptrNull, 4);
+        std::memcpy(buf32.data() + 0x08, &ptrTooFar, 4);
+        std::memcpy(buf32.data() + 0x10, &ptrValid, 4);
+
+        const std::vector<uint64_t> targets = { 0x12340118ULL, 0x12340200ULL };
+        std::vector<M2BotLogic::PointerMatch> matches32;
+        M2BotLogic::FindPointerMatchesInBuffer(
+            0x00500000ULL, buf32.data(), buf32.size(), 4, targets, 0x400ULL, 64, matches32);
+        assert(matches32.size() == 2);
+        assert(matches32[0].pointerAddress == 0x00500010ULL && matches32[0].offset == 0x118ULL);
+        assert(matches32[1].pointerAddress == 0x00500010ULL && matches32[1].offset == 0x200ULL);
+
+        // 64-bit pointers
+        std::vector<uint8_t> buf64(32, 0);
+        const uint64_t ptr64 = 0x7FF610000000ULL;
+        std::memcpy(buf64.data() + 0x08, &ptr64, 8);
+        const std::vector<uint64_t> targets64 = { 0x7FF610000380ULL };
+        std::vector<M2BotLogic::PointerMatch> matches64;
+        M2BotLogic::FindPointerMatchesInBuffer(
+            0x7FF700100000ULL, buf64.data(), buf64.size(), 8, targets64, 0x400ULL, 64, matches64);
+        assert(matches64.size() == 1);
+        assert(matches64[0].pointerAddress == 0x7FF700100008ULL && matches64[0].offset == 0x380ULL);
+    }
+
+    // 4. ComputePointerChainComplexityScore ordering
+    {
+        M2BotLogic::PointerChainCandidate directVerified{ 0x1234, {}, 0x100, 0x5000, 5000, 0.f, true };
+        M2BotLogic::PointerChainCandidate deepVerified{ 0x2234, { 0x10, 0x20 }, 0x80, 0x5000, 5000, 0.f, true };
+        M2BotLogic::PointerChainCandidate directUnverified{ 0x3234, {}, 0x40, 0, 0, 0.f, false };
+        assert(M2BotLogic::ComputePointerChainComplexityScore(directVerified) <
+               M2BotLogic::ComputePointerChainComplexityScore(deepVerified));
+        assert(M2BotLogic::ComputePointerChainComplexityScore(deepVerified) <
+               M2BotLogic::ComputePointerChainComplexityScore(directUnverified));
+    }
+
+    // 5. DecodeStructRows with snapshot diffing (detecting walking X/Y coord change)
+    {
+        std::vector<uint8_t> snap(64, 0);
+        std::vector<uint8_t> live(64, 0);
+        const uint32_t hp = 6000;
+        const float x0 = 42000.0f, x1 = 42350.0f;
+        const float tinyNoise0 = 1.0f, tinyNoise1 = 1.5f;
+        std::memcpy(snap.data() + 0x08, &hp, 4);
+        std::memcpy(live.data() + 0x08, &hp, 4);
+        std::memcpy(snap.data() + 0x10, &x0, 4);
+        std::memcpy(live.data() + 0x10, &x1, 4);
+        std::memcpy(snap.data() + 0x18, &tinyNoise0, 4);
+        std::memcpy(live.data() + 0x18, &tinyNoise1, 4);
+
+        const auto rows = M2BotLogic::DecodeStructRows(live.data(), live.size(), snap.data(), snap.size());
+        assert(rows.size() == 16);
+        assert(!rows[2].changedFromSnapshot);
+        assert(rows[4].changedFromSnapshot && rows[4].looksLikeCoordChange);
+        assert(rows[6].changedFromSnapshot && !rows[6].looksLikeCoordChange);
+    }
+
+    // 6. IsPlausibleEntityRecord filtering for EntityListBase auto-finder
+    {
+        assert(M2BotLogic::IsPlausibleEntityRecord(4500, 5000, 12345, true, 42100.f, 38100.f, 42000.f, 38000.f, 50000.f));
+        assert(!M2BotLogic::IsPlausibleEntityRecord(0, 5000, 12345, true, 42100.f, 38100.f, 42000.f, 38000.f, 50000.f));
+        assert(!M2BotLogic::IsPlausibleEntityRecord(4500, 5000, 0, true, 42100.f, 38100.f, 42000.f, 38000.f, 50000.f));
+        assert(!M2BotLogic::IsPlausibleEntityRecord(4500, 5000, 12345, true, 142100.f, 38100.f, 42000.f, 38000.f, 50000.f));
+        assert(!M2BotLogic::IsPlausibleEntityRecord(20000, 5000, 12345, true, 42100.f, 38100.f, 42000.f, 38000.f, 50000.f));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -453,6 +582,7 @@ int main() {
     TestEntityFilteringAndSliceLayout();
     TestClientProfilesAndScannerLogic();
     TestAdvancedCombatRecoveryAndMapLogic();
+    TestBeginnerOffsetDiscoveryTools();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

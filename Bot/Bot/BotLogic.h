@@ -664,6 +664,43 @@ struct StructInspectRow {
     uint64_t offset = 0;
     uint32_t u32Value = 0;
     float f32Value = 0.0f;
+    uint32_t prevU32Value = 0;
+    float prevF32Value = 0.0f;
+    bool hasSnapshot = false;
+    bool changedFromSnapshot = false;
+    bool looksLikeCoordChange = false;
+};
+
+struct PointerMatch {
+    uint64_t pointerAddress = 0;
+    uint64_t pointedBase = 0;
+    size_t targetIndex = 0;
+    uint64_t offset = 0;
+};
+
+struct PointerFrontierNode {
+    uint64_t ptrAddress = 0;
+    uint64_t offsetToChild = 0;
+    int32_t childIndex = -1;
+};
+
+struct PointerChainCandidate {
+    uint64_t moduleRva = 0;
+    std::vector<uint64_t> chainOffsets;
+    uint64_t structOffset = 0;
+    uint64_t resolvedBase = 0;
+    uint32_t liveUInt32 = 0;
+    float liveFloat = 0.0f;
+    bool verified = false;
+};
+
+struct EntityListCandidate {
+    uint64_t moduleRva = 0;
+    std::vector<uint64_t> chainOffsets;
+    uint64_t listAddress = 0;
+    bool containsPlayer = false;
+    int validEntityCount = 0;
+    float nearestEntityDist = 0.0f;
 };
 
 inline bool IsInsideModule(uint64_t address, uint64_t moduleBase, uint32_t moduleSize) noexcept {
@@ -766,7 +803,154 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
     }
 }
 
-inline std::vector<StructInspectRow> DecodeStructRows(const uint8_t* data, size_t size) {
+inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
+                                  const uint8_t* prevData,
+                                  const uint8_t* currData,
+                                  size_t size,
+                                  ScanValueType type,
+                                  ScanCompareMode mode,
+                                  uint32_t targetU32,
+                                  float targetF32,
+                                  float floatTolerance,
+                                  uint64_t moduleBase,
+                                  uint32_t moduleSize,
+                                  size_t maxCandidates,
+                                  std::vector<ScanCandidate>& outCandidates) {
+    if (!prevData || !currData || size < 4 || outCandidates.size() >= maxCandidates) {
+        return;
+    }
+
+    const size_t limit = size - 3;
+    for (size_t off = 0; off < limit; off += 4) {
+        uint32_t prevU32 = 0;
+        uint32_t currU32 = 0;
+        float prevF32 = 0.0f;
+        float currF32 = 0.0f;
+        std::memcpy(&prevU32, prevData + off, sizeof(prevU32));
+        std::memcpy(&currU32, currData + off, sizeof(currU32));
+        std::memcpy(&prevF32, prevData + off, sizeof(prevF32));
+        std::memcpy(&currF32, currData + off, sizeof(currF32));
+
+        ScanCandidate prevDummy{};
+        prevDummy.rawUInt32 = prevU32;
+        prevDummy.rawFloat = prevF32;
+
+        if (!EvaluateScanCandidate(
+                prevDummy, type, mode, currU32, currF32, targetU32, targetF32, floatTolerance)) {
+            continue;
+        }
+
+        const uint64_t addr = bufferBaseAddress + off;
+        const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
+
+        ScanCandidate cand{};
+        cand.address = addr;
+        cand.rawUInt32 = currU32;
+        cand.rawFloat = currF32;
+        cand.isModuleStatic = isStatic;
+        cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
+        outCandidates.push_back(cand);
+
+        if (outCandidates.size() >= maxCandidates) {
+            break;
+        }
+    }
+}
+
+inline void FindPointerMatchesInBuffer(uint64_t bufferBaseAddress,
+                                       const uint8_t* data,
+                                       size_t size,
+                                       size_t pointerSize,
+                                       const std::vector<uint64_t>& sortedTargets,
+                                       uint64_t maxOffset,
+                                       size_t maxMatches,
+                                       std::vector<PointerMatch>& outMatches) {
+    if (!data || (pointerSize != 4 && pointerSize != 8) || size < pointerSize ||
+        sortedTargets.empty() || outMatches.size() >= maxMatches) {
+        return;
+    }
+
+    const uint64_t minTarget = sortedTargets.front();
+    const uint64_t maxTarget = sortedTargets.back();
+    const size_t limit = size - pointerSize + 1;
+
+    for (size_t off = 0; off < limit; off += pointerSize) {
+        uint64_t val = 0;
+        if (pointerSize == 4) {
+            uint32_t v32 = 0;
+            std::memcpy(&v32, data + off, sizeof(v32));
+            val = static_cast<uint64_t>(v32);
+        } else {
+            std::memcpy(&val, data + off, sizeof(val));
+        }
+
+        if (val < 0x10000ULL || val > maxTarget) {
+            continue;
+        }
+        if (minTarget >= val && (minTarget - val) > maxOffset) {
+            continue;
+        }
+
+        auto it = std::lower_bound(sortedTargets.begin(), sortedTargets.end(), val);
+        for (; it != sortedTargets.end(); ++it) {
+            const uint64_t diff = *it - val;
+            if (diff > maxOffset) {
+                break;
+            }
+            PointerMatch m{};
+            m.pointerAddress = bufferBaseAddress + off;
+            m.pointedBase = val;
+            m.targetIndex = static_cast<size_t>(it - sortedTargets.begin());
+            m.offset = diff;
+            outMatches.push_back(m);
+            if (outMatches.size() >= maxMatches) {
+                return;
+            }
+        }
+    }
+}
+
+inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& cand) noexcept {
+    uint64_t score = static_cast<uint64_t>(cand.chainOffsets.size()) * 1000000ULL;
+    score += cand.structOffset * 10ULL;
+    for (uint64_t off : cand.chainOffsets) {
+        score += off;
+    }
+    if (!cand.verified) {
+        score += 100000000ULL;
+    }
+    return score;
+}
+
+inline bool IsPlausibleEntityRecord(uint32_t hp,
+                                    uint32_t maxHp,
+                                    uint32_t vid,
+                                    bool checkVid,
+                                    float posX,
+                                    float posY,
+                                    float playerX,
+                                    float playerY,
+                                    float maxWorldDistance) noexcept {
+    if (hp == 0 || hp > 100000000U) {
+        return false;
+    }
+    if (maxHp > 0 && static_cast<uint64_t>(hp) > static_cast<uint64_t>(maxHp) * 2ULL) {
+        return false;
+    }
+    if (checkVid && vid == 0) {
+        return false;
+    }
+    if (!IsValidCoordinate(posX, posY)) {
+        return false;
+    }
+    const float dist = Distance2D(playerX, playerY, posX, posY);
+    return std::isfinite(dist) && dist <= std::max(100.0f, maxWorldDistance);
+}
+
+inline std::vector<StructInspectRow> DecodeStructRows(const uint8_t* data,
+                                                      size_t size,
+                                                      const uint8_t* snapshotData = nullptr,
+                                                      size_t snapshotSize = 0) {
     std::vector<StructInspectRow> rows;
     if (!data || size < 4) {
         return rows;
@@ -777,6 +961,22 @@ inline std::vector<StructInspectRow> DecodeStructRows(const uint8_t* data, size_
         row.offset = static_cast<uint64_t>(off);
         std::memcpy(&row.u32Value, data + off, sizeof(row.u32Value));
         std::memcpy(&row.f32Value, data + off, sizeof(row.f32Value));
+
+        if (snapshotData && off + 4 <= snapshotSize) {
+            row.hasSnapshot = true;
+            std::memcpy(&row.prevU32Value, snapshotData + off, sizeof(row.prevU32Value));
+            std::memcpy(&row.prevF32Value, snapshotData + off, sizeof(row.prevF32Value));
+            row.changedFromSnapshot = (row.u32Value != row.prevU32Value);
+
+            if (row.changedFromSnapshot &&
+                std::isfinite(row.f32Value) &&
+                std::isfinite(row.prevF32Value) &&
+                std::abs(row.f32Value) <= 5000000.0f &&
+                std::abs(row.prevF32Value) <= 5000000.0f) {
+                const float delta = std::abs(row.f32Value - row.prevF32Value);
+                row.looksLikeCoordChange = (delta >= 5.0f && delta <= 50000.0f);
+            }
+        }
         rows.push_back(row);
     }
     return rows;

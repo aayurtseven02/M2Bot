@@ -26,6 +26,7 @@ struct OffsetConfig {
     std::vector<uint64_t> playerChain;
 
     uint64_t entityListBase = 0x0;
+    std::vector<uint64_t> entityListChain;
     uint64_t targetVIDOffset = 0x0;
     std::vector<uint64_t> targetVIDChain;
 
@@ -276,6 +277,7 @@ inline bool SaveOffsetsIni(const std::string& filePath, const OffsetConfig& cfg)
         << "LocalPlayer=" << FormatHex(cfg.localPlayer) << "\n"
         << "PlayerChain=" << FormatPointerChain(cfg.playerChain) << "\n"
         << "EntityListBase=" << FormatHex(cfg.entityListBase) << "\n"
+        << "EntityListChain=" << FormatPointerChain(cfg.entityListChain) << "\n"
         << "TargetVIDOffset=" << FormatHex(cfg.targetVIDOffset) << "\n"
         << "TargetVIDChain=" << FormatPointerChain(cfg.targetVIDChain) << "\n\n"
         << "[EntityOffsets]\n"
@@ -354,6 +356,11 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
             }
         } else if (key == "EntityListBase") {
             if (!parseHexOrWarn(loaded.entityListBase)) return false;
+        } else if (key == "EntityListChain") {
+            if (!ParsePointerChain(val, loaded.entityListChain)) {
+                if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz EntityListChain";
+                return false;
+            }
         } else if (key == "TargetVIDOffset") {
             if (!parseHexOrWarn(loaded.targetVIDOffset)) return false;
         } else if (key == "TargetVIDChain") {

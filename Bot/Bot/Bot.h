@@ -71,6 +71,7 @@ private:
         char localPlayer[32]{};
         char playerChain[128]{};
         char entityListBase[32]{};
+        char entityListChain[128]{};
         char targetVIDOffset[32]{};
         char targetVIDChain[128]{};
         char offHP[32]{};
@@ -94,9 +95,24 @@ private:
         bool filterByType = false;
     };
 
+    struct UnknownSnapshotBlock {
+        uint64_t baseAddress = 0;
+        std::vector<uint8_t> data;
+    };
+
     struct ScannerState {
-        static constexpr size_t kMaxCandidates = 50000;
+        static constexpr size_t kMaxCandidates = 2000000;
         static constexpr size_t kChunkSize = 1024 * 1024; // 1 MB
+        static constexpr size_t kMaxUnknownSnapshotBytes = 256ULL * 1024ULL * 1024ULL;
+        static constexpr size_t kMaxUnknownRegionBytes = 64ULL * 1024ULL * 1024ULL;
+
+        enum class ScanPhase {
+            Idle = 0,
+            ExactFirst = 1,
+            UnknownCapture = 2,
+            UnknownNext = 3,
+            Narrowing = 4
+        };
 
         int valueTypeIdx = 0;
         int compareModeIdx = 0;
@@ -104,9 +120,10 @@ private:
         float floatTolerance = 1.0f;
         bool writableOnly = true;
 
+        ScanPhase phase = ScanPhase::Idle;
         bool scanning = false;
-        bool isFirstScanStep = true;
         bool hasScannedOnce = false;
+        bool hasUnknownSnapshot = false;
         uint32_t targetU32 = 0;
         float targetF32 = 0.0f;
 
@@ -117,20 +134,88 @@ private:
         uint64_t bytesScanned = 0;
         size_t candidateIdx = 0;
 
+        std::vector<UnknownSnapshotBlock> unknownSnapshot;
+        uint64_t unknownSnapshotBytes = 0;
+        size_t unknownBlockIdx = 0;
+        size_t unknownBlockOffset = 0;
+
         std::vector<M2BotLogic::ScanCandidate> candidates;
         std::vector<M2BotLogic::ScanCandidate> nextCandidates;
         std::vector<uint8_t> chunkBuffer;
         M2BotLogic::CooldownTimer liveRefreshTimer;
+        std::string statusMessage;
+
+        void ReleaseUnknownSnapshot() {
+            unknownSnapshot.clear();
+            unknownSnapshot.shrink_to_fit();
+            unknownSnapshotBytes = 0;
+            unknownBlockIdx = 0;
+            unknownBlockOffset = 0;
+            hasUnknownSnapshot = false;
+        }
+    };
+
+    struct PointerScannerState {
+        static constexpr size_t kMaxFrontier1 = 4096;
+        static constexpr size_t kMaxFrontier2 = 16384;
+        static constexpr size_t kMaxChainResults = 200;
+
+        enum class Phase {
+            Idle = 0,
+            Pass1 = 1,
+            Pass2 = 2,
+            Pass3 = 3
+        };
+
+        char targetAddressInput[32] = "";
+        uint64_t targetAddress = 0;
+        int maxStructOffset = 0x1000;
+        int maxChainOffset = 0x400;
+        int maxDepth = 3; // 1, 2 or 3
+        int assignPurpose = 0; // 0 = LocalPlayer + OffHP, 1 = TargetVIDOffset
+
+        Phase phase = Phase::Idle;
+        bool scanning = false;
+        std::vector<MemoryRegion> regions;
+        size_t regionIdx = 0;
+        size_t regionOffset = 0;
+        uint64_t totalBytes = 0;
+        uint64_t bytesScanned = 0;
+
+        std::vector<uint64_t> sortedTargets;
+        std::vector<size_t> targetToFrontierIdx;
+        std::vector<M2BotLogic::PointerFrontierNode> frontier1;
+        std::vector<M2BotLogic::PointerFrontierNode> frontier2;
+        std::vector<M2BotLogic::PointerChainCandidate> results;
+        std::vector<M2BotLogic::PointerMatch> passMatches;
+        std::vector<uint8_t> chunkBuffer;
+        std::string statusMessage;
+    };
+
+    struct EntityListFinderState {
+        bool includeManagerHop = true;
+        bool scanning = false;
+        size_t cursorOffset = 0;
+        std::vector<uint8_t> moduleBuffer;
+        std::vector<M2BotLogic::EntityListCandidate> results;
         std::string statusMessage;
     };
 
     struct StructInspectorState {
         char baseAddressInput[32] = "";
         uint64_t baseAddress = 0;
-        int byteCount = 256;
+        int byteCount = 1024;
+        int filterMode = 0; // 0=Tumu, 1=Degisenler, 2=X/Y Adayi, 3=HP/Max Adayi, 4=Hiz (~1.0)
+        bool hasSnapshot = false;
+        std::vector<uint8_t> snapshotBuffer;
         std::vector<M2BotLogic::StructInspectRow> rows;
         std::vector<uint8_t> buffer;
         M2BotLogic::CooldownTimer refreshTimer;
+        std::string statusMessage;
+    };
+
+    struct OffsetWizardState {
+        uint64_t selectedHpAddress = 0;
         std::string statusMessage;
     };
 
@@ -167,11 +252,25 @@ private:
     bool TeleportPlayerTo(MemoryManager& memory, float worldX, float worldY, const char* reason);
 
     void StartFirstScan(const MemoryManager& memory);
+    void StartUnknownScan(const MemoryManager& memory);
     void StartNextScan();
     void ResetScan();
     void StepValueScan(const MemoryManager& memory, uint64_t nowMs);
     void RefreshTopScanCandidates(const MemoryManager& memory, uint64_t nowMs);
+
+    void StartPointerScan(const MemoryManager& memory, uint64_t targetAddr, int assignPurpose);
+    void ResetPointerScan();
+    void StepPointerScan(const MemoryManager& memory, uint64_t nowMs);
+    void ApplyPointerChainAsLocalPlayer(const MemoryManager& memory,
+                                        const M2BotLogic::PointerChainCandidate& cand);
+    void ApplyPointerChainAsTargetVid(const M2BotLogic::PointerChainCandidate& cand);
+
+    void StartEntityListScan(const MemoryManager& memory);
+    void ResetEntityListScan();
+    void StepEntityListScan(const MemoryManager& memory);
+
     void RefreshStructInspector(const MemoryManager& memory, uint64_t nowMs, bool force);
+    void CaptureStructSnapshot(const MemoryManager& memory);
     bool ParseScannerTargetValue(uint32_t& outU32, float& outF32) const;
 
     static void DispatchKeyDown(HWND hwnd, uint16_t vk, M2BotLogic::InputMethod method);
@@ -188,6 +287,9 @@ private:
                           UiCommands& cmds);
     void RenderRadarTab(MemoryManager& memory);
     void RenderScannerTab(const MemoryManager& memory);
+    void RenderScannerWizardSubTab(const MemoryManager& memory);
+    void RenderScannerAdvancedSubTab(const MemoryManager& memory);
+    void RenderStructInspectorSubTab(const MemoryManager& memory);
     void RenderOffsetsTab(const MemoryManager& memory, UiWindowState& windowState, UiCommands& cmds);
     void RenderLogTab();
 
@@ -232,7 +334,10 @@ private:
     bool m_offsetStatusIsError = false;
 
     ScannerState m_scanner;
+    PointerScannerState m_ptrScanner;
+    EntityListFinderState m_elFinder;
     StructInspectorState m_inspector;
+    OffsetWizardState m_wizard;
     ChatMacroState m_chatMacro;
     MapTeleportState m_mapTeleport;
 };

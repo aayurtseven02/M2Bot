@@ -966,11 +966,37 @@ void TestBeginnerOffsetDiscoveryTools() {
         oneDropNoSib.track.address = 0x50007000ULL;
         oneDropNoSib.track.detectedType = M2BotLogic::ScanValueType::UInt32;
         oneDropNoSib.track.initialU32 = 2782u;
+        oneDropNoSib.track.minU32 = 2781u; // 1-HP jitter only, not a real damage hit
         oneDropNoSib.track.maxU32 = 2782u;
         oneDropNoSib.track.decreaseCount = 1;
         oneDropNoSib.track.increaseCount = 1;
         oneDropNoSib.score = 700;
         assert(!M2BotLogic::ShouldAutoLockHpCandidate(oneDropNoSib));
+
+        // Significant drop + regeneration (2872 -> 2510 -> 2680) without MaxHP sibling SHOULD auto-lock
+        M2BotLogic::ScanCandidate cSingleHitRegen{};
+        cSingleHitRegen.address = 0x50007500ULL;
+        cSingleHitRegen.rawUInt32 = 2872u;
+        cSingleHitRegen.detectedType = M2BotLogic::ScanValueType::UInt32;
+        auto tSingleHitRegen = M2BotLogic::MakeAutoHpTrack(cSingleHitRegen);
+        M2BotLogic::UpdateAutoHpTrackSample(tSingleHitRegen, 2510u, 0.0f);
+        M2BotLogic::UpdateAutoHpTrackSample(tSingleHitRegen, 2680u, 0.0f);
+        const auto singleHitRank = M2BotLogic::RankAutoHpTracks({ tSingleHitRegen }, 4);
+        assert(singleHitRank.size() == 1 && M2BotLogic::ShouldAutoLockHpCandidate(singleHitRank[0]));
+
+        // Manual 2872 -> die (0) narrowing with tight float tolerance (0.05f)
+        M2BotLogic::ScanCandidate deadInt{ 0x50007600ULL, 2872u, 0.0f, 0.0, false, 0, M2BotLogic::ScanValueType::UInt32 };
+        M2BotLogic::ScanCandidate deadU16{ 0x50007610ULL, 2872u, 0.0f, 0.0, false, 0, M2BotLogic::ScanValueType::UInt16 };
+        M2BotLogic::ScanCandidate deadF32{ 0x50007620ULL, 0u, 2872.0f, 0.0, false, 0, M2BotLogic::ScanValueType::Float32 };
+        assert(M2BotLogic::EvaluateScanCandidate(deadInt, M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Exact, 0u, 0.0f, 0u, 0.0f, 0.05f));
+        assert(M2BotLogic::EvaluateScanCandidate(deadU16, M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Exact, 0u, 0.0f, 0u, 0.0f, 0.05f));
+        assert(M2BotLogic::EvaluateScanCandidate(deadF32, M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Exact, 0u, 0.0f, 0u, 0.0f, 0.05f));
+        assert(!M2BotLogic::EvaluateScanCandidate(deadF32, M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Exact, 0u, 0.45f, 0u, 0.0f, 0.05f));
+
+        // Smooth regenerating [SABIT] pointer chain (valueStable=true, valueChanges=4) must still outrank volatile chain
+        M2BotLogic::PointerChainCandidate regenStable{ 0x3000, { 0x10 }, 0x40, 0x9000, 2680, 0.f, true, false, false, true, true, 5, 4 };
+        assert(M2BotLogic::ComputePointerChainComplexityScore(regenStable) <
+               M2BotLogic::ComputePointerChainComplexityScore(volatileVal));
 
         M2BotLogic::AutoHpScoredCandidate u16NoSib{};
         u16NoSib.track.address = 0x50008000ULL;

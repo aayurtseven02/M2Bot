@@ -1182,8 +1182,10 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     if (!cand.hasCoordPair) {
         score += 5000000ULL;
     }
-    if (!cand.valueStable || cand.valueChanges >= 3) {
+    if (!cand.valueStable) {
         score += 25000000ULL;
+    } else if (cand.valueChanges > 0) {
+        score += static_cast<uint64_t>(cand.valueChanges) * 1000ULL;
     }
     if (!cand.baseStable) {
         score += 50000000ULL;
@@ -1754,10 +1756,19 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
         : (isF64Type
             ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.10, 50.0))
             : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
-    // Kardeş MaxHP yoksa tek 1-tick düşüşle kilitlenme (en az 2 düşüş bekle)
+    const bool droppedSignificant = isIntType
+        ? (item.track.initialU32 > item.track.minU32 &&
+           (item.track.initialU32 - item.track.minU32) >= std::max(item.track.initialU32 / 50u, 15u))
+        : (isF64Type
+            ? (item.track.initialF64 > item.track.minF64 &&
+               (item.track.initialF64 - item.track.minF64) >= std::max(item.track.initialF64 * 0.02, 15.0))
+            : (item.track.initialF32 > item.track.minF32 &&
+               (item.track.initialF32 - item.track.minF32) >= std::max(item.track.initialF32 * 0.02f, 15.0f)));
+    // Kardeş MaxHP yoksa tek 1-tick ufak titremeye kilitlenme (en az 2 düşüş VEYA anlamlı düşüş + yenilenme)
     const bool enoughDrops = (item.siblingMaxHpAddress != 0)
         ? (item.track.decreaseCount >= 1 && !exceededMaxHp)
-        : (item.track.decreaseCount >= 2);
+        : (item.track.decreaseCount >= 2 ||
+           (item.track.decreaseCount >= 1 && item.track.increaseCount >= 1 && !exceededMaxHp && droppedSignificant));
     return !item.track.eliminated &&
            !oddUnaligned &&
            !u16NoSibling &&

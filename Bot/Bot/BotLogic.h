@@ -762,6 +762,7 @@ struct PointerChainCandidate {
     bool valueStable = true;
     uint16_t stabilityHits = 0;
     uint16_t valueChanges = 0;
+    std::string moduleName; // Bos = ana .exe modulu, dolu = ikincil oyun DLL'i (or. GameLib.dll)
 };
 
 struct PlayerStructSuggestion {
@@ -1204,6 +1205,9 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     for (uint64_t off : cand.chainOffsets) {
         score += off;
     }
+    if (!cand.moduleName.empty()) {
+        score += 300000ULL;
+    }
     if (!cand.hasSiblingMaxHp) {
         score += 2500000ULL;
     }
@@ -1222,6 +1226,29 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
         score += 100000000ULL;
     }
     return score;
+}
+
+inline bool IsWildHpStepJump(uint64_t prevVal, uint64_t newVal) noexcept {
+    const uint64_t lo = std::min(prevVal, newVal);
+    const uint64_t hi = std::max(prevVal, newVal);
+    if (lo == 0) {
+        return hi > 500000ULL;
+    }
+    return hi > std::max<uint64_t>(lo * 3ULL, lo + 50000ULL);
+}
+
+inline bool ShouldMarkVerifyValueVolatile(uint16_t reversals,
+                                          uint16_t valueChanges,
+                                          bool sawWildJump,
+                                          bool isHpOrSp,
+                                          bool isCoord) noexcept {
+    if (isHpOrSp) {
+        return reversals >= 4u || (reversals >= 3u && sawWildJump);
+    }
+    if (isCoord) {
+        return false;
+    }
+    return valueChanges >= 3u;
 }
 
 inline bool HasValidCoordPairInBuffer(const uint8_t* data, size_t size) noexcept {

@@ -29,6 +29,14 @@ struct MemoryRegion {
     bool isWritable = false;
 };
 
+struct ProcessModuleInfo {
+    std::string name;
+    uint64_t base = 0;
+    uint32_t size = 0;
+    bool isMainModule = false;
+    bool isSystemModule = false;
+};
+
 class MemoryManager {
 public:
     MemoryManager() = default;
@@ -36,6 +44,21 @@ public:
 
     MemoryManager(const MemoryManager&) = delete;
     MemoryManager& operator=(const MemoryManager&) = delete;
+
+    static std::string WideToUtf8(std::wstring_view wide) {
+        if (wide.empty()) {
+            return {};
+        }
+        const int needed = WideCharToMultiByte(
+            CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+        if (needed <= 0) {
+            return {};
+        }
+        std::string utf8(static_cast<size_t>(needed), '\0');
+        WideCharToMultiByte(
+            CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), needed, nullptr, nullptr);
+        return utf8;
+    }
 
     static std::wstring Utf8ToWide(std::string_view utf8) {
         if (utf8.empty()) {
@@ -171,6 +194,7 @@ public:
         }
 
         ReadModuleFingerprint();
+        RefreshModuleList();
 
         m_lastErrorMessage = m_hasWriteAccess
             ? "Baglandi (Okuma/Yazma)"
@@ -187,6 +211,7 @@ public:
         m_moduleBase = 0;
         m_moduleSize = 0;
         m_fingerprint = {};
+        m_cachedModules.clear();
         m_hasWriteAccess = false;
         m_isTarget64Bit = false;
         m_pointerSize = 4;
@@ -202,6 +227,80 @@ public:
 
     uint64_t GetModuleBase() const noexcept { return m_moduleBase; }
     uint32_t GetModuleSize() const noexcept { return m_moduleSize; }
+    const std::vector<ProcessModuleInfo>& GetCachedModules() const noexcept { return m_cachedModules; }
+
+    void RefreshModuleList() {
+        m_cachedModules.clear();
+        if (!m_process || m_pid == 0) {
+            return;
+        }
+        HANDLE snap = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, m_pid);
+            if (snap != INVALID_HANDLE_VALUE) {
+                break;
+            }
+            if (GetLastError() != ERROR_BAD_LENGTH) {
+                return;
+            }
+            Sleep(0);
+        }
+        if (snap == INVALID_HANDLE_VALUE) {
+            return;
+        }
+
+        MODULEENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Module32FirstW(snap, &entry)) {
+            do {
+                const uint64_t base = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.modBaseAddr));
+                const uint32_t size = entry.modBaseSize;
+                if (base == 0 || size == 0) {
+                    continue;
+                }
+                ProcessModuleInfo info{};
+                info.name = WideToUtf8(entry.szModule);
+                info.base = base;
+                info.size = size;
+                info.isMainModule = (base == m_moduleBase);
+                std::string lowerPath = WideToUtf8(entry.szExePath);
+                for (char& ch : lowerPath) {
+                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                }
+                info.isSystemModule =
+                    (lowerPath.find("\\windows\\") != std::string::npos) ||
+                    (lowerPath.find("\\winsxs\\") != std::string::npos);
+                m_cachedModules.push_back(std::move(info));
+            } while (Module32NextW(snap, &entry));
+        }
+        CloseHandle(snap);
+    }
+
+    uint64_t GetModuleBaseForName(std::string_view moduleName) const noexcept {
+        if (moduleName.empty()) {
+            return m_moduleBase;
+        }
+        for (const auto& mod : m_cachedModules) {
+            if (mod.name.size() != moduleName.size()) {
+                continue;
+            }
+            bool match = true;
+            for (size_t i = 0; i < mod.name.size(); ++i) {
+                char a = mod.name[i];
+                char b = moduleName[i];
+                if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+                if (a != b) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return mod.base;
+            }
+        }
+        return 0;
+    }
     const ModuleFingerprint& GetFingerprint() const noexcept { return m_fingerprint; }
     DWORD GetPid() const noexcept { return m_pid; }
     bool HasWriteAccess() const noexcept { return m_hasWriteAccess; }
@@ -531,6 +630,7 @@ private:
     uint64_t m_moduleBase = 0;
     uint32_t m_moduleSize = 0;
     ModuleFingerprint m_fingerprint{};
+    std::vector<ProcessModuleInfo> m_cachedModules;
     bool m_hasWriteAccess = false;
     bool m_isTarget64Bit = false;
     size_t m_pointerSize = 4;

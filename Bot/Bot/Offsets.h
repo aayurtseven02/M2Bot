@@ -21,21 +21,26 @@ inline constexpr size_t kMaxEntityCount = 4096;
 struct OffsetConfig {
     std::string processName = "metin2client.bin";
 
-    // metin2client.bin modul tabanina gore RVA ofsetleri
+    // metin2client.bin modul tabanina gore RVA ofsetleri (opsiyonel *Module bos ise ana exe)
     uint64_t localPlayer = 0x0;
+    std::string localPlayerModule;
     std::vector<uint64_t> playerChain;
 
     // Opsiyonel ayri koordinat/karakter yapi tabani (or. CInstanceBase ayri ise)
     uint64_t coordBase = 0x0;
+    std::string coordBaseModule;
     std::vector<uint64_t> coordChain;
 
     // Opsiyonel ayri SP/Mana yapi tabani (or. CPythonPlayer ayri ise)
     uint64_t manaBase = 0x0;
+    std::string manaBaseModule;
     std::vector<uint64_t> manaChain;
 
     uint64_t entityListBase = 0x0;
+    std::string entityListModule;
     std::vector<uint64_t> entityListChain;
     uint64_t targetVIDOffset = 0x0;
+    std::string targetVIDModule;
     std::vector<uint64_t> targetVIDChain;
 
     // HP veri tipi (0=UInt32, 1=Float32, 2=UInt16, 3=Float64)
@@ -294,16 +299,31 @@ inline bool SaveOffsetsIni(const std::string& filePath, const OffsetConfig& cfg)
         << "[Target]\n"
         << "ProcessName=" << cfg.processName << "\n\n"
         << "[Addresses]\n"
-        << "LocalPlayer=" << FormatHex(cfg.localPlayer) << "\n"
-        << "PlayerChain=" << FormatPointerChain(cfg.playerChain) << "\n"
-        << "CoordBase=" << FormatHex(cfg.coordBase) << "\n"
-        << "CoordChain=" << FormatPointerChain(cfg.coordChain) << "\n"
-        << "ManaBase=" << FormatHex(cfg.manaBase) << "\n"
-        << "ManaChain=" << FormatPointerChain(cfg.manaChain) << "\n"
-        << "EntityListBase=" << FormatHex(cfg.entityListBase) << "\n"
-        << "EntityListChain=" << FormatPointerChain(cfg.entityListChain) << "\n"
-        << "TargetVIDOffset=" << FormatHex(cfg.targetVIDOffset) << "\n"
-        << "TargetVIDChain=" << FormatPointerChain(cfg.targetVIDChain) << "\n\n"
+        << "LocalPlayer=" << FormatHex(cfg.localPlayer) << "\n";
+    if (!cfg.localPlayerModule.empty()) {
+        out << "LocalPlayerModule=" << cfg.localPlayerModule << "\n";
+    }
+    out << "PlayerChain=" << FormatPointerChain(cfg.playerChain) << "\n"
+        << "CoordBase=" << FormatHex(cfg.coordBase) << "\n";
+    if (!cfg.coordBaseModule.empty()) {
+        out << "CoordBaseModule=" << cfg.coordBaseModule << "\n";
+    }
+    out << "CoordChain=" << FormatPointerChain(cfg.coordChain) << "\n"
+        << "ManaBase=" << FormatHex(cfg.manaBase) << "\n";
+    if (!cfg.manaBaseModule.empty()) {
+        out << "ManaBaseModule=" << cfg.manaBaseModule << "\n";
+    }
+    out << "ManaChain=" << FormatPointerChain(cfg.manaChain) << "\n"
+        << "EntityListBase=" << FormatHex(cfg.entityListBase) << "\n";
+    if (!cfg.entityListModule.empty()) {
+        out << "EntityListModule=" << cfg.entityListModule << "\n";
+    }
+    out << "EntityListChain=" << FormatPointerChain(cfg.entityListChain) << "\n"
+        << "TargetVIDOffset=" << FormatHex(cfg.targetVIDOffset) << "\n";
+    if (!cfg.targetVIDModule.empty()) {
+        out << "TargetVIDModule=" << cfg.targetVIDModule << "\n";
+    }
+    out << "TargetVIDChain=" << FormatPointerChain(cfg.targetVIDChain) << "\n\n"
         << "[EntityOffsets]\n"
         << "HpValueType=" << std::clamp(cfg.hpValueType, 0, 3) << "\n"
         << "OffHP=" << FormatHex(cfg.offHP) << "\n"
@@ -374,6 +394,8 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
             }
         } else if (key == "LocalPlayer") {
             if (!parseHexOrWarn(loaded.localPlayer)) return false;
+        } else if (key == "LocalPlayerModule") {
+            loaded.localPlayerModule = val;
         } else if (key == "PlayerChain") {
             if (!ParsePointerChain(val, loaded.playerChain)) {
                 if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz PlayerChain";
@@ -381,6 +403,8 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
             }
         } else if (key == "CoordBase") {
             if (!parseHexOrWarn(loaded.coordBase)) return false;
+        } else if (key == "CoordBaseModule") {
+            loaded.coordBaseModule = val;
         } else if (key == "CoordChain") {
             if (!ParsePointerChain(val, loaded.coordChain)) {
                 if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz CoordChain";
@@ -388,6 +412,8 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
             }
         } else if (key == "ManaBase") {
             if (!parseHexOrWarn(loaded.manaBase)) return false;
+        } else if (key == "ManaBaseModule") {
+            loaded.manaBaseModule = val;
         } else if (key == "ManaChain") {
             if (!ParsePointerChain(val, loaded.manaChain)) {
                 if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz ManaChain";
@@ -400,6 +426,8 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
             }
         } else if (key == "EntityListBase") {
             if (!parseHexOrWarn(loaded.entityListBase)) return false;
+        } else if (key == "EntityListModule") {
+            loaded.entityListModule = val;
         } else if (key == "EntityListChain") {
             if (!ParsePointerChain(val, loaded.entityListChain)) {
                 if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz EntityListChain";
@@ -407,6 +435,8 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
             }
         } else if (key == "TargetVIDOffset") {
             if (!parseHexOrWarn(loaded.targetVIDOffset)) return false;
+        } else if (key == "TargetVIDModule") {
+            loaded.targetVIDModule = val;
         } else if (key == "TargetVIDChain") {
             if (!ParsePointerChain(val, loaded.targetVIDChain)) {
                 if (outError) *outError = "Satir " + std::to_string(lineNo) + " gecersiz TargetVIDChain";

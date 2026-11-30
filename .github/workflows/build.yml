@@ -1,0 +1,25 @@
+name: Build Windows Bot.exe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        platform: [Win32, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build Bot.exe (${{ matrix.platform }})
+        run: msbuild Bot\Bot\Bot.vcxproj /p:Configuration=Release /p:Platform=${{ matrix.platform }} /p:PlatformToolset=v143
+      - uses: actions/upload-artifact@v4
+        with:
+          name: M2Bot-${{ matrix.platform }}
+          path: |
+            Bot/Bot/bin/${{ matrix.platform }}/Release/Bot.exe
+            Bot/Bot/offsets.example.ini
+            README.md

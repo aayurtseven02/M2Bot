@@ -139,7 +139,7 @@ private:
             AutoWatch = 5
         };
 
-        int valueTypeIdx = 5; // 0=UInt32, 1=Float32, 2=Oto(Hepsi+2B), 3=UInt16, 4=Float64, 5=Oto(Int32+Float32)
+        int valueTypeIdx = 5; // 0=UInt32, 1=Float32, 2=Oto(Hepsi+2B), 3=UInt16, 4=Float64, 5=Oto(Int32+Float32), 6=ASCII Metin
         int compareModeIdx = 0;
         char valueInput[64] = "100";
         float floatTolerance = 1.0f;

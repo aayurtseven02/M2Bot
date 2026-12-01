@@ -82,12 +82,11 @@ void GameAutomationEngine::StepCandidateProfiler(const MemoryManager& memory, ui
             ? cand.detectedType
             : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
         const int hpType = M2BotLogic::ScanValueTypeToHpEncoding(dispType);
-        const size_t valBytes = M2BotLogic::HpEncodingByteSize(hpType);
-
-        uint8_t vb[8]{};
+        uint8_t vb[16]{};
+        size_t valBytes = 0;
         uint32_t liveVal = 0;
         const bool okRead =
-            memory.ReadBytes(cand.address, vb, valBytes) &&
+            ReadHpBytesFromMemory(memory, cand.address, hpType, vb, valBytes) &&
             M2BotLogic::DecodeHpFromBytes(vb, valBytes, hpType, liveVal) &&
             liveVal <= 200000000U;
 
@@ -424,10 +423,10 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
             RefreshStructInspector(memory, nowMs, true);
             if (m_inspector.hasSnapshot && !m_inspector.rows.empty()) {
                 uint32_t liveHp = 0;
-                const size_t hpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
-                uint8_t hb[8]{};
+                size_t hpBytes = 0;
+                uint8_t hb[16]{};
                 if (m_playerBaseAddress != 0 &&
-                    memory.ReadBytes(m_playerBaseAddress + m_offsets.offHP, hb, hpBytes)) {
+                    ReadHpBytesFromMemory(memory, m_playerBaseAddress + m_offsets.offHP, m_offsets.hpValueType, hb, hpBytes)) {
                     M2BotLogic::DecodeHpFromBytes(hb, hpBytes, m_offsets.hpValueType, liveHp);
                 }
                 if (liveHp == 0 && m_telemetry.hpValid) {
@@ -540,6 +539,7 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
     const bool acceptsInt =
         (chosenType == M2BotLogic::ScanValueType::UInt32 ||
          chosenType == M2BotLogic::ScanValueType::UInt16 ||
+         chosenType == M2BotLogic::ScanValueType::AsciiText ||
          chosenType == M2BotLogic::ScanValueType::AutoAll ||
          chosenType == M2BotLogic::ScanValueType::AutoIntAndFloat);
 
@@ -547,7 +547,8 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
         uint64_t val = 0;
         bool parsedInt = false;
         if (trimmed.size() >= 2 && trimmed[0] == '0' && (trimmed[1] == 'x' || trimmed[1] == 'X')) {
-            parsedInt = Metin2::ParseHexUint64(trimmed, val) && val <= 0xFFFFFFFFULL;
+            parsedInt = (chosenType != M2BotLogic::ScanValueType::AsciiText) &&
+                        Metin2::ParseHexUint64(trimmed, val) && val <= 0xFFFFFFFFULL;
             if (!parsedInt && chosenType != M2BotLogic::ScanValueType::UInt32) {
                 return false;
             }
@@ -559,6 +560,9 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
         }
 
         if (chosenType == M2BotLogic::ScanValueType::UInt16 && val > 65535ULL) {
+            parsedInt = false;
+        }
+        if (chosenType == M2BotLogic::ScanValueType::AsciiText && val > 200000000ULL) {
             parsedInt = false;
         }
 
@@ -574,7 +578,8 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
             return true;
         }
         if (chosenType == M2BotLogic::ScanValueType::UInt32 ||
-            chosenType == M2BotLogic::ScanValueType::UInt16) {
+            chosenType == M2BotLogic::ScanValueType::UInt16 ||
+            chosenType == M2BotLogic::ScanValueType::AsciiText) {
             return false;
         }
     }
@@ -770,10 +775,10 @@ void GameAutomationEngine::CommitAutoHpDiscovery(const MemoryManager& memory) {
             return false;
         }
         const int enc = M2BotLogic::ScanValueTypeToHpEncoding(item.track.detectedType);
-        const size_t valBytes = M2BotLogic::HpEncodingByteSize(enc);
-        uint8_t buf[8]{};
+        uint8_t buf[16]{};
+        size_t valBytes = 0;
         uint32_t liveVal = 0;
-        if (!memory.ReadBytes(item.track.address, buf, valBytes) ||
+        if (!ReadHpBytesFromMemory(memory, item.track.address, enc, buf, valBytes) ||
             !M2BotLogic::DecodeHpFromBytes(buf, valBytes, enc, liveVal)) {
             return false;
         }
@@ -929,6 +934,7 @@ void GameAutomationEngine::NarrowAutoWatchByNewValue(const MemoryManager& memory
     }
 
     auto trackReadBytes = [](M2BotLogic::ScanValueType t) -> uint64_t {
+        if (t == M2BotLogic::ScanValueType::AsciiText) return 16ULL;
         if (t == M2BotLogic::ScanValueType::Float64) return 8ULL;
         if (t == M2BotLogic::ScanValueType::UInt16) return 2ULL;
         return 4ULL;
@@ -969,7 +975,14 @@ void GameAutomationEngine::NarrowAutoWatchByNewValue(const MemoryManager& memory
                 if (tr.eliminated) continue;
                 const size_t needBytes = static_cast<size_t>(trackReadBytes(tr.detectedType));
                 const size_t off = static_cast<size_t>(tr.address - readStart);
-                if (off + needBytes <= batchLen) {
+                if (tr.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+                    uint32_t u32 = 0;
+                    if (off < batchLen &&
+                        M2BotLogic::DecodeHpFromBytes(m_scanner.chunkBuffer.data() + off,
+                                                      std::min<size_t>(16u, batchLen - off), 4, u32)) {
+                        M2BotLogic::UpdateAutoHpTrackSample(tr, u32, static_cast<float>(u32), 0.0);
+                    }
+                } else if (off + needBytes <= batchLen) {
                     uint32_t u32 = 0;
                     float f32 = 0.0f;
                     double f64 = 0.0;
@@ -991,6 +1004,16 @@ void GameAutomationEngine::NarrowAutoWatchByNewValue(const MemoryManager& memory
             for (size_t i = groupStart; i < groupEnd; ++i) {
                 auto& tr = m_wizard.autoTracks[i];
                 if (tr.eliminated) continue;
+                if (tr.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+                    uint8_t abuf[16]{};
+                    size_t aLen = 0;
+                    uint32_t u32 = 0;
+                    if (ReadHpBytesFromMemory(memory, tr.address, 4, abuf, aLen) &&
+                        M2BotLogic::DecodeHpFromBytes(abuf, aLen, 4, u32)) {
+                        M2BotLogic::UpdateAutoHpTrackSample(tr, u32, static_cast<float>(u32), 0.0);
+                    }
+                    continue;
+                }
                 uint64_t raw8 = 0;
                 const size_t readSz = static_cast<size_t>(trackReadBytes(tr.detectedType));
                 if (memory.ReadBytes(tr.address, &raw8, readSz)) {
@@ -1518,6 +1541,7 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
     const bool allowEnc = m_scanner.encryptedScanMode;
 
     auto trackReadBytes = [](M2BotLogic::ScanValueType t) -> uint64_t {
+        if (t == M2BotLogic::ScanValueType::AsciiText) return 16ULL;
         if (t == M2BotLogic::ScanValueType::Float64) return 8ULL;
         if (t == M2BotLogic::ScanValueType::UInt16) return 2ULL;
         return 4ULL;
@@ -1562,7 +1586,14 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
                 if (tr.eliminated) continue;
                 const size_t needBytes = static_cast<size_t>(trackReadBytes(tr.detectedType));
                 const size_t off = static_cast<size_t>(tr.address - readStart);
-                if (off + needBytes <= batchLen) {
+                if (tr.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+                    uint32_t u32 = 0;
+                    if (off < batchLen &&
+                        M2BotLogic::DecodeHpFromBytes(m_scanner.chunkBuffer.data() + off,
+                                                      std::min<size_t>(16u, batchLen - off), 4, u32)) {
+                        M2BotLogic::UpdateAutoHpTrackSample(tr, u32, static_cast<float>(u32), 0.0, allowEnc);
+                    }
+                } else if (off + needBytes <= batchLen) {
                     uint32_t u32 = 0;
                     float f32 = 0.0f;
                     double f64 = 0.0;
@@ -1584,6 +1615,16 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
             for (size_t i = groupStart; i < groupEnd; ++i) {
                 auto& tr = m_wizard.stepWatchTracks[i];
                 if (tr.eliminated) continue;
+                if (tr.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+                    uint8_t abuf[16]{};
+                    size_t aLen = 0;
+                    uint32_t u32 = 0;
+                    if (ReadHpBytesFromMemory(memory, tr.address, 4, abuf, aLen) &&
+                        M2BotLogic::DecodeHpFromBytes(abuf, aLen, 4, u32)) {
+                        M2BotLogic::UpdateAutoHpTrackSample(tr, u32, static_cast<float>(u32), 0.0, allowEnc);
+                    }
+                    continue;
+                }
                 uint64_t raw8 = 0;
                 const size_t readSz = static_cast<size_t>(trackReadBytes(tr.detectedType));
                 if (memory.ReadBytes(tr.address, &raw8, readSz)) {
@@ -1919,9 +1960,11 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 }
             }
 
-            const size_t overlapBytes = (!alignedScan)
-                ? ((m_scanner.regionOffset + advanced < reg.size && advanced > 7u) ? 7u : 0u)
-                : ((m_scanner.regionOffset + advanced < reg.size && advanced > 4u) ? 4u : 0u);
+            const size_t overlapBytes = (valType == M2BotLogic::ScanValueType::AsciiText)
+                ? ((m_scanner.regionOffset + advanced < reg.size && advanced > 15u) ? 15u : 0u)
+                : ((!alignedScan)
+                    ? ((m_scanner.regionOffset + advanced < reg.size && advanced > 7u) ? 7u : 0u)
+                    : ((m_scanner.regionOffset + advanced < reg.size && advanced > 4u) ? 4u : 0u));
             const size_t stepAdvance = advanced - overlapBytes;
             m_scanner.regionOffset += stepAdvance;
             m_scanner.bytesScanned += stepAdvance;
@@ -2552,6 +2595,10 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                   m_scanner.targetU32)
             : m_scanner.floatTolerance;
         auto getCandReadBytes = [&](const M2BotLogic::ScanCandidate& c) -> size_t {
+            if (c.detectedType == M2BotLogic::ScanValueType::AsciiText ||
+                valType == M2BotLogic::ScanValueType::AsciiText) {
+                return 16u;
+            }
             if (c.detectedType == M2BotLogic::ScanValueType::Float64 ||
                 valType == M2BotLogic::ScanValueType::Float64) {
                 return 8u;
@@ -2562,18 +2609,12 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             }
             return 4u;
         };
-        auto evaluateOneCandidate = [&](const M2BotLogic::ScanCandidate& prev,
-                                        uint64_t raw8,
-                                        size_t readBytes) {
-            uint32_t newU32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
-            if (readBytes == 2u) {
-                newU32 &= 0xFFFFu;
-            }
-            float newF32 = 0.0f;
-            std::memcpy(&newF32, &raw8, sizeof(newF32));
-            double newF64 = 0.0;
-            std::memcpy(&newF64, &raw8, sizeof(newF64));
-
+        auto evaluateDecodedCandidate = [&](const M2BotLogic::ScanCandidate& prev,
+                                            uint32_t newU32,
+                                            float newF32,
+                                            double newF64,
+                                            uint64_t raw8,
+                                            size_t readBytes) {
             bool keepCandidate = false;
             if (m_scanner.encryptedScanMode &&
                 (cmpMode == M2BotLogic::ScanCompareMode::Changed ||
@@ -2610,6 +2651,19 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 m_scanner.nextCandidates.push_back(updated);
             }
         };
+        auto evaluateOneCandidate = [&](const M2BotLogic::ScanCandidate& prev,
+                                        uint64_t raw8,
+                                        size_t readBytes) {
+            uint32_t newU32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
+            if (readBytes == 2u) {
+                newU32 &= 0xFFFFu;
+            }
+            float newF32 = 0.0f;
+            std::memcpy(&newF32, &raw8, sizeof(newF32));
+            double newF64 = 0.0;
+            std::memcpy(&newF64, &raw8, sizeof(newF64));
+            evaluateDecodedCandidate(prev, newU32, newF32, newF64, raw8, readBytes);
+        };
 
         constexpr size_t kNarrowBatchBytes = 65536u;
         while (m_scanner.candidateIdx < m_scanner.candidates.size()) {
@@ -2644,7 +2698,14 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     const auto& prev = m_scanner.candidates[i];
                     const size_t readBytes = getCandReadBytes(prev);
                     const size_t relOff = static_cast<size_t>(prev.address - batchStartAddr);
-                    if (relOff + readBytes <= batchSpan) {
+                    if (readBytes == 16u) {
+                        uint32_t newU32 = 0;
+                        if (relOff < batchSpan &&
+                            M2BotLogic::DecodeHpFromBytes(m_scanner.chunkBuffer.data() + relOff,
+                                                          std::min<size_t>(16u, batchSpan - relOff), 4, newU32)) {
+                            evaluateDecodedCandidate(prev, newU32, static_cast<float>(newU32), 0.0, newU32, 16u);
+                        }
+                    } else if (relOff + readBytes <= batchSpan) {
                         uint64_t raw8 = 0;
                         std::memcpy(&raw8, m_scanner.chunkBuffer.data() + relOff, readBytes);
                         evaluateOneCandidate(prev, raw8, readBytes);
@@ -2655,9 +2716,19 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 while (m_scanner.candidateIdx < batchEndIdx) {
                     const auto& prev = m_scanner.candidates[m_scanner.candidateIdx];
                     const size_t readBytes = getCandReadBytes(prev);
-                    uint64_t raw8 = 0;
-                    if (memory.ReadBytes(prev.address, &raw8, readBytes)) {
-                        evaluateOneCandidate(prev, raw8, readBytes);
+                    if (readBytes == 16u) {
+                        uint8_t abuf[16]{};
+                        size_t aLen = 0;
+                        uint32_t newU32 = 0;
+                        if (ReadHpBytesFromMemory(memory, prev.address, 4, abuf, aLen) &&
+                            M2BotLogic::DecodeHpFromBytes(abuf, aLen, 4, newU32)) {
+                            evaluateDecodedCandidate(prev, newU32, static_cast<float>(newU32), 0.0, newU32, 16u);
+                        }
+                    } else {
+                        uint64_t raw8 = 0;
+                        if (memory.ReadBytes(prev.address, &raw8, readBytes)) {
+                            evaluateOneCandidate(prev, raw8, readBytes);
+                        }
                     }
                     ++m_scanner.candidateIdx;
                     if ((m_scanner.candidateIdx & 255) == 0 && (GetTickCount64() - startTick) >= 64ULL) {
@@ -2737,6 +2808,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             }
 
             auto trackReadBytes = [](M2BotLogic::ScanValueType t) -> uint64_t {
+                if (t == M2BotLogic::ScanValueType::AsciiText) return 16ULL;
                 if (t == M2BotLogic::ScanValueType::Float64) return 8ULL;
                 if (t == M2BotLogic::ScanValueType::UInt16) return 2ULL;
                 return 4ULL;
@@ -2773,7 +2845,14 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     }
                     const size_t needBytes = static_cast<size_t>(trackReadBytes(tr.detectedType));
                     const size_t off = static_cast<size_t>(tr.address - readStart);
-                    if (off + needBytes <= batchLen) {
+                    if (tr.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+                        uint32_t u32 = 0;
+                        if (off < batchLen &&
+                            M2BotLogic::DecodeHpFromBytes(m_scanner.chunkBuffer.data() + off,
+                                                          std::min<size_t>(16u, batchLen - off), 4, u32)) {
+                            M2BotLogic::UpdateAutoHpTrackSample(tr, u32, static_cast<float>(u32), 0.0);
+                        }
+                    } else if (off + needBytes <= batchLen) {
                         uint32_t u32 = 0;
                         float f32 = 0.0f;
                         double f64 = 0.0;
@@ -2796,6 +2875,16 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 for (size_t i = groupStart; i < groupEnd; ++i) {
                     auto& tr = m_wizard.autoTracks[i];
                     if (tr.eliminated) {
+                        continue;
+                    }
+                    if (tr.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+                        uint8_t abuf[16]{};
+                        size_t aLen = 0;
+                        uint32_t u32 = 0;
+                        if (ReadHpBytesFromMemory(memory, tr.address, 4, abuf, aLen) &&
+                            M2BotLogic::DecodeHpFromBytes(abuf, aLen, 4, u32)) {
+                            M2BotLogic::UpdateAutoHpTrackSample(tr, u32, static_cast<float>(u32), 0.0);
+                        }
                         continue;
                     }
                     uint64_t raw8 = 0;
@@ -3090,20 +3179,37 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
         }
         for (size_t i = 0; i < limit; ++i) {
             auto& cand = m_scanner.candidates[i];
-            uint64_t raw8 = 0;
-            const size_t bytes = (cand.detectedType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
-            if (memory.ReadBytes(cand.address, &raw8, bytes)) {
-                cand.rawUInt32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
-                if (cand.detectedType == M2BotLogic::ScanValueType::UInt16) {
-                    cand.rawUInt32 &= 0xFFFFu;
+            const auto effDispType = (m_scanner.valueTypeIdx == 2 || m_scanner.valueTypeIdx == 5)
+                ? cand.detectedType
+                : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
+            bool liveReadOk = false;
+            if (effDispType == M2BotLogic::ScanValueType::AsciiText ||
+                cand.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+                uint8_t abuf[16]{};
+                size_t aLen = 0;
+                uint32_t decoded = 0;
+                if (ReadHpBytesFromMemory(memory, cand.address, 4, abuf, aLen) &&
+                    M2BotLogic::DecodeHpFromBytes(abuf, aLen, 4, decoded)) {
+                    cand.rawUInt32 = decoded;
+                    cand.rawFloat = static_cast<float>(decoded);
+                    liveReadOk = true;
                 }
-                std::memcpy(&cand.rawFloat, &raw8, sizeof(float));
-                if (bytes == 8u) {
-                    std::memcpy(&cand.rawDouble, &raw8, sizeof(double));
+            } else {
+                uint64_t raw8 = 0;
+                const size_t bytes = (cand.detectedType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
+                if (memory.ReadBytes(cand.address, &raw8, bytes)) {
+                    cand.rawUInt32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
+                    if (cand.detectedType == M2BotLogic::ScanValueType::UInt16) {
+                        cand.rawUInt32 &= 0xFFFFu;
+                    }
+                    std::memcpy(&cand.rawFloat, &raw8, sizeof(float));
+                    if (bytes == 8u) {
+                        std::memcpy(&cand.rawDouble, &raw8, sizeof(double));
+                    }
+                    liveReadOk = true;
                 }
-                const auto effDispType = (m_scanner.valueTypeIdx == 2 || m_scanner.valueTypeIdx == 5)
-                    ? cand.detectedType
-                    : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
+            }
+            if (liveReadOk) {
 
                 if (m_scanner.encryptedScanMode) {
                     const uint32_t curRaw = cand.rawUInt32;

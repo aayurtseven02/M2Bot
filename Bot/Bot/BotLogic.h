@@ -742,21 +742,30 @@ enum class ScanValueType {
     AutoIntAndFloat = 2,
     UInt16 = 3,
     Float64 = 4,
-    AutoAll = 5
+    AutoAll = 5,
+    AsciiText = 6
 };
 
 inline int ScanValueTypeToHpEncoding(ScanValueType t) noexcept {
     switch (t) {
-    case ScanValueType::Float32: return 1;
-    case ScanValueType::UInt16:  return 2;
-    case ScanValueType::Float64: return 3;
+    case ScanValueType::Float32:   return 1;
+    case ScanValueType::UInt16:    return 2;
+    case ScanValueType::Float64:   return 3;
+    case ScanValueType::AsciiText: return 4;
     case ScanValueType::UInt32:
-    default:                     return 0;
+    default:                       return 0;
     }
 }
 
 inline size_t HpEncodingByteSize(int hpEncoding) noexcept {
-    return (hpEncoding == 3) ? 8u : ((hpEncoding == 2) ? 2u : 4u);
+    switch (hpEncoding) {
+    case 2: return 2u;   // UInt16
+    case 3: return 8u;   // Float64
+    case 4: return 16u;  // ASCII metin ("3258")
+    case 0:              // UInt32
+    case 1:              // Float32
+    default: return 4u;
+    }
 }
 
 inline bool DecodeHpFromBytes(const uint8_t* data, size_t size, int hpEncoding, uint32_t& outHp) noexcept {
@@ -785,6 +794,35 @@ inline bool DecodeHpFromBytes(const uint8_t* data, size_t size, int hpEncoding, 
         std::memcpy(&d, data, sizeof(d));
         if (!std::isfinite(d) || d < 0.0 || d > 200000000.0) return false;
         outHp = static_cast<uint32_t>(std::llround(d));
+        return true;
+    }
+    if (hpEncoding == 4) {
+        if (size == 0) return false;
+        size_t pos = 0;
+        while (pos < size && pos < 2u && data[pos] == ' ') {
+            ++pos;
+        }
+        if (pos >= size || data[pos] < '0' || data[pos] > '9') {
+            return false;
+        }
+        uint64_t val = 0;
+        while (pos < size && data[pos] >= '0' && data[pos] <= '9') {
+            val = val * 10ULL + static_cast<uint64_t>(data[pos] - '0');
+            if (val > 200000000ULL) {
+                return false;
+            }
+            ++pos;
+        }
+        if (pos < size) {
+            const uint8_t term = data[pos];
+            const bool validTerm =
+                (term == 0u || term == ' ' || term == '/' || term == '\r' ||
+                 term == '\n' || term == '\t' || term == '%' || term == '.');
+            if (!validTerm) {
+                return false;
+            }
+        }
+        outHp = static_cast<uint32_t>(val);
         return true;
     }
     if (size < 4) return false;
@@ -924,9 +962,9 @@ inline bool MatchesExactScanValue(ScanValueType type,
                                   uint16_t u16Val = 0,
                                   bool allowUInt16Auto = false,
                                   bool targetHasInt = true) noexcept {
-    if (type == ScanValueType::UInt32) {
+    if (type == ScanValueType::UInt32 || type == ScanValueType::AsciiText) {
         if (targetHasInt && u32Val == targetU32) {
-            if (outMatchedType) *outMatchedType = ScanValueType::UInt32;
+            if (outMatchedType) *outMatchedType = type;
             return true;
         }
         return false;
@@ -1002,7 +1040,7 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
             nullptr, newF64, static_cast<uint16_t>(newU32 & 0xFFFFu), true, targetHasInt);
     }
 
-    if (effectiveType == ScanValueType::UInt32) {
+    if (effectiveType == ScanValueType::UInt32 || effectiveType == ScanValueType::AsciiText) {
         switch (mode) {
         case ScanCompareMode::Changed:     return newU32 != prev.rawUInt32;
         case ScanCompareMode::Unchanged:   return newU32 == prev.rawUInt32;
@@ -1167,6 +1205,7 @@ inline ScanValueType ComboIndexToScanValueType(int idx) noexcept {
     case 3: return ScanValueType::UInt16;
     case 4: return ScanValueType::Float64;
     case 5: return ScanValueType::AutoIntAndFloat;
+    case 6: return ScanValueType::AsciiText;
     case 2:
     default: return ScanValueType::AutoAll;
     }
@@ -1185,6 +1224,66 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
                                     std::vector<ScanCandidate>& outCandidates,
                                     bool targetHasInt = true,
                                     bool alignedAutoOnly = false) {
+    if (type == ScanValueType::AsciiText) {
+        if (!data || !targetHasInt || outCandidates.size() >= maxCandidates) {
+            return;
+        }
+        char targetStr[16]{};
+        size_t targetLen = 0;
+        {
+            uint32_t v = targetU32;
+            char rev[16]{};
+            size_t rLen = 0;
+            do {
+                rev[rLen++] = static_cast<char>('0' + (v % 10u));
+                v /= 10u;
+            } while (v > 0u && rLen < sizeof(rev));
+            while (rLen > 0) {
+                targetStr[targetLen++] = rev[--rLen];
+            }
+        }
+        if (targetLen == 0 || size < targetLen) {
+            return;
+        }
+        const size_t limit = size - targetLen + 1u;
+        const char firstCh = targetStr[0];
+        for (size_t off = 0; off < limit; ++off) {
+            if (static_cast<char>(data[off]) != firstCh) {
+                continue;
+            }
+            if (off > 0 && data[off - 1] >= '0' && data[off - 1] <= '9') {
+                continue;
+            }
+            if (targetLen > 1u && std::memcmp(data + off, targetStr, targetLen) != 0) {
+                continue;
+            }
+            const size_t after = off + targetLen;
+            if (after < size) {
+                const uint8_t term = data[after];
+                const bool validTerm =
+                    (term == 0u || term == ' ' || term == '/' || term == '\r' ||
+                     term == '\n' || term == '\t' || term == '%' || term == '.');
+                if (!validTerm) {
+                    continue;
+                }
+            }
+            const uint64_t addr = bufferBaseAddress + off;
+            const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
+            ScanCandidate cand{};
+            cand.address = addr;
+            cand.rawUInt32 = targetU32;
+            cand.rawFloat = static_cast<float>(targetU32);
+            cand.isModuleStatic = isStatic;
+            cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
+            cand.detectedType = ScanValueType::AsciiText;
+            outCandidates.push_back(cand);
+            if (outCandidates.size() >= maxCandidates) {
+                break;
+            }
+        }
+        return;
+    }
+
     const size_t minRequired = (type == ScanValueType::Float64) ? 8u : ((type == ScanValueType::UInt16) ? 2u : 4u);
     if (!data || size < minRequired || outCandidates.size() >= maxCandidates) {
         return;
@@ -1290,6 +1389,9 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
                                   std::vector<ScanCandidate>& outCandidates,
                                   const uint8_t* stableMask = nullptr,
                                   size_t blockBaseOff = 0) {
+    if (type == ScanValueType::AsciiText) {
+        return;
+    }
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
@@ -1433,6 +1535,9 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
                                      ScanValueType type,
                                      uint8_t* stableMask,
                                      size_t blockBaseOff) noexcept {
+    if (type == ScanValueType::AsciiText) {
+        return 0;
+    }
     const size_t minRequired = (type == ScanValueType::Float64) ? 8u : ((type == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
     if (!prevData || !currData || !stableMask || size < minRequired) {
         return 0;
@@ -1503,6 +1608,9 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
                                    float floatTolerance,
                                    uint8_t* stableMask,
                                    size_t blockBaseOff) noexcept {
+    if (type == ScanValueType::AsciiText) {
+        return 0;
+    }
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
@@ -1627,6 +1735,9 @@ inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
                                             uint32_t moduleSize,
                                             size_t maxCandidates,
                                             std::vector<ScanCandidate>& outCandidates) {
+    if (type == ScanValueType::AsciiText) {
+        return;
+    }
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
@@ -1785,7 +1896,7 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     if (!cand.moduleName.empty()) {
         score += 2500000ULL;
     }
-    if (cand.structOffset > 0 && cand.valueType != 2 && (cand.structOffset & 3ULL) != 0ULL) {
+    if (cand.structOffset > 0 && cand.valueType != 2 && cand.valueType != 4 && (cand.structOffset & 3ULL) != 0ULL) {
         score += 30000000ULL;
     }
     if (cand.structOffset > 0 && !cand.hasVtable) {
@@ -1956,7 +2067,7 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
 
     if (bufData && bufSize >= 4 && candidateAddr >= bufBase && candidateAddr < (bufBase + bufSize)) {
         const size_t valBytes = HpEncodingByteSize(hpValueType);
-        const size_t stepBytes = (hpValueType == 2) ? 2u : 4u;
+        const size_t stepBytes = (hpValueType == 4) ? 1u : ((hpValueType == 2) ? 2u : 4u);
         const size_t selfOff = static_cast<size_t>(candidateAddr - bufBase);
 
         // 1. ±128 bayt icinde MaxHP / SP eslesmesi ara
@@ -1966,7 +2077,10 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
         uint64_t bestMaxDist = 9999u;
         uint64_t bestSpDist = 9999u;
         for (size_t off = nearStart; off + valBytes <= nearEnd; off += stepBytes) {
-            if (off + valBytes > selfOff && off < selfOff + valBytes) {
+            if (hpValueType == 4) {
+                if (off == selfOff) continue;
+                if (off > 0 && bufData[off - 1] >= '0' && bufData[off - 1] <= '9') continue;
+            } else if (off + valBytes > selfOff && off < selfOff + valBytes) {
                 continue;
             }
             uint32_t sib = 0;
@@ -2089,7 +2203,7 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
     }
 
     // 2. OffMaxHP (knownOffHp +/- 0x80 icinde - yalnizca gecerli HP ve cakismayan hizali ofset)
-    const size_t alignReq = (hpValueType == 2) ? 2u : 4u;
+    const size_t alignReq = (hpValueType == 4) ? 1u : ((hpValueType == 2) ? 2u : 4u);
     if (knownOffHp < size &&
         (knownOffHp % alignReq) == 0 &&
         knownHpVal >= 20u &&
@@ -2105,7 +2219,11 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
             : std::min<uint32_t>(knownHpVal + std::max<uint32_t>(knownHpVal / 2u, 300u), 5000000u);
         int bestMaxSc = -1;
         for (size_t off = lo; off + valBytes <= hi; off += stepBytes) {
-            if ((off + valBytes > hpOff && off < hpOff + valBytes) ||
+            if (hpValueType == 4) {
+                if (off == hpOff) continue;
+                if (off > 0 && data[off - 1] >= '0' && data[off - 1] <= '9') continue;
+                if (out.foundXY && (off == out.offPosX || off == out.offPosY)) continue;
+            } else if ((off + valBytes > hpOff && off < hpOff + valBytes) ||
                 (out.foundXY && (off == out.offPosX || off == out.offPosY))) {
                 continue;
             }

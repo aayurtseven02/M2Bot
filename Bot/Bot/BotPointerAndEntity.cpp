@@ -401,10 +401,10 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             return true;
         }
         if (m_ptrScanner.assignPurpose == 0 || m_ptrScanner.assignPurpose == 3) {
-            uint8_t hpBuf[8]{};
-            const size_t hpBytes = M2BotLogic::HpEncodingByteSize(valEncoding);
+            uint8_t hpBuf[16]{};
+            size_t hpBytes = 0;
             uint32_t hp = 0;
-            if (!memory.ReadBytes(addr, hpBuf, hpBytes) ||
+            if (!ReadHpBytesFromMemory(memory, addr, valEncoding, hpBuf, hpBytes) ||
                 !M2BotLogic::DecodeHpFromBytes(hpBuf, hpBytes, valEncoding, hp)) {
                 return false;
             }
@@ -631,10 +631,10 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 }
                 RunImmediateAutoStructAnalysis(memory);
                 if (m_offsets.offMaxHP != 0 && m_wizard.userMaxHpHint == 0 && m_wizard.autoInitialTargetU32 > 0) {
-                    const size_t maxBytes = M2BotLogic::HpEncodingByteSize(hpType);
-                    uint8_t maxBuf[8]{};
+                    size_t maxBytes = 0;
+                    uint8_t maxBuf[16]{};
                     uint32_t liveMaxVal = 0;
-                    if (memory.ReadBytes(m_playerBaseAddress + m_offsets.offMaxHP, maxBuf, maxBytes) &&
+                    if (ReadHpBytesFromMemory(memory, m_playerBaseAddress + m_offsets.offMaxHP, hpType, maxBuf, maxBytes) &&
                         M2BotLogic::DecodeHpFromBytes(maxBuf, maxBytes, hpType, liveMaxVal)) {
                         const uint32_t maxReasonable =
                             m_wizard.autoInitialTargetU32 + std::max<uint32_t>(m_wizard.autoInitialTargetU32 / 2u, 300u);
@@ -1140,7 +1140,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 [&](const M2BotLogic::PointerMatch& m) {
                     ++m_ptrScanner.pass1RawMatches;
                     const auto spec = getTargetSpecForIdx(static_cast<int32_t>(m.targetIndex));
-                    const uint64_t offAlignMask = (spec.valueType == 2) ? 1ULL : 3ULL;
+                    const uint64_t offAlignMask = (spec.valueType == 4) ? 0ULL : ((spec.valueType == 2) ? 1ULL : 3ULL);
                     if ((m.offset & offAlignMask) != 0ULL) {
                         return;
                     }
@@ -1257,7 +1257,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 const size_t hpOff = static_cast<size_t>(cl.structOffset);
                 if (hpOff + 4 <= readSpan) {
                     const size_t valBytes = M2BotLogic::HpEncodingByteSize(spec.valueType);
-                    const size_t stepBytes = (spec.valueType == 2) ? 2u : 4u;
+                    const size_t stepBytes = (spec.valueType == 4) ? 1u : ((spec.valueType == 2) ? 2u : 4u);
                     uint32_t v = 0;
                     if (hpOff + valBytes <= readSpan &&
                         M2BotLogic::DecodeHpFromBytes(objProbe.data() + hpOff, valBytes, spec.valueType, v) &&
@@ -1724,16 +1724,17 @@ void GameAutomationEngine::ApplyPointerChainAsLocalPlayer(const MemoryManager& m
     if (prevLp != m_offsets.localPlayer || prevMod != m_offsets.localPlayerModule || prevHpOff != m_offsets.offHP) {
         m_observedMaxHp = 0;
         if (!m_wizard.autoPipelineActive && m_offsets.offMaxHP != 0 && playerBase != 0) {
-            uint8_t hb[8]{};
-            uint8_t mb[8]{};
-            const size_t hpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
+            uint8_t hb[16]{};
+            uint8_t mb[16]{};
+            size_t hbLen = 0;
+            size_t mbLen = 0;
             uint32_t hv = 0;
             uint32_t mv = 0;
             const bool validOldMax =
-                memory.ReadBytes(playerBase + m_offsets.offHP, hb, hpBytes) &&
-                M2BotLogic::DecodeHpFromBytes(hb, hpBytes, m_offsets.hpValueType, hv) &&
-                memory.ReadBytes(playerBase + m_offsets.offMaxHP, mb, hpBytes) &&
-                M2BotLogic::DecodeHpFromBytes(mb, hpBytes, m_offsets.hpValueType, mv) &&
+                ReadHpBytesFromMemory(memory, playerBase + m_offsets.offHP, m_offsets.hpValueType, hb, hbLen) &&
+                M2BotLogic::DecodeHpFromBytes(hb, hbLen, m_offsets.hpValueType, hv) &&
+                ReadHpBytesFromMemory(memory, playerBase + m_offsets.offMaxHP, m_offsets.hpValueType, mb, mbLen) &&
+                M2BotLogic::DecodeHpFromBytes(mb, mbLen, m_offsets.hpValueType, mv) &&
                 mv > 0u && mv >= hv &&
                 mv <= std::max<uint32_t>(hv * 4u, hv + 5000u);
             if (!validOldMax) {
@@ -1937,18 +1938,21 @@ bool GameAutomationEngine::CheckAndBindStep1MaxHp(const MemoryManager& memory) {
     }
 
     const size_t valBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
-    const size_t stepBytes = (m_offsets.hpValueType == 2) ? 2u : 4u;
+    const size_t stepBytes = (m_offsets.hpValueType == 4) ? 1u : ((m_offsets.hpValueType == 2) ? 2u : 4u);
     const uint64_t startOff = (m_offsets.offHP > 0x40ULL) ? (m_offsets.offHP - 0x40ULL) : 0ULL;
     const uint64_t endOff = m_offsets.offHP + 0x40ULL;
 
     for (uint64_t off = startOff; off <= endOff; off += stepBytes) {
-        if (off < m_offsets.offHP + valBytes && off + valBytes > m_offsets.offHP) {
+        if (m_offsets.hpValueType == 4) {
+            if (off == m_offsets.offHP) continue;
+        } else if (off < m_offsets.offHP + valBytes && off + valBytes > m_offsets.offHP) {
             continue;
         }
-        uint8_t buf[8]{};
+        uint8_t buf[16]{};
+        size_t bufLen = 0;
         uint32_t decoded = 0;
-        if (memory.ReadBytes(m_playerBaseAddress + off, buf, valBytes) &&
-            M2BotLogic::DecodeHpFromBytes(buf, valBytes, m_offsets.hpValueType, decoded) &&
+        if (ReadHpBytesFromMemory(memory, m_playerBaseAddress + off, m_offsets.hpValueType, buf, bufLen) &&
+            M2BotLogic::DecodeHpFromBytes(buf, bufLen, m_offsets.hpValueType, decoded) &&
             decoded == expectedMax) {
             m_offsets.offMaxHP = off;
             m_observedMaxHp = 0;
@@ -2376,7 +2380,6 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
         int coordNearPlayerCount = 0;
         float minDist = 999999.0f;
         uint64_t lastValidPtr = 0;
-        const size_t hpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
 
         for (size_t i = 0; i < probeSlots; ++i) {
             uint64_t entPtr = 0;
@@ -2407,16 +2410,18 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
             }
             bool hpOk = !checkEntityHp;
             if (checkEntityHp) {
-                uint8_t hb[8]{};
-                if (memory.ReadBytes(entPtr + m_offsets.offHP, hb, hpBytes) &&
-                    M2BotLogic::DecodeHpFromBytes(hb, hpBytes, m_offsets.hpValueType, hp)) {
+                uint8_t hb[16]{};
+                size_t hbLen = 0;
+                if (ReadHpBytesFromMemory(memory, entPtr + m_offsets.offHP, m_offsets.hpValueType, hb, hbLen) &&
+                    M2BotLogic::DecodeHpFromBytes(hb, hbLen, m_offsets.hpValueType, hp)) {
                     hpOk = true;
                 }
             }
             if (checkEntityHp && hpOk && m_offsets.offMaxHP != 0) {
-                uint8_t mb[8]{};
-                if (memory.ReadBytes(entPtr + m_offsets.offMaxHP, mb, hpBytes)) {
-                    M2BotLogic::DecodeHpFromBytes(mb, hpBytes, m_offsets.hpValueType, maxHp);
+                uint8_t mb[16]{};
+                size_t mbLen = 0;
+                if (ReadHpBytesFromMemory(memory, entPtr + m_offsets.offMaxHP, m_offsets.hpValueType, mb, mbLen)) {
+                    M2BotLogic::DecodeHpFromBytes(mb, mbLen, m_offsets.hpValueType, maxHp);
                 }
             }
             if (m_offsets.offVID != 0) {

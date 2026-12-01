@@ -2686,6 +2686,120 @@ void TestScannerBugFixesRound2() {
     }
 }
 
+void TestAsciiTextHpSupport() {
+    // 1. Enum/encoding mapping & byte size
+    assert(M2BotLogic::ComboIndexToScanValueType(6) == M2BotLogic::ScanValueType::AsciiText);
+    assert(M2BotLogic::ScanValueTypeToHpEncoding(M2BotLogic::ScanValueType::AsciiText) == 4);
+    assert(M2BotLogic::HpEncodingByteSize(4) == 16u);
+
+    // 2. DecodeHpFromBytes for ASCII text formats ("3258", "2908 / 3258", " 745") and garbage rejection
+    {
+        const uint8_t raw3258[8] = { '3', '2', '5', '8', 0, 0, 0, 0 }; // 0x38353233 LE
+        uint32_t outHp = 0;
+        assert(M2BotLogic::DecodeHpFromBytes(raw3258, sizeof(raw3258), 4, outHp) && outHp == 3258u);
+        assert(M2BotLogic::DecodeHpFromBytes(raw3258, 4u, 4, outHp) && outHp == 3258u);
+
+        const char slashFmt[] = "2908 / 3258";
+        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(slashFmt), sizeof(slashFmt), 4, outHp) &&
+               outHp == 2908u);
+
+        const char leadSpace[] = " 745";
+        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(leadSpace), 4u, 4, outHp) &&
+               outHp == 745u);
+
+        const uint8_t binaryGarbage[4] = { '3', 0xFFu, '5', '8' };
+        assert(!M2BotLogic::DecodeHpFromBytes(binaryGarbage, 4u, 4, outHp));
+
+        const char nonDigit[] = "abc";
+        assert(!M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(nonDigit), 3u, 4, outHp));
+
+        const char tooBig[] = "999999999";
+        assert(!M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(tooBig), sizeof(tooBig), 4, outHp));
+    }
+
+    // 3. Offsets.ini round-trip preserves HpValueType=4
+    {
+        Metin2::OffsetConfig cfg{};
+        cfg.processName = "metin2client.exe";
+        cfg.localPlayer = 0x123456ULL;
+        cfg.offHP = 0x100ULL;
+        cfg.offMaxHP = 0x120ULL;
+        cfg.hpValueType = 4;
+        const std::string tmpIni = "/tmp/m2bot_ascii_hp_test.ini";
+        std::string err;
+        assert(Metin2::SaveOffsetsIni(tmpIni, cfg));
+        Metin2::OffsetConfig loaded{};
+        assert(Metin2::LoadOffsetsIni(tmpIni, loaded, &err));
+        std::filesystem::remove(tmpIni);
+        assert(loaded.hpValueType == 4);
+    }
+
+    // 4. EntitySliceLayout extracts ASCII HP/MaxHP
+    {
+        Metin2::OffsetConfig cfg{};
+        cfg.entityListBase = 0x500000ULL;
+        cfg.coordBase = 0;
+        cfg.hpValueType = 4;
+        cfg.offHP = 0x10ULL;
+        cfg.offMaxHP = 0x24ULL;
+        cfg.offVID = 0x04ULL;
+        cfg.offPosX = 0x40ULL;
+        cfg.offPosY = 0x44ULL;
+        const auto layout = M2BotLogic::EntitySliceLayout::FromOffsets(cfg);
+        assert(layout.canBatch);
+        std::vector<uint8_t> entBuf(layout.spanSize, 0);
+        const char hpTxt[] = "3258";
+        const char maxTxt[] = "4000";
+        std::memcpy(entBuf.data() + (cfg.offHP - layout.minOffset), hpTxt, sizeof(hpTxt));
+        std::memcpy(entBuf.data() + (cfg.offMaxHP - layout.minOffset), maxTxt, sizeof(maxTxt));
+        uint32_t hp = 0, maxHp = 0;
+        assert(layout.ExtractHp(entBuf, cfg.offHP, 4, hp) && hp == 3258u);
+        assert(layout.ExtractHp(entBuf, cfg.offMaxHP, 4, maxHp) && maxHp == 4000u);
+    }
+
+    // 5. ScanBufferForCandidates + EvaluateScanCandidate with ScanValueType::AsciiText
+    {
+        std::vector<uint8_t> mem(64, 0);
+        // "13258\0" at +0 (must NOT match "3258"), "3258\0" at +11 (MUST match), "32589\0" at +24 (must NOT match)
+        std::memcpy(mem.data() + 0, "13258", 6);
+        std::memcpy(mem.data() + 11, "3258", 5);
+        std::memcpy(mem.data() + 24, "32589", 6);
+
+        std::vector<M2BotLogic::ScanCandidate> hits;
+        M2BotLogic::ScanBufferForCandidates(
+            0x25714CF5ULL, mem.data(), mem.size(),
+            M2BotLogic::ScanValueType::AsciiText, 3258u, 3258.0f, 0.0f,
+            0, 0, 100, hits, true, false);
+        assert(hits.size() == 1);
+        assert(hits[0].address == 0x25714D00ULL);
+        assert(hits[0].detectedType == M2BotLogic::ScanValueType::AsciiText);
+        assert(hits[0].rawUInt32 == 3258u);
+
+        assert(M2BotLogic::EvaluateScanCandidate(
+            hits[0], M2BotLogic::ScanValueType::AsciiText, M2BotLogic::ScanCompareMode::Decreased,
+            2908u, 2908.0f, 3258u, 3258.0f, 0.0f, 0.0, true));
+        assert(!M2BotLogic::EvaluateScanCandidate(
+            hits[0], M2BotLogic::ScanValueType::AsciiText, M2BotLogic::ScanCompareMode::Decreased,
+            3258u, 3258.0f, 3258u, 3258.0f, 0.0f, 0.0, true));
+    }
+
+    // 6. ComputePointerChainComplexityScore does not penalize unaligned structOffset for valueType == 4
+    {
+        M2BotLogic::PointerChainCandidate cAsc{};
+        cAsc.moduleRva = 0x100000ULL;
+        cAsc.structOffset = 0x25ULL;
+        cAsc.valueType = 4;
+        cAsc.verified = true;
+        cAsc.baseStable = true;
+        cAsc.valueStable = true;
+
+        M2BotLogic::PointerChainCandidate cU32Odd = cAsc;
+        cU32Odd.valueType = 0;
+        assert(M2BotLogic::ComputePointerChainComplexityScore(cAsc) <
+               M2BotLogic::ComputePointerChainComplexityScore(cU32Odd));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2715,6 +2829,7 @@ int main() {
     TestGeneralBugRegressionFixes();
     TestSettingsIniAndRadarPullSeparation();
     TestScannerBugFixesRound2();
+    TestAsciiTextHpSupport();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

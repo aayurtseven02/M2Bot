@@ -99,7 +99,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
             "Oto (Hepsi + 2B)",
             "UInt16 (2B)",
             "Float64",
-            "Oto (Int32+Float32)"
+            "Oto (Int32+Float32)",
+            "ASCII Metin (\"3258\")"
         };
 
         // =========================================================================
@@ -139,7 +140,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
                 ImGui::PushItemWidth(152.0f);
-                ImGui::Combo("Tip##S1Type", &m_scanner.valueTypeIdx, typeItems, 6);
+                ImGui::Combo("Tip##S1Type", &m_scanner.valueTypeIdx, typeItems, 7);
                 ImGui::PopItemWidth();
                 if (!m_scanner.hasScannedOnce) {
                     ImGui::SameLine();
@@ -612,6 +613,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ImGui::Text("%u (0x%08X)", c.rawUInt32, c.rawUInt32);
                             } else if (dispType == M2BotLogic::ScanValueType::UInt32) {
                                 ImGui::Text("%u", c.rawUInt32);
+                            } else if (dispType == M2BotLogic::ScanValueType::AsciiText) {
+                                ImGui::Text("\"%u\"", c.rawUInt32);
                             } else if (dispType == M2BotLogic::ScanValueType::UInt16) {
                                 ImGui::Text("%u", c.rawUInt32 & 0xFFFFu);
                             } else if (dispType == M2BotLogic::ScanValueType::Float64) {
@@ -622,8 +625,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::TableSetColumnIndex(2);
                             ImGui::TextUnformatted(
                                 dispType == M2BotLogic::ScanValueType::UInt32 ? "UInt32"
+                                : (dispType == M2BotLogic::ScanValueType::AsciiText ? "ASCII"
                                 : (dispType == M2BotLogic::ScanValueType::UInt16 ? "UInt16"
-                                : (dispType == M2BotLogic::ScanValueType::Float64 ? "Float64" : "Float32")));
+                                : (dispType == M2BotLogic::ScanValueType::Float64 ? "Float64" : "Float32"))));
                             ImGui::TableSetColumnIndex(3);
                             if (isVol) {
                                 ImGui::TextColored(ImVec4(0.98f, 0.35f, 0.28f, 1.0f), "OYNAK!");
@@ -937,7 +941,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
                 ImGui::PushItemWidth(152.0f);
-                ImGui::Combo("Tip##S2Type", &m_scanner.valueTypeIdx, typeItems, 6);
+                ImGui::Combo("Tip##S2Type", &m_scanner.valueTypeIdx, typeItems, 7);
                 ImGui::PopItemWidth();
                 if (!m_scanner.hasScannedOnce) {
                     ImGui::SameLine();
@@ -1607,9 +1611,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
 void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memory) {
     // 1. Deger Tarayici
     ImGui::Text("Değer Tarama (Bilinmeyen Değer + 2M Sonuç)");
-    const char* typeItems[] = { "UInt32 (HP/VID)", "Float32 (X/Y)", "Oto (Hepsi+2B)", "UInt16 (2B)", "Float64 (8B)", "Oto (Int32+Float32)" };
+    const char* typeItems[] = { "UInt32 (HP/VID)", "Float32 (X/Y)", "Oto (Hepsi+2B)", "UInt16 (2B)", "Float64 (8B)", "Oto (Int32+Float32)", "ASCII Metin (\"3258\")" };
     ImGui::PushItemWidth(160.0f);
-    ImGui::Combo("Tip##ScanType", &m_scanner.valueTypeIdx, typeItems, 6);
+    ImGui::Combo("Tip##ScanType", &m_scanner.valueTypeIdx, typeItems, 7);
     ImGui::PopItemWidth();
     ImGui::SameLine();
     ImGui::PushItemWidth(115.0f);
@@ -1709,6 +1713,8 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
                 : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
             if (dispType == M2BotLogic::ScanValueType::UInt32) {
                 ImGui::Text("%u", cand.rawUInt32);
+            } else if (dispType == M2BotLogic::ScanValueType::AsciiText) {
+                ImGui::Text("\"%u\" (ASC)", cand.rawUInt32);
             } else if (dispType == M2BotLogic::ScanValueType::UInt16) {
                 ImGui::Text("%u (16)", cand.rawUInt32 & 0xFFFFu);
             } else if (dispType == M2BotLogic::ScanValueType::Float64) {
@@ -1773,6 +1779,16 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
     ImGui::PopItemWidth();
     ImGui::SameLine();
     ImGui::Checkbox("DLL Kökleri##AdvDll", &m_ptrScanner.includeGameDlls);
+    {
+        const char* advHpTypes[] = { "UInt32 (4B)", "Float32 (4B)", "UInt16 (2B)", "Float64 (8B)", "ASCII Metin (\"3258\")" };
+        int advHpType = std::clamp(m_offsets.hpValueType, 0, 4);
+        ImGui::PushItemWidth(165.0f);
+        if (ImGui::Combo("Veri Tipi##AdvPtrType", &advHpType, advHpTypes, 5)) {
+            m_offsets.hpValueType = advHpType;
+            m_editorBuffers.hpValueType = advHpType;
+        }
+        ImGui::PopItemWidth();
+    }
 
     if (!m_ptrScanner.scanning) {
         if (ImGui::Button("Pointer Tara##Adv")) {

@@ -160,6 +160,8 @@ private:
         size_t regionOffset = 0;
         uint64_t totalBytesToScan = 0;
         uint64_t bytesScanned = 0;
+        uint64_t scanStepStartMs = 0;
+        size_t prevCandidateCount = 0;
         size_t candidateIdx = 0;
 
         std::vector<UnknownSnapshotBlock> unknownSnapshot;
@@ -440,6 +442,8 @@ private:
         uint32_t s1PtrMinHp = 0;
         bool s1PtrSawDrop = false;
         uint64_t profLastSampleMs = 0;
+        uint64_t stepWatchLastLogMs = 0;
+        uint64_t stepWatchTickCount = 0;
         size_t profCandidateCountSnapshot = 0;
         int profRound = 0;
         size_t diagTotalExactMatches = 0;
@@ -583,7 +587,10 @@ private:
     void RenderScannerAdvancedSubTab(const MemoryManager& memory);
     void RenderStructInspectorSubTab(const MemoryManager& memory);
     void RenderOffsetsTab(const MemoryManager& memory, UiWindowState& windowState, UiCommands& cmds);
-    void RenderLogTab();
+    void RenderLogTab(const MemoryManager& memory);
+    void LogProcessAttachmentInfo(const MemoryManager& memory);
+    void LogMemoryAndScanSummary(const MemoryManager& memory, const char* reason);
+    std::string BuildDetailedDiagnosticReport(const MemoryManager& memory) const;
 
     HWND m_gameHwnd = nullptr;
     uint64_t m_moduleBase = 0;
@@ -632,6 +639,9 @@ private:
     std::vector<uint64_t> m_candidatePtrs;
 
     std::deque<std::string> m_logs;
+    DWORD m_lastLoggedPid = 0;
+    std::string m_logReportStatus;
+    bool m_logAutoScroll = true;
     std::string m_baseDirectory;
     std::string m_offsetsFilePath = "offsets.ini";
     std::string m_activeProfilePath;

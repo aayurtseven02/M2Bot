@@ -3,6 +3,7 @@
 #include "imgui/imgui.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@ inline const char* ScanValueTypeLabel(M2BotLogic::ScanValueType t) noexcept {
     case M2BotLogic::ScanValueType::Float32: return "Float32";
     case M2BotLogic::ScanValueType::UInt16: return "UInt16";
     case M2BotLogic::ScanValueType::Float64: return "Float64";
+    case M2BotLogic::ScanValueType::AsciiText: return "ASCII";
     case M2BotLogic::ScanValueType::AutoIntAndFloat: return "Oto(Int32+Float32)";
     case M2BotLogic::ScanValueType::AutoAll:
     default: return "Oto(Hepsi+2B)";
@@ -54,6 +56,11 @@ inline std::string FormatCandidateBrief(const M2BotLogic::ScanCandidate& c) {
                       static_cast<unsigned long long>(c.address),
                       c.isModuleStatic ? "Mod" : "Heap",
                       c.rawUInt32 & 0xFFFFu, c.rawUInt32 & 0xFFFFu);
+    } else if (c.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+        std::snprintf(buf, sizeof(buf), "0x%llX[ASCII,%s] \"%u\"",
+                      static_cast<unsigned long long>(c.address),
+                      c.isModuleStatic ? "Mod" : "Heap",
+                      c.rawUInt32);
     } else {
         std::snprintf(buf, sizeof(buf), "0x%llX[U32,%s] val=%u (0x%08X)",
                       static_cast<unsigned long long>(c.address),
@@ -63,20 +70,51 @@ inline std::string FormatCandidateBrief(const M2BotLogic::ScanCandidate& c) {
     return std::string(buf);
 }
 
+inline bool ReadHpBytesFromMemory(const MemoryManager& memory,
+                                  uint64_t address,
+                                  int hpValueType,
+                                  uint8_t* outBuf16,
+                                  size_t& outLen) noexcept {
+    if (!outBuf16) {
+        outLen = 0;
+        return false;
+    }
+    std::memset(outBuf16, 0, 16);
+    const size_t want = M2BotLogic::HpEncodingByteSize(hpValueType);
+    if (memory.ReadBytes(address, outBuf16, want)) {
+        outLen = want;
+        return true;
+    }
+    if (hpValueType == 4) {
+        if (memory.ReadBytes(address, outBuf16, 8u)) {
+            outLen = 8u;
+            return true;
+        }
+        if (memory.ReadBytes(address, outBuf16, 4u)) {
+            outLen = 4u;
+            return true;
+        }
+    }
+    outLen = 0;
+    return false;
+}
+
 inline std::string SummarizeCandidatesBrief(const std::vector<M2BotLogic::ScanCandidate>& cands, size_t maxSamples = 5) {
-    size_t cU32 = 0, cF32 = 0, cF64 = 0, cU16 = 0, cStat = 0;
+    size_t cU32 = 0, cF32 = 0, cF64 = 0, cU16 = 0, cAsc = 0, cStat = 0;
     for (const auto& c : cands) {
         if (c.isModuleStatic) ++cStat;
         switch (c.detectedType) {
         case M2BotLogic::ScanValueType::Float32: ++cF32; break;
         case M2BotLogic::ScanValueType::Float64: ++cF64; break;
         case M2BotLogic::ScanValueType::UInt16: ++cU16; break;
+        case M2BotLogic::ScanValueType::AsciiText: ++cAsc; break;
         default: ++cU32; break;
         }
     }
     std::ostringstream oss;
     oss << "TipDagilim(U32=" << cU32 << ", F32=" << cF32 << ", F64=" << cF64
-        << ", U16=" << cU16 << " | Statik=" << cStat << ", Heap=" << (cands.size() - cStat) << ")";
+        << ", U16=" << cU16 << ", ASC=" << cAsc
+        << " | Statik=" << cStat << ", Heap=" << (cands.size() - cStat) << ")";
     const size_t n = std::min(cands.size(), maxSamples);
     if (n > 0) {
         oss << " | Ornekler: ";

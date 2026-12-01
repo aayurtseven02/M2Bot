@@ -563,11 +563,11 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
         if (playerBase == 0) {
             appendDiag("LocalPlayer pointer çözülemiyor");
         } else {
-            uint8_t hpBuf[8]{};
-            const size_t hpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
+            uint8_t hpBuf[16]{};
+            size_t hpBytes = 0;
             uint32_t hp = 0;
             const bool hpReadOk =
-                memory.ReadBytes(playerBase + m_offsets.offHP, hpBuf, hpBytes) &&
+                ReadHpBytesFromMemory(memory, playerBase + m_offsets.offHP, m_offsets.hpValueType, hpBuf, hpBytes) &&
                 M2BotLogic::DecodeHpFromBytes(hpBuf, hpBytes, m_offsets.hpValueType, hp);
 
             if (!hpReadOk) {
@@ -578,10 +578,11 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
                 uint32_t maxHp = 0;
                 bool maxOk = false;
                 if (m_offsets.offMaxHP != 0) {
-                    uint8_t maxBuf[8]{};
+                    uint8_t maxBuf[16]{};
+                    size_t maxBytes = 0;
                     maxOk =
-                        memory.ReadBytes(playerBase + m_offsets.offMaxHP, maxBuf, hpBytes) &&
-                        M2BotLogic::DecodeHpFromBytes(maxBuf, hpBytes, m_offsets.hpValueType, maxHp);
+                        ReadHpBytesFromMemory(memory, playerBase + m_offsets.offMaxHP, m_offsets.hpValueType, maxBuf, maxBytes) &&
+                        M2BotLogic::DecodeHpFromBytes(maxBuf, maxBytes, m_offsets.hpValueType, maxHp);
                     if (!maxOk || maxHp > 200000000U) {
                         maxOk = false;
                         appendDiag("OffMaxHP geçersiz değer veriyor");
@@ -608,19 +609,20 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
 
     // 1b. SP / Mana okuma (HP veya ayri ManaBase uzerinden)
     if (m_offsets.HasManaOffsets() && manaBase != 0) {
-        uint8_t mpBuf[8]{};
-        const size_t mpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
+        uint8_t mpBuf[16]{};
+        size_t mpBytes = 0;
         uint32_t mp = 0;
-        if (memory.ReadBytes(manaBase + m_offsets.offMP, mpBuf, mpBytes) &&
+        if (ReadHpBytesFromMemory(memory, manaBase + m_offsets.offMP, m_offsets.hpValueType, mpBuf, mpBytes) &&
             M2BotLogic::DecodeHpFromBytes(mpBuf, mpBytes, m_offsets.hpValueType, mp) &&
             mp <= 200000000U) {
             uint32_t maxMp = 0;
             bool maxMpOk = false;
             if (m_offsets.offMaxMP != 0) {
-                uint8_t maxMpBuf[8]{};
+                uint8_t maxMpBuf[16]{};
+                size_t maxMpBytes = 0;
                 maxMpOk =
-                    memory.ReadBytes(manaBase + m_offsets.offMaxMP, maxMpBuf, mpBytes) &&
-                    M2BotLogic::DecodeHpFromBytes(maxMpBuf, mpBytes, m_offsets.hpValueType, maxMp) &&
+                    ReadHpBytesFromMemory(memory, manaBase + m_offsets.offMaxMP, m_offsets.hpValueType, maxMpBuf, maxMpBytes) &&
+                    M2BotLogic::DecodeHpFromBytes(maxMpBuf, maxMpBytes, m_offsets.hpValueType, maxMp) &&
                     maxMp > 0 && maxMp <= 200000000U;
             }
             if (!maxMpOk) {
@@ -805,7 +807,6 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
     }
 
     const bool readEntityHp = (m_offsets.coordBase == 0 && m_offsets.offHP != 0);
-    const size_t entityHpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
     for (uint64_t entityPtr : m_candidatePtrs) {
         uint32_t entityHP = 0;
         uint32_t entityMaxHP = 0;
@@ -835,9 +836,10 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
         } else {
             bool hpOk = !readEntityHp;
             if (readEntityHp) {
-                uint8_t hb[8]{};
-                hpOk = memory.ReadBytes(entityPtr + m_offsets.offHP, hb, entityHpBytes) &&
-                       M2BotLogic::DecodeHpFromBytes(hb, entityHpBytes, m_offsets.hpValueType, entityHP);
+                uint8_t hb[16]{};
+                size_t hbLen = 0;
+                hpOk = ReadHpBytesFromMemory(memory, entityPtr + m_offsets.offHP, m_offsets.hpValueType, hb, hbLen) &&
+                       M2BotLogic::DecodeHpFromBytes(hb, hbLen, m_offsets.hpValueType, entityHP);
             }
             readOk =
                 hpOk &&
@@ -845,9 +847,10 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
                 memory.ReadMemory<float>(entityPtr + m_offsets.offPosX, entX) &&
                 memory.ReadMemory<float>(entityPtr + m_offsets.offPosY, entY);
             if (readOk && readEntityHp && m_offsets.offMaxHP != 0) {
-                uint8_t mb[8]{};
-                if (memory.ReadBytes(entityPtr + m_offsets.offMaxHP, mb, entityHpBytes)) {
-                    M2BotLogic::DecodeHpFromBytes(mb, entityHpBytes, m_offsets.hpValueType, entityMaxHP);
+                uint8_t mb[16]{};
+                size_t mbLen = 0;
+                if (ReadHpBytesFromMemory(memory, entityPtr + m_offsets.offMaxHP, m_offsets.hpValueType, mb, mbLen)) {
+                    M2BotLogic::DecodeHpFromBytes(mb, mbLen, m_offsets.hpValueType, entityMaxHP);
                 }
             }
             if (readOk && m_offsets.offType != 0) {
@@ -1173,10 +1176,10 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
                 m_wizard.hpProbeFlipCount = 0;
                 m_wizard.hpProbeWindowStartMs = nowMs;
             }
-            uint8_t pb[8]{};
-            const size_t pbBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
+            uint8_t pb[16]{};
+            size_t pbBytes = 0;
             uint32_t pv = 0;
-            if (memory.ReadBytes(m_wizard.selectedHpAddress, pb, pbBytes) &&
+            if (ReadHpBytesFromMemory(memory, m_wizard.selectedHpAddress, m_offsets.hpValueType, pb, pbBytes) &&
                 M2BotLogic::DecodeHpFromBytes(pb, pbBytes, m_offsets.hpValueType, pv) &&
                 pv <= 200000000U) {
                 m_wizard.hpProbeReadable = true;
@@ -1239,7 +1242,7 @@ void GameAutomationEngine::SyncOffsetBuffersFromConfig() {
     CopyStringToBuffer(Metin2::FormatPointerChain(m_offsets.entityListChain), m_editorBuffers.entityListChain, sizeof(m_editorBuffers.entityListChain));
     CopyStringToBuffer(Metin2::FormatHex(m_offsets.targetVIDOffset), m_editorBuffers.targetVIDOffset, sizeof(m_editorBuffers.targetVIDOffset));
     CopyStringToBuffer(Metin2::FormatPointerChain(m_offsets.targetVIDChain), m_editorBuffers.targetVIDChain, sizeof(m_editorBuffers.targetVIDChain));
-    m_editorBuffers.hpValueType = std::clamp(m_offsets.hpValueType, 0, 3);
+    m_editorBuffers.hpValueType = std::clamp(m_offsets.hpValueType, 0, 4);
     CopyStringToBuffer(Metin2::FormatHex(m_offsets.offHP), m_editorBuffers.offHP, sizeof(m_editorBuffers.offHP));
     CopyStringToBuffer(Metin2::FormatHex(m_offsets.offMaxHP), m_editorBuffers.offMaxHP, sizeof(m_editorBuffers.offMaxHP));
     CopyStringToBuffer(Metin2::FormatHex(m_offsets.offMP), m_editorBuffers.offMP, sizeof(m_editorBuffers.offMP));
@@ -1297,7 +1300,7 @@ bool GameAutomationEngine::ApplyOffsetBuffersToConfig(std::string& outStatus) {
         outStatus = "Gecersiz ManaChain (ornek: 0x10)";
         return false;
     }
-    next.hpValueType = std::clamp(m_editorBuffers.hpValueType, 0, 3);
+    next.hpValueType = std::clamp(m_editorBuffers.hpValueType, 0, 4);
     if (!parseField("EntityListBase", m_editorBuffers.entityListBase, next.entityListBase)) return false;
     if (next.entityListBase == 0) next.entityListModule.clear();
     if (!Metin2::ParsePointerChain(m_editorBuffers.entityListChain, next.entityListChain)) {

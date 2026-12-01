@@ -743,8 +743,8 @@ void GameAutomationEngine::RenderOffsetsTab(const MemoryManager& memory,
         ImGui::InputText("CoordChain", m_editorBuffers.coordChain, sizeof(m_editorBuffers.coordChain));
         ImGui::InputText("ManaBase (Opsiyonel)", m_editorBuffers.manaBase, sizeof(m_editorBuffers.manaBase));
         ImGui::InputText("ManaChain", m_editorBuffers.manaChain, sizeof(m_editorBuffers.manaChain));
-        const char* hpTypeLabels[] = { "UInt32 (4B)", "Float32 (4B)", "UInt16 (2B)", "Float64 (8B)" };
-        ImGui::Combo("HP Veri Tipi", &m_editorBuffers.hpValueType, hpTypeLabels, 4);
+        const char* hpTypeLabels[] = { "UInt32 (4B)", "Float32 (4B)", "UInt16 (2B)", "Float64 (8B)", "ASCII Metin (\"3258\")" };
+        ImGui::Combo("HP Veri Tipi", &m_editorBuffers.hpValueType, hpTypeLabels, 5);
         ImGui::InputText("EntityListBase", m_editorBuffers.entityListBase, sizeof(m_editorBuffers.entityListBase));
         ImGui::InputText("EntityListChain", m_editorBuffers.entityListChain, sizeof(m_editorBuffers.entityListChain));
         ImGui::InputText("TargetVIDOffset", m_editorBuffers.targetVIDOffset, sizeof(m_editorBuffers.targetVIDOffset));

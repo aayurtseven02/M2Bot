@@ -325,7 +325,7 @@ inline bool SaveOffsetsIni(const std::string& filePath, const OffsetConfig& cfg)
     }
     out << "TargetVIDChain=" << FormatPointerChain(cfg.targetVIDChain) << "\n\n"
         << "[EntityOffsets]\n"
-        << "HpValueType=" << std::clamp(cfg.hpValueType, 0, 3) << "\n"
+        << "HpValueType=" << std::clamp(cfg.hpValueType, 0, 4) << "\n"
         << "OffHP=" << FormatHex(cfg.offHP) << "\n"
         << "OffMaxHP=" << FormatHex(cfg.offMaxHP) << "\n"
         << "OffMP=" << FormatHex(cfg.offMP) << "\n"
@@ -422,7 +422,7 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
         } else if (key == "HpValueType") {
             size_t t = 0;
             if (ParseDecSize(val, t)) {
-                loaded.hpValueType = static_cast<int>(std::min<size_t>(t, 3u));
+                loaded.hpValueType = static_cast<int>(std::min<size_t>(t, 4u));
             }
         } else if (key == "EntityListBase") {
             if (!parseHexOrWarn(loaded.entityListBase)) return false;

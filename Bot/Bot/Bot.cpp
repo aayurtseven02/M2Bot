@@ -3138,6 +3138,30 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
     }
 }
 
+void GameAutomationEngine::StartContinuousDropScan(const MemoryManager& memory, bool useChanged) {
+    StartUnknownScan(memory);
+    if (!m_scanner.scanning) {
+        return;
+    }
+    m_scanner.continuousDropMode = true;
+    m_scanner.continuousUseChanged = useChanged;
+    m_scanner.encryptedScanMode = useChanged;
+    m_scanner.continuousPassCount = 0;
+    m_scanner.continuousEmptyRetries = 0;
+    m_scanner.continuousWaitUntilMs = 0;
+    m_scanner.compareModeIdx = static_cast<int>(
+        useChanged ? M2BotLogic::ScanCompareMode::Changed : M2BotLogic::ScanCompareMode::Decreased);
+    m_scanner.statusMessage =
+        "Sürekli Düşen HP Taraması (1/2): Tüm oyun belleği anlık alınıyor (hasar almaya devam edebilirsiniz)...";
+    char logBuf[224]{};
+    std::snprintf(logBuf, sizeof(logBuf),
+                  "[SÜREKLİ TARAMA BAŞLADI] Şifreli/DeğişenMod=%s | Tip=%s | Bölge=%zu",
+                  useChanged ? "Evet" : "Hayır(SadeceDüşüş)",
+                  ScanValueTypeLabel(m_scanner.activeScanType),
+                  m_scanner.regions.size());
+    AddLog(logBuf);
+}
+
 void GameAutomationEngine::StartNextScan() {
     if (!m_scanner.hasUnknownSnapshot && m_scanner.candidates.empty()) {
         m_scanner.statusMessage = "Daraltılacak sonuç yok. 'Geri Al' veya 'İlk Tara' kullanın.";
@@ -4000,11 +4024,37 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                           static_cast<double>(m_scanner.unknownSkippedBytes) / (1024.0 * 1024.0));
             AddLog(logBuf);
         }
+        if (m_scanner.continuousDropMode) {
+            for (auto& blk : m_scanner.unknownSnapshot) {
+                blk.prevMask = blk.stableMask;
+            }
+            m_scanner.continuousPassCount = 1;
+            m_scanner.continuousEmptyRetries = 0;
+            m_scanner.continuousWaitUntilMs = nowMs + 500ULL;
+            m_scanner.unknownBlockIdx = 0;
+            m_scanner.unknownBlockOffset = 0;
+            m_scanner.unknownPruneKeptCount = 0;
+            m_scanner.unknownMaskOnlyPass = true;
+            m_scanner.bytesScanned = 0;
+            m_scanner.scanStepStartMs = nowMs;
+            m_scanner.totalBytesToScan = m_scanner.unknownSnapshotBytes;
+            m_scanner.phase = ScannerState::ScanPhase::UnknownNext;
+            m_scanner.scanning = true;
+            char cmsg[192]{};
+            std::snprintf(cmsg, sizeof(cmsg),
+                          "Sürekli Tarama: Bellek alındı (%.1f MB). 0.5 sn hasar bekleniyor -> 1. düşüş turu başlıyor...",
+                          static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0));
+            m_scanner.statusMessage = cmsg;
+        }
         break;
     }
 
     case ScannerState::ScanPhase::UnknownNext: {
-        const bool pruneIdleOnly = (cmpMode == M2BotLogic::ScanCompareMode::Unchanged);
+        if (m_scanner.continuousDropMode && nowMs < m_scanner.continuousWaitUntilMs) {
+            return;
+        }
+        const bool pruneIdleOnly = !m_scanner.continuousDropMode && (cmpMode == M2BotLogic::ScanCompareMode::Unchanged);
+        const bool useMaskOnly = pruneIdleOnly || m_scanner.unknownMaskOnlyPass || m_scanner.continuousDropMode;
         while (m_scanner.unknownBlockIdx < m_scanner.unknownSnapshot.size()) {
             auto& blk = m_scanner.unknownSnapshot[m_scanner.unknownBlockIdx];
             if (m_scanner.unknownBlockOffset >= blk.data.size()) {
@@ -4026,7 +4076,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                         valType,
                         blk.stableMask.data(),
                         m_scanner.unknownBlockOffset);
-                } else if (m_scanner.unknownMaskOnlyPass) {
+                } else if (useMaskOnly) {
                     m_scanner.unknownPruneKeptCount += M2BotLogic::PruneUnknownDiffMask(
                         blk.data.data() + m_scanner.unknownBlockOffset,
                         m_scanner.chunkBuffer.data(),
@@ -4070,7 +4120,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                                 valType,
                                 blk.stableMask.data(),
                                 m_scanner.unknownBlockOffset + pOff);
-                        } else if (m_scanner.unknownMaskOnlyPass) {
+                        } else if (useMaskOnly) {
                             m_scanner.unknownPruneKeptCount += M2BotLogic::PruneUnknownDiffMask(
                                 blk.data.data() + m_scanner.unknownBlockOffset + pOff,
                                 m_scanner.chunkBuffer.data(),
@@ -4112,7 +4162,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_scanner.unknownBlockOffset += chunkLen;
             m_scanner.bytesScanned += chunkLen;
 
-            if (!pruneIdleOnly && !m_scanner.unknownMaskOnlyPass &&
+            if (!pruneIdleOnly && !useMaskOnly &&
                 m_scanner.candidates.size() >= ScannerState::kMaxCandidates) {
                 // 2M siniri dolduysa taramayi yarida kesip ust bellegi kaybetme:
                 // tum anlik goruntuyu yerinde maske guncelleme moduna cevir!
@@ -4129,6 +4179,107 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
                 return;
             }
+        }
+
+        if (m_scanner.continuousDropMode) {
+            const size_t kept = m_scanner.unknownPruneKeptCount;
+            if (kept == 0) {
+                for (auto& blk : m_scanner.unknownSnapshot) {
+                    if (!blk.prevMask.empty()) {
+                        blk.stableMask = blk.prevMask;
+                    }
+                }
+                ++m_scanner.continuousEmptyRetries;
+                if (m_scanner.continuousEmptyRetries >= 14) {
+                    m_scanner.ReleaseUnknownSnapshot();
+                    m_scanner.scanning = false;
+                    m_scanner.phase = ScannerState::ScanPhase::Idle;
+                    m_scanner.lastNarrowEmpty = true;
+                    m_scanner.statusMessage =
+                        "Sürekli Tarama: 7+ saniyedir düşüş görülmedi! Hasar aldığınızdan emin olup tekrar deneyin (veya Şifreli/Değişen işaretleyin).";
+                    AddLog("[SÜREKLİ TARAMA BOŞ] 14 denemede 0 düşüş/değişim algılandı.");
+                    break;
+                }
+                m_scanner.continuousWaitUntilMs = nowMs + 500ULL;
+                m_scanner.unknownBlockIdx = 0;
+                m_scanner.unknownBlockOffset = 0;
+                m_scanner.unknownPruneKeptCount = 0;
+                m_scanner.bytesScanned = 0;
+                char rmsg[192]{};
+                std::snprintf(rmsg, sizeof(rmsg),
+                              "Sürekli Tarama [Tur %d | Bekleme %d/14]: Henüz hasar gelmedi, 0.5 sn sonra tekrar deneniyor...",
+                              m_scanner.continuousPassCount, m_scanner.continuousEmptyRetries);
+                m_scanner.statusMessage = rmsg;
+                break;
+            }
+
+            {
+                char logBuf[192]{};
+                std::snprintf(logBuf, sizeof(logBuf),
+                              "[SÜREKLİ TUR #%d] Süre=%llums | KalanSlot=%zu",
+                              m_scanner.continuousPassCount,
+                              static_cast<unsigned long long>(nowMs - m_scanner.scanStepStartMs),
+                              kept);
+                AddLog(logBuf);
+            }
+
+            if (kept > 100000u && m_scanner.continuousPassCount < 6) {
+                for (auto& blk : m_scanner.unknownSnapshot) {
+                    blk.prevMask = blk.stableMask;
+                }
+                ++m_scanner.continuousPassCount;
+                m_scanner.continuousEmptyRetries = 0;
+                m_scanner.continuousWaitUntilMs = nowMs + 500ULL;
+                m_scanner.unknownBlockIdx = 0;
+                m_scanner.unknownBlockOffset = 0;
+                m_scanner.unknownPruneKeptCount = 0;
+                m_scanner.bytesScanned = 0;
+                m_scanner.scanStepStartMs = nowMs;
+                char pmsg[192]{};
+                std::snprintf(pmsg, sizeof(pmsg),
+                              "Sürekli Tarama [Tur %d]: %zu aday kaldı -> 0.5 sn sonra tekrar düşenler süzülüyor...",
+                              m_scanner.continuousPassCount, kept);
+                m_scanner.statusMessage = pmsg;
+                break;
+            }
+
+            // Adaylar <= 100k (veya 6 tur bitti): adaylari cikar ve 50ms Canli Izlemeye gec!
+            m_scanner.candidates.clear();
+            m_scanner.candidates.reserve(std::min<size_t>(kept, 100000u));
+            for (const auto& blk : m_scanner.unknownSnapshot) {
+                if (m_scanner.candidates.size() >= 100000u) {
+                    break;
+                }
+                M2BotLogic::ExtractCandidatesFromStableMask(
+                    blk.baseAddress,
+                    blk.data.data(),
+                    blk.data.size(),
+                    blk.stableMask.data(),
+                    valType,
+                    modBase,
+                    modSize,
+                    100000u,
+                    m_scanner.candidates);
+            }
+            const bool keepEnc = m_scanner.continuousUseChanged;
+            m_scanner.ReleaseUnknownSnapshot();
+            m_scanner.encryptedScanMode = keepEnc;
+            m_scanner.scanning = false;
+            m_scanner.phase = ScannerState::ScanPhase::Idle;
+            m_scanner.hasScannedOnce = !m_scanner.candidates.empty();
+            m_scanner.lastNarrowEmpty = m_scanner.candidates.empty();
+            if (!m_scanner.candidates.empty()) {
+                if (m_scanner.candidates.size() <= 50000u) {
+                    M2BotLogic::SortScanCandidatesForDisplay(m_scanner.candidates, !keepEnc);
+                }
+                AddLog("[SÜREKLİ TARAMA -> 50ms CANLI İZLEME] Çıkarılan=" +
+                       std::to_string(m_scanner.candidates.size()) + " | " +
+                       SummarizeCandidatesBrief(m_scanner.candidates, 5));
+                StartWizardStepWatch(0, nowMs);
+            } else {
+                m_scanner.statusMessage = "Sürekli Tarama: Aday çıkarılamadı.";
+            }
+            break;
         }
 
         if (pruneIdleOnly) {
@@ -7555,9 +7706,25 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                     ImGui::SameLine();
                     if (ImGui::Button("İptal##S1ScanCancel", ImVec2(-1.0f, 0.0f))) {
                         m_scanner.scanning = false;
+                        m_scanner.continuousDropMode = false;
                         m_scanner.phase = ScannerState::ScanPhase::Idle;
                     }
+                    if (!m_scanner.statusMessage.empty()) {
+                        ImGui::TextColored(ImVec4(0.45f, 0.88f, 0.98f, 1.0f), "%s", m_scanner.statusMessage.c_str());
+                    }
                 } else if (!m_scanner.hasScannedOnce) {
+                    static bool s_continuousIncludeEncrypted = false;
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.42f, 0.12f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.52f, 0.16f, 1.0f));
+                    if (ImGui::Button("Sürekli Hasar Al -> Düşen HP Yakala (ÖNERİLEN)##S1ContDrop")) {
+                        m_wizard.selectedHpAddress = 0;
+                        ResetPointerScan();
+                        StartContinuousDropScan(memory, s_continuousIncludeEncrypted);
+                    }
+                    ImGui::PopStyleColor(2);
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Şifreli/Değişen Dahil##S1ContEnc", &s_continuousIncludeEncrypted);
+
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.56f, 0.28f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.68f, 0.36f, 1.0f));
                     if (ImGui::Button("1. HP İlk Tara##S1First")) {
@@ -7665,6 +7832,14 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ResetPointerScan();
                             StartUnknownScan(memory);
                         }
+                        ImGui::SameLine();
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.42f, 0.12f, 1.0f));
+                        if (ImGui::Button("Sürekli Hasar Al -> Düşen HP (Oto)##S1ContInline")) {
+                            m_wizard.selectedHpAddress = 0;
+                            ResetPointerScan();
+                            StartContinuousDropScan(memory, false);
+                        }
+                        ImGui::PopStyleColor();
                     } else if (m_scanner.hasUnknownSnapshot) {
                         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.12f, 0.16f, 0.24f, 0.96f));
                         if (ImGui::BeginChild("S1UnknownGuidePanel", ImVec2(0.0f, 0.0f),

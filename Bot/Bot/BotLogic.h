@@ -1473,6 +1473,70 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
     return kept;
 }
 
+inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
+                                            const uint8_t* data,
+                                            size_t size,
+                                            const uint8_t* stableMask,
+                                            ScanValueType type,
+                                            uint64_t moduleBase,
+                                            uint32_t moduleSize,
+                                            size_t maxCandidates,
+                                            std::vector<ScanCandidate>& outCandidates) {
+    if (!data || !stableMask || size < 4 || outCandidates.size() >= maxCandidates) {
+        return;
+    }
+    const ScanValueType diffType =
+        (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
+            ? ScanValueType::UInt32
+            : type;
+    const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
+    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u : 3u;
+    if (size <= minTail) {
+        return;
+    }
+    const size_t limit = size - minTail;
+    for (size_t off = 0; off < limit; off += step) {
+        const size_t slotIdx = off >> 1;
+        if ((stableMask[slotIdx >> 3] & (1u << (slotIdx & 7u))) == 0u) {
+            continue;
+        }
+        uint32_t u32 = 0;
+        float f32 = 0.0f;
+        double f64 = 0.0;
+        ScanValueType candType = diffType;
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
+            uint16_t u16 = 0;
+            std::memcpy(&u16, data + off, sizeof(u16));
+            u32 = u16;
+            candType = ScanValueType::UInt16;
+        } else {
+            std::memcpy(&u32, data + off, sizeof(u32));
+            std::memcpy(&f32, data + off, sizeof(f32));
+            if (diffType == ScanValueType::Float64) {
+                std::memcpy(&f64, data + off, sizeof(f64));
+            } else if ((type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+                       u32 >= 0x3C23D70Au && u32 <= 0x4B189680u &&
+                       std::isfinite(f32) && f32 >= 0.01f && f32 <= 10000000.0f) {
+                candType = ScanValueType::Float32;
+            }
+        }
+        const uint64_t addr = bufferBaseAddress + off;
+        const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
+        ScanCandidate cand{};
+        cand.address = addr;
+        cand.rawUInt32 = u32;
+        cand.rawFloat = f32;
+        cand.rawDouble = f64;
+        cand.isModuleStatic = isStatic;
+        cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
+        cand.detectedType = candType;
+        outCandidates.push_back(cand);
+        if (outCandidates.size() >= maxCandidates) {
+            break;
+        }
+    }
+}
+
 inline void FindPointerMatchesInBuffer(uint64_t bufferBaseAddress,
                                        const uint8_t* data,
                                        size_t size,
@@ -2644,7 +2708,7 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
                 score += 80;
             }
             if (droppedToTiny) {
-                score -= 600;
+                score -= nonZeroMin ? 150 : 600;
             }
         }
         score += std::min<int>(t.decreaseCount, 4) * 40;
@@ -2701,7 +2765,8 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         }
         const uint32_t totalFlips =
             static_cast<uint32_t>(t.decreaseCount) + static_cast<uint32_t>(t.increaseCount);
-        if ((siblingAddr == 0 && totalFlips >= 15u) || totalFlips >= 40u) {
+        const uint32_t oscillatingPairs = std::min<uint32_t>(t.decreaseCount, t.increaseCount);
+        if ((siblingAddr == 0 && oscillatingPairs >= 5u && totalFlips >= 15u) || totalFlips >= 80u) {
             score -= 500;
         }
 

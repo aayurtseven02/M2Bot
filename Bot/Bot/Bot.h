@@ -104,10 +104,12 @@ private:
         uint64_t baseAddress = 0;
         std::vector<uint8_t> data;
         std::vector<uint8_t> stableMask;
+        std::vector<uint8_t> prevMask;
 
         void InitStableMask() {
             const size_t slotCount = (data.size() + 1u) >> 1;
             stableMask.assign((slotCount + 7u) >> 3, 0xFFu);
+            prevMask.clear();
         }
     };
 
@@ -146,6 +148,11 @@ private:
         bool cameFromUnknownScan = false;
         bool encryptedScanMode = false;
         bool unknownMaskOnlyPass = false;
+        bool continuousDropMode = false;
+        bool continuousUseChanged = false;
+        int continuousPassCount = 0;
+        int continuousEmptyRetries = 0;
+        uint64_t continuousWaitUntilMs = 0;
         bool lastNarrowEmpty = false;
         bool targetHasInt = true;
         uint32_t targetU32 = 0;
@@ -225,6 +232,11 @@ private:
             unknownBlockOffset = 0;
             unknownPruneKeptCount = 0;
             unknownMaskOnlyPass = false;
+            continuousDropMode = false;
+            continuousUseChanged = false;
+            continuousPassCount = 0;
+            continuousEmptyRetries = 0;
+            continuousWaitUntilMs = 0;
             unknownSkippedRegions = 0;
             unknownSkippedBytes = 0;
             hasUnknownSnapshot = false;
@@ -519,6 +531,7 @@ private:
     bool CheckAndBindStep1MaxHp(const MemoryManager& memory);
     void ResetWizardStepByStep();
     void StartUnknownScan(const MemoryManager& memory);
+    void StartContinuousDropScan(const MemoryManager& memory, bool useChanged);
     void StartNextScan();
     void RestorePreviousScan();
     void ResetScan();

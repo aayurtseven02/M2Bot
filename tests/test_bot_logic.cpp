@@ -2179,6 +2179,76 @@ void TestUnknownOverflowAndEncryptedRankingFixes() {
     assert(rankedPct[0].score >= 800);
 }
 
+void TestContinuousDropMaskExtractionAndRanking() {
+    // 1. PruneUnknownDiffMask over 3 continuous damage sweeps + ExtractCandidatesFromStableMask
+    std::vector<uint8_t> buf0(64, 0);
+    std::vector<uint8_t> buf1(64, 0);
+    std::vector<uint8_t> buf2(64, 0);
+    auto writeU32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) {
+        std::memcpy(b.data() + off, &v, 4);
+    };
+    // Static decoy at 0x04
+    writeU32(buf0, 4, 2908u);
+    writeU32(buf1, 4, 2908u);
+    writeU32(buf2, 4, 2908u);
+    // Real continuously-dropping HP at 0x10: 2908 -> 2750 -> 2610
+    writeU32(buf0, 16, 2908u);
+    writeU32(buf1, 16, 2750u);
+    writeU32(buf2, 16, 2610u);
+    // Float HP at 0x20: 100.0f -> 95.5f -> 91.0f
+    float f0 = 100.0f, f1 = 95.5f, f2 = 91.0f;
+    std::memcpy(buf0.data() + 32, &f0, 4);
+    std::memcpy(buf1.data() + 32, &f1, 4);
+    std::memcpy(buf2.data() + 32, &f2, 4);
+
+    const size_t slotCount = (buf0.size() + 1u) >> 1;
+    std::vector<uint8_t> mask((slotCount + 7u) >> 3, 0xFFu);
+
+    const size_t kept1 = M2BotLogic::PruneUnknownDiffMask(
+        buf0.data(), buf1.data(), buf0.size(),
+        M2BotLogic::ScanValueType::AutoIntAndFloat,
+        M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, mask.data(), 0u);
+    assert(kept1 >= 2u);
+
+    const size_t kept2 = M2BotLogic::PruneUnknownDiffMask(
+        buf1.data(), buf2.data(), buf1.size(),
+        M2BotLogic::ScanValueType::AutoIntAndFloat,
+        M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, mask.data(), 0u);
+    assert(kept2 >= 2u);
+
+    std::vector<M2BotLogic::ScanCandidate> extracted;
+    M2BotLogic::ExtractCandidatesFromStableMask(
+        0x40000000ULL,
+        buf2.data(),
+        buf2.size(),
+        mask.data(),
+        M2BotLogic::ScanValueType::AutoIntAndFloat,
+        0ULL,
+        0ULL,
+        100u,
+        extracted);
+    assert(extracted.size() == 2u);
+    assert(extracted[0].address == 0x40000010ULL && extracted[0].rawUInt32 == 2610u);
+    assert(extracted[1].address == 0x40000020ULL && std::abs(extracted[1].rawFloat - 91.0f) < 0.01f);
+
+    // 2. Monotonic continuous damage (20 drops, 0 increases) must NOT get -500 oscillation penalty
+    M2BotLogic::ScanCandidate contCand{};
+    contCand.address = 0x40000010ULL;
+    contCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+    contCand.rawUInt32 = 2908u;
+    auto contTrack = M2BotLogic::MakeAutoHpTrack(contCand);
+    for (uint32_t i = 1; i <= 20; ++i) {
+        M2BotLogic::UpdateAutoHpTrackSample(contTrack, 2908u - i * 40u, 0.0f);
+    }
+    assert(contTrack.decreaseCount == 20u);
+    assert(contTrack.increaseCount == 0u);
+    const auto ranked = M2BotLogic::RankAutoHpTracks({ contTrack }, 16, false);
+    assert(ranked.size() == 1);
+    assert(ranked[0].score >= 750);
+}
+
 } // namespace
 
 int main() {
@@ -2204,6 +2274,7 @@ int main() {
     TestAuditPassFixes();
     TestImage7BroadWatchAndEncryptedScanFixes();
     TestUnknownOverflowAndEncryptedRankingFixes();
+    TestContinuousDropMaskExtractionAndRanking();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

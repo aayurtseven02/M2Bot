@@ -108,8 +108,8 @@ private:
     struct ScannerState {
         static constexpr size_t kMaxCandidates = 2000000;
         static constexpr size_t kChunkSize = 1024 * 1024; // 1 MB
-        static constexpr size_t kMaxUnknownSnapshotBytes = 256ULL * 1024ULL * 1024ULL;
-        static constexpr size_t kMaxUnknownRegionBytes = 64ULL * 1024ULL * 1024ULL;
+        static constexpr size_t kMaxUnknownSnapshotBytes = 768ULL * 1024ULL * 1024ULL;
+        static constexpr size_t kMaxUnknownRegionBytes = 256ULL * 1024ULL * 1024ULL;
 
         enum class ScanPhase {
             Idle = 0,
@@ -132,6 +132,7 @@ private:
         bool fastAlignedManual = false;
         bool hasScannedOnce = false;
         bool hasUnknownSnapshot = false;
+        bool cameFromUnknownScan = false;
         bool lastNarrowEmpty = false;
         bool targetHasInt = true;
         uint32_t targetU32 = 0;
@@ -353,6 +354,8 @@ private:
         bool step2SpConfirmed = false;
         bool step3XyConfirmed = false;
         bool allowUnalignedScan = false;
+        bool broadScanTriedWritable = false;
+        int autoStartStepWatchKind = -1; // -1 = yok, 0 = HP, 1 = SP
         bool stepWatchActive = false;
         int stepWatchKind = 0; // 0 = HP, 1 = SP
         size_t stepWatchCursor = 0;

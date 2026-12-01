@@ -1012,6 +1012,9 @@ inline float ComputeExactScanFloatTolerance(ScanValueType valType,
         (valType == ScanValueType::AutoIntAndFloat ||
          valType == ScanValueType::AutoAll);
     if (targetHasInt) {
+        if (valType == ScanValueType::AutoAll && !strictWizardMode) {
+            return std::min(baseTol, 0.55f);
+        }
         if (isAutoComposite) {
             return std::min(baseTol, 0.01f);
         }
@@ -1250,14 +1253,24 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
             }
         }
 
+        ScanValueType candType = diffType;
+        if ((type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+            prevU32 >= 0x3F800000u && prevU32 <= 0x4B189680u &&
+            currU32 >= 0x3F800000u && currU32 <= 0x4B189680u &&
+            std::isfinite(prevF32) && std::isfinite(currF32) &&
+            prevF32 >= 1.0f && prevF32 <= 10000000.0f &&
+            currF32 >= 1.0f && currF32 <= 10000000.0f) {
+            candType = ScanValueType::Float32;
+        }
+
         ScanCandidate prevDummy{};
         prevDummy.rawUInt32 = prevU32;
         prevDummy.rawFloat = prevF32;
         prevDummy.rawDouble = prevF64;
-        prevDummy.detectedType = diffType;
+        prevDummy.detectedType = candType;
 
         if (!EvaluateScanCandidate(
-                prevDummy, diffType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64)) {
+                prevDummy, candType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64)) {
             continue;
         }
 
@@ -1271,7 +1284,7 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         cand.rawDouble = currF64;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
-        cand.detectedType = diffType;
+        cand.detectedType = candType;
         outCandidates.push_back(cand);
 
         if (outCandidates.size() >= maxCandidates) {
@@ -2188,7 +2201,8 @@ inline AutoHpTrack MakeAutoHpTrack(const ScanCandidate& cand) noexcept {
 inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
                                     uint32_t newU32,
                                     float newF32,
-                                    double newF64 = 0.0) noexcept {
+                                    double newF64 = 0.0,
+                                    bool allowEncryptedChanges = false) noexcept {
     if (track.eliminated) {
         return;
     }
@@ -2196,6 +2210,21 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
     if (track.detectedType == ScanValueType::UInt32 || track.detectedType == ScanValueType::UInt16) {
         const uint32_t sampleVal =
             (track.detectedType == ScanValueType::UInt16) ? (newU32 & 0xFFFFu) : newU32;
+        if (allowEncryptedChanges) {
+            if (sampleVal != track.lastU32) {
+                if (track.decreaseCount < 0xFFFFu) {
+                    ++track.decreaseCount;
+                }
+                if (sampleVal < track.minU32) {
+                    track.minU32 = sampleVal;
+                }
+                if (sampleVal > track.maxU32) {
+                    track.maxU32 = sampleVal;
+                }
+            }
+            track.lastU32 = sampleVal;
+            return;
+        }
         const uint64_t maxAllowed = std::max<uint64_t>(
             static_cast<uint64_t>(track.initialU32) * 2ULL + 500ULL,
             static_cast<uint64_t>(track.initialU32) + 1000ULL);
@@ -2600,9 +2629,12 @@ struct StepWatchStats {
     size_t eliminatedCount = 0;
 };
 
-inline bool IsTrackDroppedBelowInitial(const AutoHpTrack& t) noexcept {
+inline bool IsTrackDroppedBelowInitial(const AutoHpTrack& t, bool allowAnyChange = false) noexcept {
     if (t.eliminated || t.decreaseCount == 0) {
         return false;
+    }
+    if (allowAnyChange) {
+        return true;
     }
     if (t.detectedType == ScanValueType::UInt32 || t.detectedType == ScanValueType::UInt16) {
         return t.minU32 < t.initialU32;
@@ -2613,7 +2645,8 @@ inline bool IsTrackDroppedBelowInitial(const AutoHpTrack& t) noexcept {
     return t.minF32 + 0.05f < t.initialF32;
 }
 
-inline StepWatchStats ComputeStepWatchStats(const std::vector<AutoHpTrack>& tracks) noexcept {
+inline StepWatchStats ComputeStepWatchStats(const std::vector<AutoHpTrack>& tracks,
+                                            bool allowAnyChange = false) noexcept {
     StepWatchStats st{};
     st.total = tracks.size();
     for (const auto& t : tracks) {
@@ -2621,7 +2654,7 @@ inline StepWatchStats ComputeStepWatchStats(const std::vector<AutoHpTrack>& trac
             ++st.eliminatedCount;
             continue;
         }
-        if (IsTrackDroppedBelowInitial(t)) {
+        if (IsTrackDroppedBelowInitial(t, allowAnyChange)) {
             ++st.droppedCount;
             if (t.increaseCount > 0) {
                 ++st.recoveredCount;
@@ -2632,7 +2665,8 @@ inline StepWatchStats ComputeStepWatchStats(const std::vector<AutoHpTrack>& trac
 }
 
 inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector<AutoHpTrack>& sortedTracks,
-                                                               size_t maxResults = 500) {
+                                                               size_t maxResults = 500,
+                                                               bool allowAnyChange = false) {
     std::vector<ScanCandidate> out;
     if (sortedTracks.empty()) {
         return out;
@@ -2643,7 +2677,7 @@ inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector
     auto ranked = RankAutoHpTracks(sortedTracks, std::max<size_t>(maxResults * 4u, 2000u));
     out.reserve(std::min(ranked.size(), maxResults));
     for (const auto& item : ranked) {
-        if (!IsTrackDroppedBelowInitial(item.track)) {
+        if (!IsTrackDroppedBelowInitial(item.track, allowAnyChange)) {
             continue;
         }
         ScanCandidate c{};

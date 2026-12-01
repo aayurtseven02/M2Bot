@@ -1225,7 +1225,7 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
             ? ScanValueType::UInt32
             : type;
 
-    const size_t step = (diffType == ScanValueType::UInt16) ? 2u : 4u;
+    const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
     const size_t minTail = (diffType == ScanValueType::Float64) ? 7u : 3u;
     if (size <= minTail) {
         return;
@@ -1244,12 +1244,23 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         float currF32 = 0.0f;
         double prevF64 = 0.0;
         double currF64 = 0.0;
-        if (diffType == ScanValueType::UInt16) {
+        bool autoAllPure16 = false;
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
+            if (type == ScanValueType::AutoAll && off >= 2u) {
+                uint32_t baseP32 = 0, baseC32 = 0;
+                std::memcpy(&baseP32, prevData + off - 2u, sizeof(baseP32));
+                std::memcpy(&baseC32, currData + off - 2u, sizeof(baseC32));
+                if (baseP32 >= 0x3C23D70Au && baseP32 <= 0x4B189680u &&
+                    baseC32 >= 0x3C23D70Au && baseC32 <= 0x4B189680u) {
+                    continue;
+                }
+            }
             uint16_t p16 = 0, c16 = 0;
             std::memcpy(&p16, prevData + off, sizeof(p16));
             std::memcpy(&c16, currData + off, sizeof(c16));
             prevU32 = p16;
             currU32 = c16;
+            autoAllPure16 = true;
         } else {
             std::memcpy(&prevU32, prevData + off, sizeof(prevU32));
             std::memcpy(&currU32, currData + off, sizeof(currU32));
@@ -1258,17 +1269,30 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
             if (diffType == ScanValueType::Float64) {
                 std::memcpy(&prevF64, prevData + off, sizeof(prevF64));
                 std::memcpy(&currF64, currData + off, sizeof(currF64));
+            } else if (type == ScanValueType::AutoAll &&
+                       (prevU32 >> 16) == (currU32 >> 16) && (prevU32 & 0xFFFFu) != (currU32 & 0xFFFFu) &&
+                       !(prevU32 >= 0x3C23D70Au && prevU32 <= 0x4B189680u &&
+                         currU32 >= 0x3C23D70Au && currU32 <= 0x4B189680u)) {
+                const uint16_t p16 = static_cast<uint16_t>(prevU32 & 0xFFFFu);
+                if (p16 >= 20u) {
+                    autoAllPure16 = true;
+                }
             }
         }
 
-        ScanValueType candType = diffType;
-        if ((type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+        ScanValueType candType = autoAllPure16 ? ScanValueType::UInt16 : diffType;
+        if (candType != ScanValueType::UInt16 &&
+            (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
             prevU32 >= 0x3C23D70Au && prevU32 <= 0x4B189680u &&
             currU32 >= 0x3C23D70Au && currU32 <= 0x4B189680u &&
             std::isfinite(prevF32) && std::isfinite(currF32) &&
             prevF32 >= 0.01f && prevF32 <= 10000000.0f &&
             currF32 >= 0.01f && currF32 <= 10000000.0f) {
             candType = ScanValueType::Float32;
+        }
+        if (candType == ScanValueType::UInt16) {
+            prevU32 &= 0xFFFFu;
+            currU32 &= 0xFFFFu;
         }
 
         ScanCandidate prevDummy{};
@@ -1310,7 +1334,7 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
     if (!prevData || !currData || !stableMask || size < 4) {
         return 0;
     }
-    const size_t step = (type == ScanValueType::UInt16) ? 2u : 4u;
+    const size_t step = (type == ScanValueType::AutoAll || type == ScanValueType::UInt16) ? 2u : 4u;
     const size_t minTail = (type == ScanValueType::Float64) ? 7u : 3u;
     if (size <= minTail) {
         return 0;
@@ -1342,6 +1366,105 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
             same = (p32 == c32);
         }
         if (same) {
+            ++kept;
+        } else {
+            byteRef &= static_cast<uint8_t>(~bit);
+        }
+    }
+    return kept;
+}
+
+inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
+                                   const uint8_t* currData,
+                                   size_t size,
+                                   ScanValueType type,
+                                   ScanCompareMode mode,
+                                   uint32_t targetU32,
+                                   float targetF32,
+                                   float floatTolerance,
+                                   uint8_t* stableMask,
+                                   size_t blockBaseOff) noexcept {
+    if (!prevData || !currData || !stableMask || size < 4) {
+        return 0;
+    }
+    const ScanValueType diffType =
+        (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
+            ? ScanValueType::UInt32
+            : type;
+    const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
+    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u : 3u;
+    if (size <= minTail) {
+        return 0;
+    }
+    const size_t limit = size - minTail;
+    size_t kept = 0;
+    for (size_t off = 0; off < limit; off += step) {
+        const size_t slotIdx = (blockBaseOff + off) >> 1;
+        uint8_t& byteRef = stableMask[slotIdx >> 3];
+        const uint8_t bit = static_cast<uint8_t>(1u << (slotIdx & 7u));
+        if ((byteRef & bit) == 0u) {
+            continue;
+        }
+        uint32_t prevU32 = 0, currU32 = 0;
+        float prevF32 = 0.0f, currF32 = 0.0f;
+        double prevF64 = 0.0, currF64 = 0.0;
+        bool autoAllPure16 = false;
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
+            if (type == ScanValueType::AutoAll && off >= 2u) {
+                uint32_t baseP32 = 0, baseC32 = 0;
+                std::memcpy(&baseP32, prevData + off - 2u, sizeof(baseP32));
+                std::memcpy(&baseC32, currData + off - 2u, sizeof(baseC32));
+                if (baseP32 >= 0x3C23D70Au && baseP32 <= 0x4B189680u &&
+                    baseC32 >= 0x3C23D70Au && baseC32 <= 0x4B189680u) {
+                    byteRef &= static_cast<uint8_t>(~bit);
+                    continue;
+                }
+            }
+            uint16_t p16 = 0, c16 = 0;
+            std::memcpy(&p16, prevData + off, sizeof(p16));
+            std::memcpy(&c16, currData + off, sizeof(c16));
+            prevU32 = p16;
+            currU32 = c16;
+            autoAllPure16 = true;
+        } else {
+            std::memcpy(&prevU32, prevData + off, sizeof(prevU32));
+            std::memcpy(&currU32, currData + off, sizeof(currU32));
+            std::memcpy(&prevF32, prevData + off, sizeof(prevF32));
+            std::memcpy(&currF32, currData + off, sizeof(currF32));
+            if (diffType == ScanValueType::Float64) {
+                std::memcpy(&prevF64, prevData + off, sizeof(prevF64));
+                std::memcpy(&currF64, currData + off, sizeof(currF64));
+            } else if (type == ScanValueType::AutoAll &&
+                       (prevU32 >> 16) == (currU32 >> 16) && (prevU32 & 0xFFFFu) != (currU32 & 0xFFFFu) &&
+                       !(prevU32 >= 0x3C23D70Au && prevU32 <= 0x4B189680u &&
+                         currU32 >= 0x3C23D70Au && currU32 <= 0x4B189680u)) {
+                const uint16_t p16 = static_cast<uint16_t>(prevU32 & 0xFFFFu);
+                if (p16 >= 20u) {
+                    autoAllPure16 = true;
+                }
+            }
+        }
+        ScanValueType candType = autoAllPure16 ? ScanValueType::UInt16 : diffType;
+        if (candType != ScanValueType::UInt16 &&
+            (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+            prevU32 >= 0x3C23D70Au && prevU32 <= 0x4B189680u &&
+            currU32 >= 0x3C23D70Au && currU32 <= 0x4B189680u &&
+            std::isfinite(prevF32) && std::isfinite(currF32) &&
+            prevF32 >= 0.01f && prevF32 <= 10000000.0f &&
+            currF32 >= 0.01f && currF32 <= 10000000.0f) {
+            candType = ScanValueType::Float32;
+        }
+        if (candType == ScanValueType::UInt16) {
+            prevU32 &= 0xFFFFu;
+            currU32 &= 0xFFFFu;
+        }
+        ScanCandidate prevDummy{};
+        prevDummy.rawUInt32 = prevU32;
+        prevDummy.rawFloat = prevF32;
+        prevDummy.rawDouble = prevF64;
+        prevDummy.detectedType = candType;
+        if (EvaluateScanCandidate(
+                prevDummy, candType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64)) {
             ++kept;
         } else {
             byteRef &= static_cast<uint8_t>(~bit);
@@ -2319,6 +2442,20 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
     }
 
     if (track.detectedType == ScanValueType::Float64) {
+        if (allowEncryptedChanges) {
+            uint64_t prevBits = 0, newBits = 0;
+            std::memcpy(&prevBits, &track.lastF64, sizeof(prevBits));
+            std::memcpy(&newBits, &newF64, sizeof(newBits));
+            if (newBits != prevBits) {
+                if (track.decreaseCount < 0xFFFFu) {
+                    ++track.decreaseCount;
+                }
+                track.lastU32 = newU32;
+                track.lastF32 = newF32;
+                track.lastF64 = newF64;
+            }
+            return;
+        }
         const double maxAllowedD = std::max(track.initialF64 * 2.0 + 500.0, track.initialF64 + 1000.0);
         if (!std::isfinite(newF64) || newF64 < -1.0 || newF64 > maxAllowedD) {
             track.eliminated = true;
@@ -2329,15 +2466,15 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
             track.eliminated = true;
             return;
         }
-        constexpr double kEpsD = 0.05;
-        if (newF64 + kEpsD < track.lastF64) {
+        const double epsD = (track.initialF64 <= 2.0) ? 0.0005 : 0.05;
+        if (newF64 + epsD < track.lastF64) {
             if (track.decreaseCount < 0xFFFFu) {
                 ++track.decreaseCount;
             }
             if (newF64 < track.minF64) {
                 track.minF64 = newF64;
             }
-        } else if (newF64 > track.lastF64 + kEpsD) {
+        } else if (newF64 > track.lastF64 + epsD) {
             if (track.increaseCount < 0xFFFFu) {
                 ++track.increaseCount;
             }
@@ -2346,6 +2483,23 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
             }
         }
         track.lastF64 = newF64;
+        return;
+    }
+
+    if (allowEncryptedChanges) {
+        if (newU32 != track.lastU32) {
+            if (track.decreaseCount < 0xFFFFu) {
+                ++track.decreaseCount;
+            }
+            if (newU32 < track.minU32) {
+                track.minU32 = newU32;
+            }
+            if (newU32 > track.maxU32) {
+                track.maxU32 = newU32;
+            }
+        }
+        track.lastU32 = newU32;
+        track.lastF32 = newF32;
         return;
     }
 
@@ -2433,7 +2587,8 @@ inline uint64_t FindUnchangedSiblingMaxHp(const std::vector<AutoHpTrack>& sorted
 }
 
 inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<AutoHpTrack>& sortedTracks,
-                                                           size_t maxResults = 16) {
+                                                           size_t maxResults = 16,
+                                                           bool allowAnyChange = false) {
     const std::vector<AutoHpTrack>* orderedPtr = &sortedTracks;
     std::vector<AutoHpTrack> sortedCopy;
     if (!std::is_sorted(sortedTracks.begin(), sortedTracks.end(),
@@ -2454,29 +2609,34 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         const bool isIntType =
             (t.detectedType == ScanValueType::UInt32 || t.detectedType == ScanValueType::UInt16);
         const bool isF64Type = (t.detectedType == ScanValueType::Float64);
-        const bool droppedBelowInitial = isIntType
-            ? (t.minU32 < t.initialU32)
-            : (isF64Type ? (t.minF64 + 0.05 < t.initialF64) : (t.minF32 + 0.05f < t.initialF32));
+        const double epsD = (t.initialF64 <= 2.0) ? 0.0005 : 0.05;
+        const float epsF = (t.initialF32 <= 2.0f) ? 0.0005f : 0.05f;
+        const bool droppedBelowInitial = allowAnyChange
+            ? (t.decreaseCount > 0)
+            : (isIntType
+                ? (t.minU32 < t.initialU32)
+                : (isF64Type ? (t.minF64 + epsD < t.initialF64) : (t.minF32 + epsF < t.initialF32)));
         const bool nonZeroMin = isIntType
             ? (t.minU32 > 0u)
-            : (isF64Type ? (t.minF64 > 0.5) : (t.minF32 > 0.5f));
-        const bool droppedToTiny = isIntType
+            : (isF64Type ? (t.minF64 > (t.initialF64 <= 2.0 ? 0.001 : 0.5))
+                         : (t.minF32 > (t.initialF32 <= 2.0f ? 0.001f : 0.5f)));
+        const bool droppedToTiny = !allowAnyChange && (isIntType
             ? (t.initialU32 >= 100u && t.lastU32 < std::max<uint32_t>(10u, t.initialU32 / 20u))
             : (isF64Type
                 ? (t.initialF64 >= 100.0 && t.lastF64 < std::max(10.0, t.initialF64 * 0.05))
-                : (t.initialF32 >= 100.0f && t.lastF32 < std::max(10.0f, t.initialF32 * 0.05f)));
-        const bool cappedAtInitial = isIntType
+                : (t.initialF32 >= 100.0f && t.lastF32 < std::max(10.0f, t.initialF32 * 0.05f))));
+        const bool cappedAtInitial = allowAnyChange || (isIntType
             ? (t.maxU32 <= t.initialU32)
-            : (isF64Type ? (t.maxF64 <= t.initialF64 + 0.05) : (t.maxF32 <= t.initialF32 + 0.05f));
+            : (isF64Type ? (t.maxF64 <= t.initialF64 + epsD) : (t.maxF32 <= t.initialF32 + epsF)));
 
         int score = 0;
         if (droppedBelowInitial) {
             score += 350;
-            const bool tinyDropJitter = isIntType
+            const bool tinyDropJitter = !allowAnyChange && (isIntType
                 ? ((t.initialU32 >= 200u) && (t.initialU32 - t.minU32) < 5u)
                 : (isF64Type
                     ? ((t.initialF64 >= 200.0) && (t.initialF64 - t.minF64) < 5.0)
-                    : ((t.initialF32 >= 200.0f) && (t.initialF32 - t.minF32) < 5.0f));
+                    : ((t.initialF32 >= 200.0f) && (t.initialF32 - t.minF32) < 5.0f)));
             if (tinyDropJitter) {
                 score -= 180;
             }
@@ -2488,13 +2648,15 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             }
         }
         score += std::min<int>(t.decreaseCount, 4) * 40;
-        if (t.decreaseCount > 0 && t.increaseCount > 0) {
-            score += 300;
-            if (cappedAtInitial) {
-                score += 100;
+        if (!allowAnyChange) {
+            if (t.decreaseCount > 0 && t.increaseCount > 0) {
+                score += 300;
+                if (cappedAtInitial) {
+                    score += 100;
+                }
+            } else if (t.increaseCount > 0) {
+                score += 120 + std::min<int>(t.increaseCount, 3) * 20;
             }
-        } else if (t.increaseCount > 0) {
-            score += 120 + std::min<int>(t.increaseCount, 3) * 20;
         }
 
         const uint64_t siblingAddr = FindUnchangedSiblingMaxHp(orderedTracks, t, 128);
@@ -2521,7 +2683,7 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
                 score -= 280;
             }
         }
-        if (!cappedAtInitial) {
+        if (!allowAnyChange && !cappedAtInitial) {
             const bool slightRegenAbove = isIntType
                 ? (t.maxU32 <= t.initialU32 + std::max(t.initialU32 / 100u, 10u))
                 : (isF64Type
@@ -2733,7 +2895,7 @@ inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector
 
     // Tam liste uzerinde puanla ki degismeyen kardes MaxHP (+410) bulunabilsin,
     // ardindan yalnizca gercekten dusmus olanlari al.
-    auto ranked = RankAutoHpTracks(sortedTracks, std::max<size_t>(maxResults * 4u, 2000u));
+    auto ranked = RankAutoHpTracks(sortedTracks, std::max<size_t>(maxResults * 4u, 2000u), allowAnyChange);
     out.reserve(std::min(ranked.size(), maxResults));
     for (const auto& item : ranked) {
         if (!IsTrackDroppedBelowInitial(item.track, allowAnyChange)) {

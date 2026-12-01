@@ -114,8 +114,13 @@ private:
     struct ScannerState {
         static constexpr size_t kMaxCandidates = 2000000;
         static constexpr size_t kChunkSize = 1024 * 1024; // 1 MB
+#if defined(_WIN64) || defined(__x86_64__)
+        static constexpr size_t kMaxUnknownSnapshotBytes = 1536ULL * 1024ULL * 1024ULL;
+        static constexpr size_t kMaxUnknownRegionBytes = 512ULL * 1024ULL * 1024ULL;
+#else
         static constexpr size_t kMaxUnknownSnapshotBytes = 768ULL * 1024ULL * 1024ULL;
         static constexpr size_t kMaxUnknownRegionBytes = 256ULL * 1024ULL * 1024ULL;
+#endif
 
         enum class ScanPhase {
             Idle = 0,
@@ -139,6 +144,8 @@ private:
         bool hasScannedOnce = false;
         bool hasUnknownSnapshot = false;
         bool cameFromUnknownScan = false;
+        bool encryptedScanMode = false;
+        bool unknownMaskOnlyPass = false;
         bool lastNarrowEmpty = false;
         bool targetHasInt = true;
         uint32_t targetU32 = 0;
@@ -160,6 +167,8 @@ private:
         size_t unknownBlockIdx = 0;
         size_t unknownBlockOffset = 0;
         size_t unknownPruneKeptCount = 0;
+        size_t unknownSkippedRegions = 0;
+        uint64_t unknownSkippedBytes = 0;
 
         std::vector<M2BotLogic::ScanCandidate> candidates;
         std::vector<M2BotLogic::ScanCandidate> nextCandidates;
@@ -167,6 +176,8 @@ private:
         std::vector<uint8_t> candVolatileFlags;
         std::vector<uint32_t> candLastLiveU32;
         std::vector<uint32_t> candMinLiveU32;
+        std::vector<double> candLastLiveNum;
+        std::vector<double> candMinLiveNum;
         std::vector<uint16_t> candFlipCounts;
         std::vector<int8_t> candPrevDir;
         std::vector<uint8_t> candSawDrop;
@@ -197,6 +208,8 @@ private:
             candVolatileFlags.clear();
             candLastLiveU32.clear();
             candMinLiveU32.clear();
+            candLastLiveNum.clear();
+            candMinLiveNum.clear();
             candFlipCounts.clear();
             candPrevDir.clear();
             candSawDrop.clear();
@@ -208,6 +221,10 @@ private:
             unknownSnapshotBytes = 0;
             unknownBlockIdx = 0;
             unknownBlockOffset = 0;
+            unknownPruneKeptCount = 0;
+            unknownMaskOnlyPass = false;
+            unknownSkippedRegions = 0;
+            unknownSkippedBytes = 0;
             hasUnknownSnapshot = false;
         }
     };

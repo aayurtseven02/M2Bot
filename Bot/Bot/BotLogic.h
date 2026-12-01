@@ -1213,7 +1213,9 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
                                   uint64_t moduleBase,
                                   uint32_t moduleSize,
                                   size_t maxCandidates,
-                                  std::vector<ScanCandidate>& outCandidates) {
+                                  std::vector<ScanCandidate>& outCandidates,
+                                  const uint8_t* stableMask = nullptr,
+                                  size_t blockBaseOff = 0) {
     if (!prevData || !currData || size < 4 || outCandidates.size() >= maxCandidates) {
         return;
     }
@@ -1230,6 +1232,12 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
     }
     const size_t limit = size - minTail;
     for (size_t off = 0; off < limit; off += step) {
+        if (stableMask != nullptr) {
+            const size_t slotIdx = (blockBaseOff + off) >> 1;
+            if ((stableMask[slotIdx >> 3] & (1u << (slotIdx & 7u))) == 0u) {
+                continue;
+            }
+        }
         uint32_t prevU32 = 0;
         uint32_t currU32 = 0;
         float prevF32 = 0.0f;
@@ -1255,11 +1263,11 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
 
         ScanValueType candType = diffType;
         if ((type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
-            prevU32 >= 0x3F800000u && prevU32 <= 0x4B189680u &&
-            currU32 >= 0x3F800000u && currU32 <= 0x4B189680u &&
+            prevU32 >= 0x3C23D70Au && prevU32 <= 0x4B189680u &&
+            currU32 >= 0x3C23D70Au && currU32 <= 0x4B189680u &&
             std::isfinite(prevF32) && std::isfinite(currF32) &&
-            prevF32 >= 1.0f && prevF32 <= 10000000.0f &&
-            currF32 >= 1.0f && currF32 <= 10000000.0f) {
+            prevF32 >= 0.01f && prevF32 <= 10000000.0f &&
+            currF32 >= 0.01f && currF32 <= 10000000.0f) {
             candType = ScanValueType::Float32;
         }
 
@@ -1291,6 +1299,55 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
             break;
         }
     }
+}
+
+inline size_t PruneUnknownStableMask(const uint8_t* prevData,
+                                     const uint8_t* currData,
+                                     size_t size,
+                                     ScanValueType type,
+                                     uint8_t* stableMask,
+                                     size_t blockBaseOff) noexcept {
+    if (!prevData || !currData || !stableMask || size < 4) {
+        return 0;
+    }
+    const size_t step = (type == ScanValueType::UInt16) ? 2u : 4u;
+    const size_t minTail = (type == ScanValueType::Float64) ? 7u : 3u;
+    if (size <= minTail) {
+        return 0;
+    }
+    const size_t limit = size - minTail;
+    size_t kept = 0;
+    for (size_t off = 0; off < limit; off += step) {
+        const size_t slotIdx = (blockBaseOff + off) >> 1;
+        uint8_t& byteRef = stableMask[slotIdx >> 3];
+        const uint8_t bit = static_cast<uint8_t>(1u << (slotIdx & 7u));
+        if ((byteRef & bit) == 0u) {
+            continue;
+        }
+        bool same = false;
+        if (step == 2u) {
+            uint16_t p16 = 0, c16 = 0;
+            std::memcpy(&p16, prevData + off, sizeof(p16));
+            std::memcpy(&c16, currData + off, sizeof(c16));
+            same = (p16 == c16);
+        } else if (type == ScanValueType::Float64) {
+            uint64_t p64 = 0, c64 = 0;
+            std::memcpy(&p64, prevData + off, sizeof(p64));
+            std::memcpy(&c64, currData + off, sizeof(c64));
+            same = (p64 == c64);
+        } else {
+            uint32_t p32 = 0, c32 = 0;
+            std::memcpy(&p32, prevData + off, sizeof(p32));
+            std::memcpy(&c32, currData + off, sizeof(c32));
+            same = (p32 == c32);
+        }
+        if (same) {
+            ++kept;
+        } else {
+            byteRef &= static_cast<uint8_t>(~bit);
+        }
+    }
+    return kept;
 }
 
 inline void FindPointerMatchesInBuffer(uint64_t bufferBaseAddress,
@@ -2302,15 +2359,15 @@ inline void UpdateAutoHpTrackSample(AutoHpTrack& track,
         track.eliminated = true;
         return;
     }
-    constexpr float kEps = 0.05f;
-    if (newF32 + kEps < track.lastF32) {
+    const float eps = (track.initialF32 <= 2.0f) ? 0.0005f : 0.05f;
+    if (newF32 + eps < track.lastF32) {
         if (track.decreaseCount < 0xFFFFu) {
             ++track.decreaseCount;
         }
         if (newF32 < track.minF32) {
             track.minF32 = newF32;
         }
-    } else if (newF32 > track.lastF32 + kEps) {
+    } else if (newF32 > track.lastF32 + eps) {
         if (track.increaseCount < 0xFFFFu) {
             ++track.increaseCount;
         }
@@ -2640,9 +2697,11 @@ inline bool IsTrackDroppedBelowInitial(const AutoHpTrack& t, bool allowAnyChange
         return t.minU32 < t.initialU32;
     }
     if (t.detectedType == ScanValueType::Float64) {
-        return t.minF64 + 0.05 < t.initialF64;
+        const double epsD = (t.initialF64 <= 2.0) ? 0.0005 : 0.05;
+        return t.minF64 + epsD < t.initialF64;
     }
-    return t.minF32 + 0.05f < t.initialF32;
+    const float epsF = (t.initialF32 <= 2.0f) ? 0.0005f : 0.05f;
+    return t.minF32 + epsF < t.initialF32;
 }
 
 inline StepWatchStats ComputeStepWatchStats(const std::vector<AutoHpTrack>& tracks,

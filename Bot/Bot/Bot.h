@@ -103,6 +103,12 @@ private:
     struct UnknownSnapshotBlock {
         uint64_t baseAddress = 0;
         std::vector<uint8_t> data;
+        std::vector<uint8_t> stableMask;
+
+        void InitStableMask() {
+            const size_t slotCount = (data.size() + 1u) >> 1;
+            stableMask.assign((slotCount + 7u) >> 3, 0xFFu);
+        }
     };
 
     struct ScannerState {
@@ -153,6 +159,7 @@ private:
         uint64_t unknownSnapshotBytes = 0;
         size_t unknownBlockIdx = 0;
         size_t unknownBlockOffset = 0;
+        size_t unknownPruneKeptCount = 0;
 
         std::vector<M2BotLogic::ScanCandidate> candidates;
         std::vector<M2BotLogic::ScanCandidate> nextCandidates;

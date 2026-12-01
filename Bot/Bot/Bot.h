@@ -158,8 +158,10 @@ private:
         std::vector<std::vector<M2BotLogic::ScanCandidate>> undoHistory;
         std::vector<uint8_t> candVolatileFlags;
         std::vector<uint32_t> candLastLiveU32;
+        std::vector<uint32_t> candMinLiveU32;
         std::vector<uint16_t> candFlipCounts;
         std::vector<int8_t> candPrevDir;
+        std::vector<uint8_t> candSawDrop;
         std::vector<uint8_t> chunkBuffer;
         M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
@@ -186,8 +188,10 @@ private:
         void ClearCandidateLiveStats() {
             candVolatileFlags.clear();
             candLastLiveU32.clear();
+            candMinLiveU32.clear();
             candFlipCounts.clear();
             candPrevDir.clear();
+            candSawDrop.clear();
         }
 
         void ReleaseUnknownSnapshot() {
@@ -404,6 +408,10 @@ private:
         bool hpProbeReadable = false;
         bool hpProbeVolatile = false;
         bool hpProbeHasLast = false;
+        uint64_t s1PtrTrackedKey = 0;
+        uint32_t s1PtrInitialHp = 0;
+        uint32_t s1PtrMinHp = 0;
+        bool s1PtrSawDrop = false;
         uint64_t profLastSampleMs = 0;
         size_t profCandidateCountSnapshot = 0;
         int profRound = 0;

@@ -2367,6 +2367,14 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
         int score = 0;
         if (droppedBelowInitial) {
             score += 350;
+            const bool tinyDropJitter = isIntType
+                ? ((t.initialU32 >= 200u) && (t.initialU32 - t.minU32) < 5u)
+                : (isF64Type
+                    ? ((t.initialF64 >= 200.0) && (t.initialF64 - t.minF64) < 5.0)
+                    : ((t.initialF32 >= 200.0f) && (t.initialF32 - t.minF32) < 5.0f));
+            if (tinyDropJitter) {
+                score -= 180;
+            }
             if (nonZeroMin) {
                 score += 80;
             }
@@ -2606,21 +2614,19 @@ inline StepWatchStats ComputeStepWatchStats(const std::vector<AutoHpTrack>& trac
 
 inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector<AutoHpTrack>& sortedTracks,
                                                                size_t maxResults = 500) {
-    std::vector<AutoHpTrack> droppedOnly;
-    droppedOnly.reserve(256);
-    for (const auto& t : sortedTracks) {
-        if (IsTrackDroppedBelowInitial(t)) {
-            droppedOnly.push_back(t);
-        }
-    }
     std::vector<ScanCandidate> out;
-    if (droppedOnly.empty()) {
+    if (sortedTracks.empty()) {
         return out;
     }
 
-    auto ranked = RankAutoHpTracks(droppedOnly, maxResults);
-    out.reserve(ranked.size());
+    // Tam liste uzerinde puanla ki degismeyen kardes MaxHP (+410) bulunabilsin,
+    // ardindan yalnizca gercekten dusmus olanlari al.
+    auto ranked = RankAutoHpTracks(sortedTracks, std::max<size_t>(maxResults * 4u, 2000u));
+    out.reserve(std::min(ranked.size(), maxResults));
     for (const auto& item : ranked) {
+        if (!IsTrackDroppedBelowInitial(item.track)) {
+            continue;
+        }
         ScanCandidate c{};
         c.address = item.track.address;
         c.rawUInt32 = item.track.lastU32;
@@ -2630,6 +2636,9 @@ inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector
         c.moduleRva = item.track.moduleRva;
         c.detectedType = item.track.detectedType;
         out.push_back(c);
+        if (out.size() >= maxResults) {
+            break;
+        }
     }
     return out;
 }

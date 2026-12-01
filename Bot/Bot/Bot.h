@@ -230,7 +230,7 @@ private:
         static constexpr size_t kMaxFrontier2 = 65536;
         static constexpr size_t kMaxFrontier3 = 65536;
         static constexpr size_t kMaxFrontier4 = 65536;
-        static constexpr size_t kMaxChainResults = 8000;
+        static constexpr size_t kMaxChainResults = 24000;
 
         enum class Phase {
             Idle = 0,

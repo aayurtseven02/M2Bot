@@ -584,6 +584,9 @@ inline bool ShouldIncludeEntity(const Metin2::OffsetConfig& cfg,
     return true;
 }
 
+inline size_t HpEncodingByteSize(int hpEncoding) noexcept;
+inline bool DecodeHpFromBytes(const uint8_t* data, size_t size, int hpEncoding, uint32_t& outHp) noexcept;
+
 struct EntitySliceLayout {
     uint64_t minOffset = 0;
     size_t spanSize = 0;
@@ -614,8 +617,9 @@ struct EntitySliceLayout {
         };
 
         if (cfg.coordBase == 0) {
-            includeField(cfg.offHP, sizeof(uint32_t));
-            includeField(cfg.offMaxHP, sizeof(uint32_t));
+            const size_t hpBytes = HpEncodingByteSize(cfg.hpValueType);
+            includeField(cfg.offHP, hpBytes);
+            includeField(cfg.offMaxHP, hpBytes);
         }
         includeField(cfg.offVID, sizeof(uint32_t));
         includeField(cfg.offPosX, sizeof(float));
@@ -647,6 +651,21 @@ struct EntitySliceLayout {
         }
         std::memcpy(&outValue, buffer.data() + static_cast<size_t>(rel), sizeof(T));
         return true;
+    }
+
+    bool ExtractHp(const std::vector<uint8_t>& buffer,
+                   uint64_t fieldOffset,
+                   int hpValueType,
+                   uint32_t& outValue) const noexcept {
+        if (!canBatch || fieldOffset == 0 || fieldOffset < minOffset) {
+            return false;
+        }
+        const size_t byteLen = HpEncodingByteSize(hpValueType);
+        const uint64_t rel = fieldOffset - minOffset;
+        if (rel + byteLen > buffer.size()) {
+            return false;
+        }
+        return DecodeHpFromBytes(buffer.data() + static_cast<size_t>(rel), byteLen, hpValueType, outValue);
     }
 };
 
@@ -1621,7 +1640,7 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
     float bestX = 0.0f;
     float bestY = 0.0f;
     int bestCoordScore = -1;
-    for (size_t off = 0; off + 8 <= size && off <= 0x3000u; off += 4) {
+    for (size_t off = 0; off + 8 <= size && off <= 0x4000u; off += 4) {
         float fx = 0.0f;
         float fy = 0.0f;
         uint32_t rx = 0;
@@ -1644,7 +1663,7 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
             bestY = fy;
         }
     }
-    if (coordCount >= 1 && coordCount <= 3) {
+    if (coordCount >= 1 && coordCount <= 8) {
         out.foundXY = true;
         out.offPosX = bestCoordOff;
         out.offPosY = bestCoordOff + 4ULL;

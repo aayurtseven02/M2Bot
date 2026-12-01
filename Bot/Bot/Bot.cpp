@@ -843,6 +843,7 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
     }
 
     const bool readEntityHp = (m_offsets.coordBase == 0 && m_offsets.offHP != 0);
+    const size_t entityHpBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
     for (uint64_t entityPtr : m_candidatePtrs) {
         uint32_t entityHP = 0;
         uint32_t entityMaxHP = 0;
@@ -856,12 +857,12 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
         if (sliceLayout.canBatch &&
             memory.ReadBytes(entityPtr + sliceLayout.minOffset, m_entitySliceBuffer.data(), sliceLayout.spanSize)) {
             readOk =
-                (!readEntityHp || sliceLayout.Extract(m_entitySliceBuffer, m_offsets.offHP, entityHP)) &&
+                (!readEntityHp || sliceLayout.ExtractHp(m_entitySliceBuffer, m_offsets.offHP, m_offsets.hpValueType, entityHP)) &&
                 sliceLayout.Extract(m_entitySliceBuffer, m_offsets.offVID, entityVID) &&
                 sliceLayout.Extract(m_entitySliceBuffer, m_offsets.offPosX, entX) &&
                 sliceLayout.Extract(m_entitySliceBuffer, m_offsets.offPosY, entY);
             if (readOk && readEntityHp && m_offsets.offMaxHP != 0) {
-                sliceLayout.Extract(m_entitySliceBuffer, m_offsets.offMaxHP, entityMaxHP);
+                sliceLayout.ExtractHp(m_entitySliceBuffer, m_offsets.offMaxHP, m_offsets.hpValueType, entityMaxHP);
             }
             if (readOk && m_offsets.offType != 0) {
                 sliceLayout.Extract(m_entitySliceBuffer, m_offsets.offType, entityType);
@@ -870,13 +871,22 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
                 sliceLayout.Extract(m_entitySliceBuffer, m_offsets.offIsDead, isDead);
             }
         } else {
+            bool hpOk = !readEntityHp;
+            if (readEntityHp) {
+                uint8_t hb[8]{};
+                hpOk = memory.ReadBytes(entityPtr + m_offsets.offHP, hb, entityHpBytes) &&
+                       M2BotLogic::DecodeHpFromBytes(hb, entityHpBytes, m_offsets.hpValueType, entityHP);
+            }
             readOk =
-                (!readEntityHp || memory.ReadMemory<uint32_t>(entityPtr + m_offsets.offHP, entityHP)) &&
+                hpOk &&
                 memory.ReadMemory<uint32_t>(entityPtr + m_offsets.offVID, entityVID) &&
                 memory.ReadMemory<float>(entityPtr + m_offsets.offPosX, entX) &&
                 memory.ReadMemory<float>(entityPtr + m_offsets.offPosY, entY);
             if (readOk && readEntityHp && m_offsets.offMaxHP != 0) {
-                memory.ReadMemory<uint32_t>(entityPtr + m_offsets.offMaxHP, entityMaxHP);
+                uint8_t mb[8]{};
+                if (memory.ReadBytes(entityPtr + m_offsets.offMaxHP, mb, entityHpBytes)) {
+                    M2BotLogic::DecodeHpFromBytes(mb, entityHpBytes, m_offsets.hpValueType, entityMaxHP);
+                }
             }
             if (readOk && m_offsets.offType != 0) {
                 memory.ReadMemory<uint32_t>(entityPtr + m_offsets.offType, entityType);
@@ -1992,7 +2002,7 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
         ImGui::ProgressBar(m_telemetry.mpPercent / 100.0f, ImVec2(-1.0f, 0.0f), mpOverlay);
         ImGui::PopStyleColor();
     } else {
-        ImGui::ProgressBar(0.0f, ImVec2(-1.0f, 0.0f), "SP (MP): -- / -- (Adım 3'ten SP/MP atayın)");
+        ImGui::ProgressBar(0.0f, ImVec2(-1.0f, 0.0f), "SP (MP): -- / -- (Adım 2'den SP/MP atayın)");
     }
 
     if (m_telemetry.coordsValid) {
@@ -2106,7 +2116,7 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
                     ImGui::PushTextWrapPos(0.0f);
                     ImGui::TextColored(
                         ImVec4(1.0f, 0.65f, 0.25f, 1.0f),
-                        "UYARI: SP (OffMP) henüz atanmadı - Tarayıcı > Adım 3'ten SP atamadan pot basılmaz!");
+                        "UYARI: SP (OffMP) henüz atanmadı - Tarayıcı > Adım 2'den SP atamadan pot basılmaz!");
                     ImGui::PopTextWrapPos();
                 }
                 ImGui::SliderFloat("Mana Eşiği", &m_settings.manaThreshold, 10.0f, 90.0f, "%.0f%%");
@@ -3036,6 +3046,15 @@ void GameAutomationEngine::RestorePreviousScan() {
         return;
     }
     m_wizard.ReleaseStepWatch();
+    if (m_wizard.wizardStage == 1) {
+        m_wizard.selectedHpAddress = 0;
+        m_wizard.activePtrPreviewIdx = -1;
+        m_wizard.s1PtrTrackedKey = 0;
+        m_wizard.s1PtrSawDrop = false;
+    } else if (m_wizard.wizardStage == 2) {
+        m_wizard.selectedSpAddress = 0;
+        m_wizard.activePtrPreviewIdx = -1;
+    }
     m_scanner.candidates = std::move(m_scanner.undoHistory.back());
     m_scanner.undoHistory.pop_back();
     m_scanner.ClearCandidateLiveStats();
@@ -4292,7 +4311,7 @@ void GameAutomationEngine::StartPointerScan(const MemoryManager& memory, uint64_
     }
     PointerTargetSpec spec{};
     spec.address = targetAddr;
-    spec.valueType = m_offsets.hpValueType;
+    spec.valueType = (assignPurpose == 2) ? 1 : m_offsets.hpValueType;
     spec.siblingMaxHpAddr = m_wizard.autoMaxHpAddress;
     spec.analyticScore = 1000;
     if (assignPurpose == 2) {
@@ -4330,14 +4349,12 @@ void GameAutomationEngine::StartMultiPointerScan(const MemoryManager& memory,
         }),
         targets.end());
 
-    const int preservedMaxStruct = m_ptrScanner.maxStructOffset;
-    const int preservedMaxChain = m_ptrScanner.maxChainOffset;
     const int preservedMaxDepth = m_ptrScanner.maxDepth;
     const bool preservedDlls = m_ptrScanner.includeGameDlls;
 
     ResetPointerScan();
-    m_ptrScanner.maxStructOffset = std::clamp(preservedMaxStruct, 0x1000, 0x10000);
-    m_ptrScanner.maxChainOffset = std::clamp(preservedMaxChain, 0x400, 0x2000);
+    m_ptrScanner.maxStructOffset = 0x4000;
+    m_ptrScanner.maxChainOffset = 0x1000;
     m_ptrScanner.maxDepth = std::clamp(preservedMaxDepth, 1, 5);
     m_ptrScanner.activeDepth = m_ptrScanner.maxDepth;
     m_ptrScanner.includeGameDlls = preservedDlls;
@@ -6105,6 +6122,9 @@ bool GameAutomationEngine::TryNextWizardPointerChain(const MemoryManager& memory
     for (int tier = 0; tier < 3; ++tier) {
         for (size_t i = 0; i < m_ptrScanner.results.size(); ++i) {
             const auto& r = m_ptrScanner.results[i];
+            if (r.structOffset == 0 && (assignPurpose == 0 || assignPurpose == 2 || assignPurpose == 3)) {
+                continue;
+            }
             bool match = false;
             if (tier == 0) {
                 match = r.verified && r.baseStable && r.valueStable && r.structOffset > 0;
@@ -6172,7 +6192,7 @@ bool GameAutomationEngine::CheckAndBindStep1MaxHp(const MemoryManager& memory) {
     }
 
     const size_t valBytes = M2BotLogic::HpEncodingByteSize(m_offsets.hpValueType);
-    const size_t stepBytes = (m_offsets.hpValueType == 3) ? 2u : 4u;
+    const size_t stepBytes = (m_offsets.hpValueType == 2) ? 2u : 4u;
     const uint64_t startOff = (m_offsets.offHP > 0x40ULL) ? (m_offsets.offHP - 0x40ULL) : 0ULL;
     const uint64_t endOff = m_offsets.offHP + 0x40ULL;
 
@@ -6690,11 +6710,14 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
                 direct.moduleRva = static_cast<uint64_t>(m_elFinder.cursorOffset);
                 m_elFinder.results.push_back(std::move(direct));
             } else if (m_elFinder.includeManagerHop) {
-                std::vector<uint8_t> mgrBuf(0x200);
+                std::vector<uint8_t> mgrBuf(0x800);
                 if (!memory.ReadBytes(val, mgrBuf.data(), mgrBuf.size())) {
-                    mgrBuf.resize(0x80);
+                    mgrBuf.resize(0x200);
                     if (!memory.ReadBytes(val, mgrBuf.data(), mgrBuf.size())) {
-                        mgrBuf.clear();
+                        mgrBuf.resize(0x80);
+                        if (!memory.ReadBytes(val, mgrBuf.data(), mgrBuf.size())) {
+                            mgrBuf.clear();
+                        }
                     }
                 }
                 if (!mgrBuf.empty()) {
@@ -7800,6 +7823,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ? c.detectedType
                                 : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
                             const bool isVol = (i < m_scanner.candVolatileFlags.size() && m_scanner.candVolatileFlags[i] != 0);
+                            const bool sawDrop = (i < m_scanner.candSawDrop.size() && m_scanner.candSawDrop[i] != 0);
+                            const uint32_t minSeen = (i < m_scanner.candMinLiveU32.size()) ? m_scanner.candMinLiveU32[i] : 0u;
                             const int8_t dir = (i < m_scanner.candPrevDir.size()) ? m_scanner.candPrevDir[i] : 0;
                             const bool insideLp =
                                 (m_playerBaseAddress != 0 && c.address >= m_playerBaseAddress &&
@@ -7821,12 +7846,14 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::TableSetColumnIndex(2);
                             if (isVol) {
                                 ImGui::TextColored(ImVec4(0.98f, 0.35f, 0.28f, 1.0f), "OYNAK!");
+                            } else if (sawDrop) {
+                                ImGui::TextColored(ImVec4(0.28f, 1.0f, 0.45f, 1.0f), "SKİLL! (%u)", minSeen);
                             } else if (dir > 0) {
                                 ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "Doluyor");
                             } else if (dir < 0) {
                                 ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.28f, 1.0f), "Düşüyor");
                             } else {
-                                ImGui::TextColored(ImVec4(0.32f, 0.95f, 0.50f, 1.0f), "Sabit");
+                                ImGui::TextColored(ImVec4(0.75f, 0.85f, 0.80f, 1.0f), "Sabit");
                             }
                             ImGui::TableSetColumnIndex(3);
                             const bool sel = (m_wizard.selectedSpAddress == c.address);
@@ -8173,6 +8200,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             }
                             if (ImGui::SmallButton(isAssignedEl ? "Atandı *" : "EL Ata")) {
                                 m_offsets.entityListBase = el.moduleRva;
+                                m_offsets.entityListModule.clear();
                                 m_offsets.entityListChain = el.chainOffsets;
                                 SyncOffsetBuffersFromConfig();
                                 AddLog("EntityListBase atandı: " + Metin2::FormatHex(el.moduleRva));

@@ -7,12 +7,89 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <unordered_map>
 
 namespace {
 
 constexpr uint64_t kKeyHoldDurationMs = 30;
-constexpr size_t kMaxLogEntries = 120;
+constexpr size_t kMaxLogEntries = 1500;
+
+const char* ScanValueTypeLabel(M2BotLogic::ScanValueType t) noexcept {
+    switch (t) {
+    case M2BotLogic::ScanValueType::UInt32: return "UInt32";
+    case M2BotLogic::ScanValueType::Float32: return "Float32";
+    case M2BotLogic::ScanValueType::UInt16: return "UInt16";
+    case M2BotLogic::ScanValueType::Float64: return "Float64";
+    case M2BotLogic::ScanValueType::AutoIntAndFloat: return "Oto(Int32+Float32)";
+    case M2BotLogic::ScanValueType::AutoAll:
+    default: return "Oto(Hepsi+2B)";
+    }
+}
+
+const char* CompareModeLabel(M2BotLogic::ScanCompareMode m) noexcept {
+    switch (m) {
+    case M2BotLogic::ScanCompareMode::Exact: return "TamEsit";
+    case M2BotLogic::ScanCompareMode::Changed: return "Degisti(Sifreli)";
+    case M2BotLogic::ScanCompareMode::Unchanged: return "Ayni(OynakEle)";
+    case M2BotLogic::ScanCompareMode::Increased: return "Artti";
+    case M2BotLogic::ScanCompareMode::Decreased: return "Azaldi";
+    case M2BotLogic::ScanCompareMode::BelowTarget: return "HedefAltinda(<)";
+    default: return "Bilinmiyor";
+    }
+}
+
+std::string FormatCandidateBrief(const M2BotLogic::ScanCandidate& c) {
+    char buf[160]{};
+    if (c.detectedType == M2BotLogic::ScanValueType::Float32) {
+        std::snprintf(buf, sizeof(buf), "0x%llX[F32,%s] val=%.3f (0x%08X)",
+                      static_cast<unsigned long long>(c.address),
+                      c.isModuleStatic ? "Mod" : "Heap",
+                      c.rawFloat, c.rawUInt32);
+    } else if (c.detectedType == M2BotLogic::ScanValueType::Float64) {
+        std::snprintf(buf, sizeof(buf), "0x%llX[F64,%s] val=%.3f",
+                      static_cast<unsigned long long>(c.address),
+                      c.isModuleStatic ? "Mod" : "Heap",
+                      c.rawDouble);
+    } else if (c.detectedType == M2BotLogic::ScanValueType::UInt16) {
+        std::snprintf(buf, sizeof(buf), "0x%llX[U16,%s] val=%u (0x%04X)",
+                      static_cast<unsigned long long>(c.address),
+                      c.isModuleStatic ? "Mod" : "Heap",
+                      c.rawUInt32 & 0xFFFFu, c.rawUInt32 & 0xFFFFu);
+    } else {
+        std::snprintf(buf, sizeof(buf), "0x%llX[U32,%s] val=%u (0x%08X)",
+                      static_cast<unsigned long long>(c.address),
+                      c.isModuleStatic ? "Mod" : "Heap",
+                      c.rawUInt32, c.rawUInt32);
+    }
+    return std::string(buf);
+}
+
+std::string SummarizeCandidatesBrief(const std::vector<M2BotLogic::ScanCandidate>& cands, size_t maxSamples = 5) {
+    size_t cU32 = 0, cF32 = 0, cF64 = 0, cU16 = 0, cStat = 0;
+    for (const auto& c : cands) {
+        if (c.isModuleStatic) ++cStat;
+        switch (c.detectedType) {
+        case M2BotLogic::ScanValueType::Float32: ++cF32; break;
+        case M2BotLogic::ScanValueType::Float64: ++cF64; break;
+        case M2BotLogic::ScanValueType::UInt16: ++cU16; break;
+        default: ++cU32; break;
+        }
+    }
+    std::ostringstream oss;
+    oss << "TipDagilim(U32=" << cU32 << ", F32=" << cF32 << ", F64=" << cF64
+        << ", U16=" << cU16 << " | Statik=" << cStat << ", Heap=" << (cands.size() - cStat) << ")";
+    const size_t n = std::min(cands.size(), maxSamples);
+    if (n > 0) {
+        oss << " | Ornekler: ";
+        for (size_t i = 0; i < n; ++i) {
+            if (i > 0) oss << "; ";
+            oss << FormatCandidateBrief(cands[i]);
+        }
+    }
+    return oss.str();
+}
 
 struct KeyOption {
     const char* label;
@@ -1131,7 +1208,15 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
     ProcessPendingKeyReleases(nowMs);
 
     if (!memory.IsAttached()) {
+        if (m_lastLoggedPid != 0) {
+            AddLog("[BAĞLANTI] Hedef süreç bağlantısı kesildi (önceki PID=" + std::to_string(m_lastLoggedPid) + ").");
+            m_lastLoggedPid = 0;
+        }
         return;
+    }
+
+    if (memory.GetPid() != m_lastLoggedPid) {
+        LogProcessAttachmentInfo(memory);
     }
 
     UpdatePlayerAndEntities(memory, nowMs);
@@ -1932,7 +2017,7 @@ UiCommands GameAutomationEngine::RenderImGuiControls(MemoryManager& memory,
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Günlük")) {
-            RenderLogTab();
+            RenderLogTab(memory);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
@@ -2523,10 +2608,26 @@ void GameAutomationEngine::StartFirstScan(const MemoryManager& memory) {
     m_scanner.regionIdx = 0;
     m_scanner.regionOffset = 0;
     m_scanner.bytesScanned = 0;
+    m_scanner.scanStepStartMs = GetTickCount64();
+    m_scanner.prevCandidateCount = 0;
     m_scanner.phase = ScannerState::ScanPhase::ExactFirst;
     m_scanner.hasScannedOnce = false;
     m_scanner.scanning = true;
     m_scanner.statusMessage = "İlk değer taraması başlatıldı...";
+    {
+        char logBuf[256]{};
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[TARAMA BAŞLADI] Hedef='%s' (U32=%u, F32=%.3f) | Tip=%s | Yazılabilir=%s | Hızasız1B2B=%s | Bölge=%zu (%.1f MB)",
+                      m_scanner.valueInput,
+                      u32,
+                      f32,
+                      ScanValueTypeLabel(effectiveType),
+                      m_scanner.writableOnly ? "Evet" : "Hayır",
+                      m_wizard.allowUnalignedScan ? "Evet" : "Hayır",
+                      m_scanner.regions.size(),
+                      static_cast<double>(m_scanner.totalBytesToScan) / (1024.0 * 1024.0));
+        AddLog(logBuf);
+    }
 }
 
 void GameAutomationEngine::StartAutoHpDiscovery(const MemoryManager& memory) {
@@ -3006,6 +3107,8 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
     m_scanner.regionIdx = 0;
     m_scanner.regionOffset = 0;
     m_scanner.bytesScanned = 0;
+    m_scanner.scanStepStartMs = GetTickCount64();
+    m_scanner.prevCandidateCount = 0;
     m_scanner.phase = ScannerState::ScanPhase::UnknownCapture;
     m_scanner.hasScannedOnce = false;
     m_scanner.cameFromUnknownScan = true;
@@ -3015,6 +3118,24 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
         m_scanner.compareModeIdx = 4; // Azaldi (HP/koordinat daraltma icin pratik varsayilan)
     }
     m_scanner.statusMessage = "Bilinmeyen ilk değer anlık görüntüsü alınıyor...";
+    {
+        size_t t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+        for (const auto& reg : m_scanner.regions) {
+            const int tr = regionTier(reg);
+            if (tr == 0) ++t0;
+            else if (tr == 1) ++t1;
+            else if (tr == 2) ++t2;
+            else ++t3;
+        }
+        char logBuf[256]{};
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[BİLİNMEYEN İLK BAŞLADI] Tip=%s | Bölge=%zu (Modül=%zu, <=16MB=%zu, 16-64MB=%zu, >64MB=%zu) | HedefKapsam=%.1f MB (Limit=%.0f MB)",
+                      ScanValueTypeLabel(m_scanner.activeScanType),
+                      m_scanner.regions.size(), t0, t1, t2, t3,
+                      static_cast<double>(m_scanner.totalBytesToScan) / (1024.0 * 1024.0),
+                      static_cast<double>(ScannerState::kMaxUnknownSnapshotBytes) / (1024.0 * 1024.0));
+        AddLog(logBuf);
+    }
 }
 
 void GameAutomationEngine::StartNextScan() {
@@ -3059,23 +3180,49 @@ void GameAutomationEngine::StartNextScan() {
         m_scanner.unknownPruneKeptCount = 0;
         m_scanner.unknownMaskOnlyPass = false;
         m_scanner.bytesScanned = 0;
+        m_scanner.scanStepStartMs = GetTickCount64();
+        m_scanner.prevCandidateCount = m_scanner.unknownPruneKeptCount;
         m_scanner.totalBytesToScan = m_scanner.unknownSnapshotBytes;
         m_scanner.phase = ScannerState::ScanPhase::UnknownNext;
         m_scanner.scanning = true;
         m_scanner.statusMessage = (mode == M2BotLogic::ScanCompareMode::Unchanged)
             ? "Oynak veriler eleniyor (sabitler korunuyor)..."
             : "Bilinmeyen anlık görüntüyle karşılaştırılıyor...";
+        {
+            char logBuf[256]{};
+            std::snprintf(logBuf, sizeof(logBuf),
+                          "[BİLİNMEYEN KARŞILAŞTIRMA BAŞLADI] Mod=%s | Tip=%s | ŞifreliMod=%s | Blok=%zu (%.1f MB)",
+                          CompareModeLabel(mode),
+                          ScanValueTypeLabel(m_scanner.activeScanType),
+                          m_scanner.encryptedScanMode ? "Açık" : "Kapalı",
+                          m_scanner.unknownSnapshot.size(),
+                          static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0));
+            AddLog(logBuf);
+        }
         return;
     }
 
     m_wizard.ReleaseStepWatch();
     m_scanner.PushUndoSnapshot();
+    m_scanner.prevCandidateCount = m_scanner.candidates.size();
+    m_scanner.scanStepStartMs = GetTickCount64();
     m_scanner.nextCandidates.clear();
     m_scanner.nextCandidates.reserve(m_scanner.candidates.size());
     m_scanner.candidateIdx = 0;
     m_scanner.phase = ScannerState::ScanPhase::Narrowing;
     m_scanner.scanning = true;
     m_scanner.statusMessage = "Sonuçlar daraltılıyor...";
+    {
+        char logBuf[256]{};
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[DARALTMA BAŞLADI] Mod=%s | Tip=%s | ŞifreliMod=%s | ÖncekiAday=%zu | Hedef='%s'",
+                      CompareModeLabel(mode),
+                      ScanValueTypeLabel(m_scanner.activeScanType),
+                      m_scanner.encryptedScanMode ? "Açık" : "Kapalı",
+                      m_scanner.prevCandidateCount,
+                      m_scanner.valueInput);
+        AddLog(logBuf);
+    }
 }
 
 void GameAutomationEngine::RestorePreviousScan() {
@@ -3168,6 +3315,8 @@ void GameAutomationEngine::StartWizardStepWatch(int kind, uint64_t nowMs) {
     m_wizard.stepWatchKind = kind;
     m_wizard.stepWatchCursor = 0;
     m_wizard.stepWatchStartMs = nowMs;
+    m_wizard.stepWatchLastLogMs = nowMs;
+    m_wizard.stepWatchTickCount = 0;
     m_wizard.stepWatchTimer.Reset();
     m_wizard.stepWatchActive = true;
     m_scanner.lastNarrowEmpty = false;
@@ -3178,12 +3327,23 @@ void GameAutomationEngine::StartWizardStepWatch(int kind, uint64_t nowMs) {
                       : "Canlı HP izleme başladı (%zu aday). Oyuna geçip 1 hasar alın (dolsa bile yakalanır)!",
                   m_wizard.stepWatchTracks.size());
     m_scanner.statusMessage = msg;
+    {
+        char logBuf[256]{};
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[İZLEME BAŞLADI] Tür=%s | İzlenen=%zu | ŞifreliMod=%s | %s",
+                      kind == 1 ? "SP" : "HP",
+                      m_wizard.stepWatchTracks.size(),
+                      m_scanner.encryptedScanMode ? "Açık" : "Kapalı",
+                      SummarizeCandidatesBrief(m_scanner.candidates, 3).c_str());
+        AddLog(logBuf);
+    }
 }
 
 void GameAutomationEngine::StopWizardStepWatch(bool applyFilter) {
     if (!m_wizard.stepWatchActive && m_wizard.stepWatchTracks.empty()) {
         return;
     }
+    const double elapsedSec = static_cast<double>(GetTickCount64() - m_wizard.stepWatchStartMs) / 1000.0;
     if (applyFilter) {
         const bool allowEnc = m_scanner.encryptedScanMode;
         auto filtered = M2BotLogic::FilterAndRankStepWatchTracks(m_wizard.stepWatchTracks, 500, allowEnc);
@@ -3192,6 +3352,19 @@ void GameAutomationEngine::StopWizardStepWatch(bool applyFilter) {
             m_scanner.statusMessage = (m_wizard.stepWatchKind == 1)
                 ? "Henüz skill harcaması (düşüş) yakalanmadı! Oyunda 1 skill atıp tekrar deneyin."
                 : "Henüz hasar (düşüş) yakalanmadı! Oyunda 1 hasar alıp tekrar deneyin.";
+            {
+                char logBuf[256]{};
+                std::snprintf(logBuf, sizeof(logBuf),
+                              "[İZLEME BOŞ] %.1fs, Tur=%llu | İzlenen=%zu | Düşen=%zu | Dolan=%zu | Elendi=%zu | ŞifreliMod=%s",
+                              elapsedSec,
+                              static_cast<unsigned long long>(m_wizard.stepWatchTickCount),
+                              m_wizard.stepWatchTracks.size(),
+                              m_wizard.stepWatchDroppedCount,
+                              m_wizard.stepWatchRecoveredCount,
+                              m_wizard.stepWatchEliminatedCount,
+                              allowEnc ? "Açık" : "Kapalı");
+                AddLog(logBuf);
+            }
             m_wizard.ReleaseStepWatch();
             return;
         }
@@ -3204,7 +3377,29 @@ void GameAutomationEngine::StopWizardStepWatch(bool applyFilter) {
                       "Canlı izleme tamamlandı: %zu düşen/dolan aday listelendi! (Sabit/Doluyor olana tıklayın)",
                       m_scanner.candidates.size());
         m_scanner.statusMessage = msg;
+        {
+            char logBuf[256]{};
+            std::snprintf(logBuf, sizeof(logBuf),
+                          "[İZLEME TAMAMLANDI] %.1fs, Tur=%llu | Listelenen=%zu | Düşen=%zu | Dolan=%zu | Elendi=%zu",
+                          elapsedSec,
+                          static_cast<unsigned long long>(m_wizard.stepWatchTickCount),
+                          m_scanner.candidates.size(),
+                          m_wizard.stepWatchDroppedCount,
+                          m_wizard.stepWatchRecoveredCount,
+                          m_wizard.stepWatchEliminatedCount);
+            AddLog(logBuf);
+            AddLog("[İZLEME ADAYLARI] " + SummarizeCandidatesBrief(m_scanner.candidates, 6));
+        }
     } else {
+        char logBuf[192]{};
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[İZLEME DURDURULDU] %.1fs, Tur=%llu | Düşen=%zu | Dolan=%zu | Elendi=%zu",
+                      elapsedSec,
+                      static_cast<unsigned long long>(m_wizard.stepWatchTickCount),
+                      m_wizard.stepWatchDroppedCount,
+                      m_wizard.stepWatchRecoveredCount,
+                      m_wizard.stepWatchEliminatedCount);
+        AddLog(logBuf);
         m_scanner.statusMessage = "Canlı izleme durduruldu.";
     }
     m_wizard.ReleaseStepWatch();
@@ -3309,10 +3504,24 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
     }
 
     m_wizard.stepWatchCursor = 0;
+    ++m_wizard.stepWatchTickCount;
     const auto stats = M2BotLogic::ComputeStepWatchStats(m_wizard.stepWatchTracks, allowEnc);
     m_wizard.stepWatchDroppedCount = stats.droppedCount;
     m_wizard.stepWatchRecoveredCount = stats.recoveredCount;
     m_wizard.stepWatchEliminatedCount = stats.eliminatedCount;
+    if (nowMs >= m_wizard.stepWatchLastLogMs + 2000ULL) {
+        m_wizard.stepWatchLastLogMs = nowMs;
+        char logBuf[224]{};
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[İZLEME %.1fs] Tur=%llu | İzlenen=%zu | Düşen/Değişen=%zu | Dolan=%zu | Elendi=%zu",
+                      static_cast<double>(nowMs - m_wizard.stepWatchStartMs) / 1000.0,
+                      static_cast<unsigned long long>(m_wizard.stepWatchTickCount),
+                      stats.total,
+                      stats.droppedCount,
+                      stats.recoveredCount,
+                      stats.eliminatedCount);
+        AddLog(logBuf);
+    }
 }
 
 void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t nowMs) {
@@ -3686,7 +3895,11 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 StartWizardStepWatch(pendingWatchKind, nowMs);
             }
         }
-        AddLog("Değer tarama tamamlandı: " + m_scanner.statusMessage);
+        const double scanMs = static_cast<double>(GetTickCount64() - m_scanner.scanStepStartMs);
+        AddLog(std::string("[TARAMA BİTTİ] Süre=") + std::to_string(static_cast<long long>(scanMs)) +
+               "ms | Sonuç=" + std::to_string(m_scanner.candidates.size()) +
+               " | Taranan=" + std::to_string(m_scanner.bytesScanned / (1024ULL * 1024ULL)) + "MB" +
+               (m_scanner.candidates.empty() ? "" : (" | " + SummarizeCandidatesBrief(m_scanner.candidates, 5))));
         break;
     }
 
@@ -3768,7 +3981,25 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 m_scanner.unknownSnapshot.size());
         }
         m_scanner.statusMessage = msg;
-        AddLog("Bilinmeyen ilk değer görüntüsü alındı.");
+        {
+            uint64_t minBase = UINT64_MAX, maxEnd = 0;
+            for (const auto& blk : m_scanner.unknownSnapshot) {
+                minBase = std::min(minBase, blk.baseAddress);
+                maxEnd = std::max(maxEnd, blk.baseAddress + static_cast<uint64_t>(blk.data.size()));
+            }
+            const double capMs = static_cast<double>(GetTickCount64() - m_scanner.scanStepStartMs);
+            char logBuf[320]{};
+            std::snprintf(logBuf, sizeof(logBuf),
+                          "[BİLİNMEYEN İLK BİTTİ] Süre=%.0fms | Alınan=%.1f MB (%zu blok) | Aralık=0x%llX..0x%llX | Atlanan=%zu bölge (%.1f MB)",
+                          capMs,
+                          static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0),
+                          m_scanner.unknownSnapshot.size(),
+                          static_cast<unsigned long long>(minBase == UINT64_MAX ? 0ULL : minBase),
+                          static_cast<unsigned long long>(maxEnd),
+                          m_scanner.unknownSkippedRegions,
+                          static_cast<double>(m_scanner.unknownSkippedBytes) / (1024.0 * 1024.0));
+            AddLog(logBuf);
+        }
         break;
     }
 
@@ -3909,6 +4140,12 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 "Oynaklar elendi! Sabit kalan slot: %zu. Şimdi hasar alıp 'Azaldı' veya şifreliyse 'Değişti' basın!",
                 m_scanner.unknownPruneKeptCount);
             m_scanner.statusMessage = msg;
+            char logBuf[192]{};
+            std::snprintf(logBuf, sizeof(logBuf),
+                          "[BİLİNMEYEN AYNI BİTTİ] Süre=%llums | SabitSlot=%zu",
+                          static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs),
+                          m_scanner.unknownPruneKeptCount);
+            AddLog(logBuf);
         } else if (m_scanner.unknownMaskOnlyPass) {
             m_scanner.unknownMaskOnlyPass = false;
             m_scanner.lastNarrowEmpty = (m_scanner.unknownPruneKeptCount == 0);
@@ -3919,6 +4156,12 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 "Tam bellek maskesi güncellendi (kalan slot: %zu). Hasar almadan '1. Aynı' veya tekrar hasar alıp 'Azaldı / Değişti' basın!",
                 m_scanner.unknownPruneKeptCount);
             m_scanner.statusMessage = msg;
+            char logBuf[192]{};
+            std::snprintf(logBuf, sizeof(logBuf),
+                          "[BİLİNMEYEN MASKE TAŞMA BİTTİ] Süre=%llums | KalanSlot=%zu",
+                          static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs),
+                          m_scanner.unknownPruneKeptCount);
+            AddLog(logBuf);
         } else if (!m_scanner.candidates.empty()) {
             m_scanner.ReleaseUnknownSnapshot();
             m_scanner.lastNarrowEmpty = false;
@@ -3940,6 +4183,10 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     m_scanner.candidates.size());
             }
             m_scanner.statusMessage = msg;
+            AddLog("[BİLİNMEYEN FARK BİTTİ] Süre=" +
+                   std::to_string(static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs)) +
+                   "ms | Aday=" + std::to_string(m_scanner.candidates.size()) +
+                   " | " + SummarizeCandidatesBrief(m_scanner.candidates, 5));
             if (m_scanner.candidates.size() <= 4096) {
                 m_wizard.candidateProfiles.clear();
                 m_wizard.profCandidateCountSnapshot = 0;
@@ -3948,6 +4195,8 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_scanner.lastNarrowEmpty = true;
             m_scanner.statusMessage =
                 "Değişen sonuç: 0! (Sunucu canı şifreliyse 'Azaldı' yerine 'Değişti' deneyin!)";
+            AddLog("[BİLİNMEYEN FARK BİTTİ] Sonuç=0 (Süre=" +
+                   std::to_string(static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs)) + "ms)");
         }
         m_scanner.scanning = false;
         m_scanner.phase = ScannerState::ScanPhase::Idle;
@@ -4008,6 +4257,9 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_scanner.lastNarrowEmpty = true;
             m_scanner.statusMessage =
                 "Sonuç 0! 'Geri Al' ile dönüp 'Canlı Hasar İzle' kullanın (regen hızlıysa alt-tab'da kaçabilir) veya 'Değişti' deneyin.";
+            AddLog("[DARALTMA BİTTİ] Süre=" +
+                   std::to_string(static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs)) +
+                   "ms | " + std::to_string(m_scanner.prevCandidateCount) + " -> 0 aday!");
         } else {
             m_scanner.lastNarrowEmpty = false;
             if (m_scanner.candidates.size() <= 50000u) {
@@ -4018,6 +4270,11 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             char msg[96]{};
             std::snprintf(msg, sizeof(msg), "Daraltılan sonuç: %zu", m_scanner.candidates.size());
             m_scanner.statusMessage = msg;
+            AddLog("[DARALTMA BİTTİ] Süre=" +
+                   std::to_string(static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs)) +
+                   "ms | " + std::to_string(m_scanner.prevCandidateCount) + " -> " +
+                   std::to_string(m_scanner.candidates.size()) + " | " +
+                   SummarizeCandidatesBrief(m_scanner.candidates, 5));
             if (m_scanner.candidates.size() <= 4096) {
                 m_wizard.candidateProfiles.clear();
                 m_wizard.profCandidateCountSnapshot = 0;
@@ -7674,6 +7931,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ResetPointerScan();
                                 SyncOffsetBuffersFromConfig();
                                 CopyStringToBuffer(Metin2::FormatHex(c.address), m_ptrScanner.targetAddressInput, sizeof(m_ptrScanner.targetAddressInput));
+                                AddLog("[SEÇİM] HP adresi seçildi: " + FormatCandidateBrief(c));
                             }
                             if (sel) {
                                 ImGui::PopStyleColor(2);
@@ -9159,17 +9417,279 @@ void GameAutomationEngine::RenderOffsetsTab(const MemoryManager& memory,
     }
 }
 
-void GameAutomationEngine::RenderLogTab() {
+void GameAutomationEngine::LogProcessAttachmentInfo(const MemoryManager& memory) {
+    if (!memory.IsAttached()) {
+        return;
+    }
+    m_lastLoggedPid = memory.GetPid();
+    const auto allReadable = memory.QueryReadableRegions(false);
+    const auto writableRegs = memory.QueryReadableRegions(true);
+    uint64_t totalReadableBytes = 0;
+    uint64_t totalWritableBytes = 0;
+    uint64_t writableNonSysBytes = 0;
+    size_t writableNonSysCount = 0;
+    size_t writableSysCount = 0;
+    uint64_t minWritableAddr = UINT64_MAX;
+    uint64_t maxWritableAddr = 0;
+    for (const auto& r : allReadable) {
+        totalReadableBytes += r.size;
+    }
+    for (const auto& r : writableRegs) {
+        totalWritableBytes += r.size;
+        if (memory.IsAddressInSystemModule(r.baseAddress)) {
+            ++writableSysCount;
+        } else {
+            ++writableNonSysCount;
+            writableNonSysBytes += r.size;
+            minWritableAddr = std::min(minWritableAddr, r.baseAddress);
+            maxWritableAddr = std::max(maxWritableAddr, r.baseAddress + static_cast<uint64_t>(r.size));
+        }
+    }
+    size_t gameModCount = 0, sysModCount = 0;
+    for (const auto& m : memory.GetCachedModules()) {
+        if (m.isSystemModule) ++sysModCount;
+        else ++gameModCount;
+    }
+
+#if defined(_WIN64) || defined(__x86_64__)
+    const char* botArch = "x64";
+#else
+    const char* botArch = "x86(Win32)";
+#endif
+
+    char buf1[320]{};
+    std::snprintf(buf1, sizeof(buf1),
+                  "[BAĞLANTI] Bot=%s | HedefPID=%lu | HedefMimari=%s | Yazma=%s | ModülTaban=0x%llX (%.2f MB) | Parmakİzi=%s",
+                  botArch,
+                  memory.GetPid(),
+                  memory.IsTarget64Bit() ? "x64" : "x86(32-bit)",
+                  memory.HasWriteAccess() ? "Okuma+Yazma" : "SaltOkunur",
+                  static_cast<unsigned long long>(memory.GetModuleBase()),
+                  static_cast<double>(memory.GetModuleSize()) / (1024.0 * 1024.0),
+                  m_detectedFingerprintId.empty() ? "-" : m_detectedFingerprintId.c_str());
+    AddLog(buf1);
+
+    char buf2[320]{};
+    std::snprintf(buf2, sizeof(buf2),
+                  "[BELLEK] Okunabilir=%zu (%.1f MB) | Yazılabilir=%zu (%.1f MB) | OyunHeap=%zu (%.1f MB, 0x%llX..0x%llX) | AtlananSistem=%zu | Modüller(Oyun=%zu, Sis=%zu)",
+                  allReadable.size(),
+                  static_cast<double>(totalReadableBytes) / (1024.0 * 1024.0),
+                  writableRegs.size(),
+                  static_cast<double>(totalWritableBytes) / (1024.0 * 1024.0),
+                  writableNonSysCount,
+                  static_cast<double>(writableNonSysBytes) / (1024.0 * 1024.0),
+                  static_cast<unsigned long long>(minWritableAddr == UINT64_MAX ? 0ULL : minWritableAddr),
+                  static_cast<unsigned long long>(maxWritableAddr),
+                  writableSysCount,
+                  gameModCount,
+                  sysModCount);
+    AddLog(buf2);
+}
+
+void GameAutomationEngine::LogMemoryAndScanSummary(const MemoryManager& memory, const char* reason) {
+    std::ostringstream oss;
+    oss << "[DURUM ÖZETİ" << (reason ? (std::string(": ") + reason) : "") << "] ";
+    if (!memory.IsAttached()) {
+        oss << "Oyuna bağlı değil.";
+        AddLog(oss.str());
+        return;
+    }
+    oss << "PID=" << memory.GetPid()
+        << " | Faz=" << static_cast<int>(m_scanner.phase)
+        << " | Aday=" << m_scanner.candidates.size()
+        << " | UnknownSnap=" << (m_scanner.hasUnknownSnapshot ? "Evet" : "Hayır")
+        << " (" << std::fixed;
+    oss.precision(1);
+    oss << (static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0)) << " MB, "
+        << m_scanner.unknownSnapshot.size() << " blok, SabitSlot=" << m_scanner.unknownPruneKeptCount << ")"
+        << " | ŞifreliMod=" << (m_scanner.encryptedScanMode ? "Açık" : "Kapalı")
+        << " | SeçiliHP=0x" << std::hex << std::uppercase << m_wizard.selectedHpAddress << std::dec
+        << " | İzlemeAktif=" << (m_wizard.stepWatchActive ? "Evet" : "Hayır")
+        << " (Düşen=" << m_wizard.stepWatchDroppedCount << ", Elendi=" << m_wizard.stepWatchEliminatedCount << ")";
+    AddLog(oss.str());
+
+    if (!m_scanner.candidates.empty()) {
+        const size_t n = std::min<size_t>(m_scanner.candidates.size(), 10);
+        for (size_t i = 0; i < n; ++i) {
+            auto c = m_scanner.candidates[i];
+            uint64_t raw8 = 0;
+            const size_t bytes = (c.detectedType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
+            const bool ok = memory.ReadBytes(c.address, &raw8, bytes);
+            if (ok) {
+                c.rawUInt32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
+                if (c.detectedType == M2BotLogic::ScanValueType::UInt16) c.rawUInt32 &= 0xFFFFu;
+                std::memcpy(&c.rawFloat, &raw8, sizeof(float));
+                if (bytes == 8u) std::memcpy(&c.rawDouble, &raw8, sizeof(double));
+            }
+            const bool vol = (i < m_scanner.candVolatileFlags.size() && m_scanner.candVolatileFlags[i] != 0);
+            const bool drop = (i < m_scanner.candSawDrop.size() && m_scanner.candSawDrop[i] != 0);
+            char line[224]{};
+            std::snprintf(line, sizeof(line), "  [ADAY #%zu] %s | Okuma=%s | Durum=%s",
+                          i + 1,
+                          FormatCandidateBrief(c).c_str(),
+                          ok ? "OK" : "HATA",
+                          vol ? "OYNAK" : (drop ? "DÜŞTÜ/DEĞİŞTİ" : "Sabit"));
+            AddLog(line);
+        }
+    }
+}
+
+std::string GameAutomationEngine::BuildDetailedDiagnosticReport(const MemoryManager& memory) const {
+    std::ostringstream out;
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char ts[32]{};
+    std::snprintf(ts, sizeof(ts), "%04u-%02u-%02u %02u:%02u:%02u",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+#if defined(_WIN64) || defined(__x86_64__)
+    const char* botArch = "x64";
+#else
+    const char* botArch = "x86(Win32)";
+#endif
+
+    out << "=== M2Bot Ayrıntılı Tanı Raporu (" << ts << ") ===\n";
+    out << "Bot Mimari: " << botArch
+        << " | UnknownLimit: " << (ScannerState::kMaxUnknownSnapshotBytes / (1024ULL * 1024ULL)) << " MB\n";
+
+    if (memory.IsAttached()) {
+        const auto writableRegs = memory.QueryReadableRegions(true);
+        uint64_t totalW = 0, nonSysW = 0;
+        size_t nonSysCnt = 0;
+        for (const auto& r : writableRegs) {
+            totalW += r.size;
+            if (!memory.IsAddressInSystemModule(r.baseAddress)) {
+                ++nonSysCnt;
+                nonSysW += r.size;
+            }
+        }
+        out << "Bağlı PID: " << memory.GetPid()
+            << " | Hedef Mimari: " << (memory.IsTarget64Bit() ? "x64" : "x86")
+            << " | Yazma İzni: " << (memory.HasWriteAccess() ? "Evet" : "Hayır") << "\n";
+        out << "Modül Tabanı: 0x" << std::hex << std::uppercase << memory.GetModuleBase()
+            << std::dec << " (" << (memory.GetModuleSize() / (1024.0 * 1024.0)) << " MB)"
+            << " | Parmak İzi: " << (m_detectedFingerprintId.empty() ? "-" : m_detectedFingerprintId) << "\n";
+        out << "Yazılabilir Bellek: " << writableRegs.size() << " bölge (" << (totalW / (1024.0 * 1024.0)) << " MB)"
+            << " | Oyun+Heap: " << nonSysCnt << " bölge (" << (nonSysW / (1024.0 * 1024.0)) << " MB)\n";
+    } else {
+        out << "Bağlı Süreç: YOK\n";
+    }
+
+    out << "\n--- Tarayıcı & Sihirbaz Durumu ---\n";
+    out << "Sihirbaz Aşaması: " << m_wizard.wizardStage
+        << " | Seçili HP: 0x" << std::hex << std::uppercase << m_wizard.selectedHpAddress
+        << " | Seçili SP: 0x" << m_wizard.selectedSpAddress << std::dec << "\n";
+    out << "Tarama Tipi: " << ScanValueTypeLabel(M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx))
+        << " | Karşılaştırma: " << CompareModeLabel(static_cast<M2BotLogic::ScanCompareMode>(m_scanner.compareModeIdx))
+        << " | Hedef Girdi: '" << m_scanner.valueInput << "'"
+        << " | Hızasız(1B/2B): " << (m_wizard.allowUnalignedScan ? "Açık" : "Kapalı")
+        << " | Yazılabilir: " << (m_scanner.writableOnly ? "Evet" : "Hayır") << "\n";
+    out << "Bilinmeyen Snapshot: " << (m_scanner.hasUnknownSnapshot ? "Aktif" : "Yok")
+        << " (" << (m_scanner.unknownSnapshotBytes / (1024.0 * 1024.0)) << " MB, "
+        << m_scanner.unknownSnapshot.size() << " blok, Atlanan=" << m_scanner.unknownSkippedRegions
+        << ", SabitSlot=" << m_scanner.unknownPruneKeptCount << ")"
+        << " | ŞifreliMod=" << (m_scanner.encryptedScanMode ? "Açık" : "Kapalı") << "\n";
+    out << "Aday Sayısı: " << m_scanner.candidates.size()
+        << " | Durum Mesajı: " << (m_scanner.statusMessage.empty() ? "-" : m_scanner.statusMessage) << "\n";
+    out << "Canlı İzleme: " << (m_wizard.stepWatchActive ? "Aktif" : "Pasif")
+        << " | İzlenen=" << m_wizard.stepWatchTracks.size()
+        << " | Düşen=" << m_wizard.stepWatchDroppedCount
+        << " | Dolan=" << m_wizard.stepWatchRecoveredCount
+        << " | Elendi=" << m_wizard.stepWatchEliminatedCount << "\n";
+
+    if (memory.IsAttached() && !m_scanner.candidates.empty()) {
+        out << "\n--- İlk " << std::min<size_t>(m_scanner.candidates.size(), 15) << " Aday (Anlık Okuma) ---\n";
+        const size_t n = std::min<size_t>(m_scanner.candidates.size(), 15);
+        for (size_t i = 0; i < n; ++i) {
+            auto c = m_scanner.candidates[i];
+            uint64_t raw8 = 0;
+            const size_t bytes = (c.detectedType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
+            const bool ok = memory.ReadBytes(c.address, &raw8, bytes);
+            if (ok) {
+                c.rawUInt32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
+                if (c.detectedType == M2BotLogic::ScanValueType::UInt16) c.rawUInt32 &= 0xFFFFu;
+                std::memcpy(&c.rawFloat, &raw8, sizeof(float));
+                if (bytes == 8u) std::memcpy(&c.rawDouble, &raw8, sizeof(double));
+            }
+            const bool vol = (i < m_scanner.candVolatileFlags.size() && m_scanner.candVolatileFlags[i] != 0);
+            const bool drop = (i < m_scanner.candSawDrop.size() && m_scanner.candSawDrop[i] != 0);
+            out << "  #" << (i + 1) << " " << FormatCandidateBrief(c)
+                << " | Okuma=" << (ok ? "OK" : "HATA")
+                << " | Durum=" << (vol ? "OYNAK" : (drop ? "DÜŞTÜ/DEĞİŞTİ" : "Sabit")) << "\n";
+        }
+    }
+
+    out << "\n--- Adım Adım İşlem Günlüğü (" << m_logs.size() << " satır) ---\n";
+    for (const auto& entry : m_logs) {
+        out << entry << "\n";
+    }
+    return out.str();
+}
+
+void GameAutomationEngine::RenderLogTab(const MemoryManager& memory) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.48f, 0.78f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.58f, 0.90f, 1.0f));
+    if (ImGui::Button("Tüm Raporu Panoya Kopyala##CopyDiagReport")) {
+        const std::string report = BuildDetailedDiagnosticReport(memory);
+        ImGui::SetClipboardText(report.c_str());
+        char msg[128]{};
+        std::snprintf(msg, sizeof(msg), "Ayrıntılı rapor panoya kopyalandı (%zu karakter, %zu log satırı)!",
+                      report.size(), m_logs.size());
+        m_logReportStatus = msg;
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::SameLine();
+
+    if (ImGui::Button("Raporu Dosyaya Kaydet (M2Bot_Rapor.txt)##SaveDiagReport")) {
+        const std::string report = BuildDetailedDiagnosticReport(memory);
+        const std::string outPath = m_baseDirectory.empty()
+            ? std::string("M2Bot_Rapor.txt")
+            : (m_baseDirectory + "\\M2Bot_Rapor.txt");
+        std::ofstream ofs(outPath, std::ios::out | std::ios::trunc);
+        if (ofs.is_open()) {
+            ofs.write(report.data(), static_cast<std::streamsize>(report.size()));
+            ofs.close();
+            m_logReportStatus = "Rapor kaydedildi: " + outPath;
+        } else {
+            m_logReportStatus = "Rapor dosyasına yazılamadı: " + outPath;
+        }
+    }
+    ImGui::SameLine();
+
+    if (ImGui::Button("Anlık Bellek/Aday Özeti Ekle##DumpDiagSummary")) {
+        LogMemoryAndScanSummary(memory, "Kullanıcı İsteği");
+        m_logReportStatus = "Anlık durum özeti günlüğe eklendi.";
+    }
+    ImGui::SameLine();
+
     if (ImGui::Button("Günlüğü Temizle")) {
         m_logs.clear();
+        m_logReportStatus = "Günlük temizlendi.";
     }
+    ImGui::SameLine();
+    ImGui::Checkbox("Otomatik Kaydır", &m_logAutoScroll);
+
+    if (!m_logReportStatus.empty()) {
+        ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.50f, 1.0f), "%s", m_logReportStatus.c_str());
+    }
+    ImGui::TextDisabled("Sorun yaşadığınızda 'Tüm Raporu Panoya Kopyala' basıp sohbete yapıştırabilirsiniz (%zu/%zu satır).",
+                        m_logs.size(), kMaxLogEntries);
     ImGui::Separator();
 
-    if (ImGui::BeginChild("LogScrollRegion", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders)) {
+    if (ImGui::BeginChild("LogScrollRegion", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
         for (const auto& entry : m_logs) {
-            ImGui::TextUnformatted(entry.c_str());
+            if (entry.find("HATA") != std::string::npos || entry.find("BOŞ") != std::string::npos ||
+                entry.find("UYARI") != std::string::npos || entry.find("Sonuç=0") != std::string::npos) {
+                ImGui::TextColored(ImVec4(1.0f, 0.58f, 0.30f, 1.0f), "%s", entry.c_str());
+            } else if (entry.find("[BAĞLANTI]") != std::string::npos || entry.find("[BELLEK]") != std::string::npos) {
+                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.0f, 1.0f), "%s", entry.c_str());
+            } else if (entry.find("[İZLEME") != std::string::npos || entry.find("[SEÇİM]") != std::string::npos) {
+                ImGui::TextColored(ImVec4(0.38f, 0.95f, 0.55f, 1.0f), "%s", entry.c_str());
+            } else {
+                ImGui::TextUnformatted(entry.c_str());
+            }
         }
-        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) {
+        if (m_logAutoScroll && ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) {
             ImGui::SetScrollHereY(1.0f);
         }
     }

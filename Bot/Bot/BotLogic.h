@@ -1185,7 +1185,8 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
                                     std::vector<ScanCandidate>& outCandidates,
                                     bool targetHasInt = true,
                                     bool alignedAutoOnly = false) {
-    if (!data || size < 4 || outCandidates.size() >= maxCandidates) {
+    const size_t minRequired = (type == ScanValueType::Float64) ? 8u : ((type == ScanValueType::UInt16) ? 2u : 4u);
+    if (!data || size < minRequired || outCandidates.size() >= maxCandidates) {
         return;
     }
 
@@ -1194,7 +1195,9 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
         : ((type == ScanValueType::AutoIntAndFloat)
             ? (alignedAutoOnly ? 4u : 1u)
             : ((type == ScanValueType::UInt16) ? 2u : 4u));
-    const size_t minTail = (type == ScanValueType::Float64) ? 7u : 3u;
+    const size_t minTail = (type == ScanValueType::Float64)
+        ? 7u
+        : ((type == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
     if (size <= minTail) {
         return;
     }
@@ -1202,11 +1205,15 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
     const size_t limit = size - minTail;
     for (size_t off = startOff; off < limit; off += step) {
         const uint64_t addr = bufferBaseAddress + off;
-        if (alignedAutoOnly && type == ScanValueType::AutoAll && ((addr & 0x3ULL) != 0ULL)) {
-            if (targetHasInt && targetU32 >= 20u && targetU32 <= 65535u) {
+        const bool canRead4 = (off + 4u <= size);
+        if (type == ScanValueType::UInt16 ||
+            !canRead4 ||
+            (alignedAutoOnly && type == ScanValueType::AutoAll && ((addr & 0x3ULL) != 0ULL))) {
+            if (type == ScanValueType::UInt16 ||
+                (type == ScanValueType::AutoAll && targetHasInt && targetU32 >= 20u && targetU32 <= 65535u)) {
                 uint16_t u16 = 0;
                 std::memcpy(&u16, data + off, sizeof(u16));
-                if (u16 == static_cast<uint16_t>(targetU32)) {
+                if (targetHasInt && u16 == static_cast<uint16_t>(targetU32)) {
                     const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
                     ScanCandidate cand{};
                     cand.address = addr;
@@ -1283,17 +1290,19 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
                                   std::vector<ScanCandidate>& outCandidates,
                                   const uint8_t* stableMask = nullptr,
                                   size_t blockBaseOff = 0) {
-    if (!prevData || !currData || size < 4 || outCandidates.size() >= maxCandidates) {
-        return;
-    }
-
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
             : type;
+    const size_t minRequired = (diffType == ScanValueType::Float64) ? 8u : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
+    if (!prevData || !currData || size < minRequired || outCandidates.size() >= maxCandidates) {
+        return;
+    }
 
     const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u : 3u;
+    const size_t minTail = (diffType == ScanValueType::Float64)
+        ? 7u
+        : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
     if (size <= minTail) {
         return;
     }
@@ -1312,8 +1321,9 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         double prevF64 = 0.0;
         double currF64 = 0.0;
         bool autoAllPure16 = false;
-        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
-            if (type == ScanValueType::AutoAll && off >= 2u) {
+        const bool canRead4 = (off + 4u <= size);
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && ((off & 3u) != 0u || !canRead4))) {
+            if (type == ScanValueType::AutoAll && (off & 3u) != 0u && off >= 2u && canRead4) {
                 uint32_t baseP32 = 0, baseC32 = 0;
                 std::memcpy(&baseP32, prevData + off - 2u, sizeof(baseP32));
                 std::memcpy(&baseC32, currData + off - 2u, sizeof(baseC32));
@@ -1368,8 +1378,33 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         prevDummy.rawDouble = prevF64;
         prevDummy.detectedType = candType;
 
-        if (!EvaluateScanCandidate(
-                prevDummy, candType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64)) {
+        bool matched = EvaluateScanCandidate(
+            prevDummy, candType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64);
+        if (!matched &&
+            (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+            !autoAllPure16 && (off & 3u) == 0u && (off + 8u) <= size) {
+            uint32_t prevHi = 0, currHi = 0;
+            std::memcpy(&prevHi, prevData + off + 4u, sizeof(prevHi));
+            std::memcpy(&currHi, currData + off + 4u, sizeof(currHi));
+            if (prevHi >= 0x3F847AE1u && prevHi <= 0x416312D0u &&
+                currHi >= 0x3F847AE1u && currHi <= 0x416312D0u) {
+                std::memcpy(&prevF64, prevData + off, sizeof(prevF64));
+                std::memcpy(&currF64, currData + off, sizeof(currF64));
+                if (std::isfinite(prevF64) && std::isfinite(currF64) &&
+                    prevF64 >= 0.01 && prevF64 <= 10000000.0 &&
+                    currF64 >= 0.01 && currF64 <= 10000000.0) {
+                    prevDummy.rawDouble = prevF64;
+                    prevDummy.detectedType = ScanValueType::Float64;
+                    if (EvaluateScanCandidate(
+                            prevDummy, ScanValueType::Float64, mode, currU32, currF32,
+                            targetU32, targetF32, floatTolerance, currF64)) {
+                        candType = ScanValueType::Float64;
+                        matched = true;
+                    }
+                }
+            }
+        }
+        if (!matched) {
             continue;
         }
 
@@ -1398,11 +1433,14 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
                                      ScanValueType type,
                                      uint8_t* stableMask,
                                      size_t blockBaseOff) noexcept {
-    if (!prevData || !currData || !stableMask || size < 4) {
+    const size_t minRequired = (type == ScanValueType::Float64) ? 8u : ((type == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
+    if (!prevData || !currData || !stableMask || size < minRequired) {
         return 0;
     }
     const size_t step = (type == ScanValueType::AutoAll || type == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (type == ScanValueType::Float64) ? 7u : 3u;
+    const size_t minTail = (type == ScanValueType::Float64)
+        ? 7u
+        : ((type == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
     if (size <= minTail) {
         return 0;
     }
@@ -1416,16 +1454,30 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
             continue;
         }
         bool same = false;
-        if (step == 2u) {
-            uint16_t p16 = 0, c16 = 0;
-            std::memcpy(&p16, prevData + off, sizeof(p16));
-            std::memcpy(&c16, currData + off, sizeof(c16));
-            same = (p16 == c16);
-        } else if (type == ScanValueType::Float64) {
+        if (type == ScanValueType::Float64) {
             uint64_t p64 = 0, c64 = 0;
             std::memcpy(&p64, prevData + off, sizeof(p64));
             std::memcpy(&c64, currData + off, sizeof(c64));
             same = (p64 == c64);
+        } else if (type == ScanValueType::AutoAll && (off & 3u) == 0u && (off + 4u) <= size) {
+            uint32_t p32 = 0, c32 = 0;
+            std::memcpy(&p32, prevData + off, sizeof(p32));
+            std::memcpy(&c32, currData + off, sizeof(c32));
+            same = (p32 == c32);
+            if (same && (off + 8u) <= size && (p32 == 0u || p32 > 10000000u)) {
+                uint32_t pHi = 0, cHi = 0;
+                std::memcpy(&pHi, prevData + off + 4u, sizeof(pHi));
+                std::memcpy(&cHi, currData + off + 4u, sizeof(cHi));
+                if ((pHi >= 0x3F847AE1u && pHi <= 0x416312D0u) ||
+                    (cHi >= 0x3F847AE1u && cHi <= 0x416312D0u)) {
+                    same = (pHi == cHi);
+                }
+            }
+        } else if (step == 2u) {
+            uint16_t p16 = 0, c16 = 0;
+            std::memcpy(&p16, prevData + off, sizeof(p16));
+            std::memcpy(&c16, currData + off, sizeof(c16));
+            same = (p16 == c16);
         } else {
             uint32_t p32 = 0, c32 = 0;
             std::memcpy(&p32, prevData + off, sizeof(p32));
@@ -1451,15 +1503,18 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
                                    float floatTolerance,
                                    uint8_t* stableMask,
                                    size_t blockBaseOff) noexcept {
-    if (!prevData || !currData || !stableMask || size < 4) {
-        return 0;
-    }
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
             : type;
+    const size_t minRequired = (diffType == ScanValueType::Float64) ? 8u : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
+    if (!prevData || !currData || !stableMask || size < minRequired) {
+        return 0;
+    }
     const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u : 3u;
+    const size_t minTail = (diffType == ScanValueType::Float64)
+        ? 7u
+        : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
     if (size <= minTail) {
         return 0;
     }
@@ -1476,8 +1531,9 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
         float prevF32 = 0.0f, currF32 = 0.0f;
         double prevF64 = 0.0, currF64 = 0.0;
         bool autoAllPure16 = false;
-        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
-            if (type == ScanValueType::AutoAll && off >= 2u) {
+        const bool canRead4 = (off + 4u <= size);
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && ((off & 3u) != 0u || !canRead4))) {
+            if (type == ScanValueType::AutoAll && (off & 3u) != 0u && off >= 2u && canRead4) {
                 uint32_t baseP32 = 0, baseC32 = 0;
                 std::memcpy(&baseP32, prevData + off - 2u, sizeof(baseP32));
                 std::memcpy(&baseC32, currData + off - 2u, sizeof(baseC32));
@@ -1571,15 +1627,18 @@ inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
                                             uint32_t moduleSize,
                                             size_t maxCandidates,
                                             std::vector<ScanCandidate>& outCandidates) {
-    if (!data || !stableMask || size < 4 || outCandidates.size() >= maxCandidates) {
-        return;
-    }
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
             : type;
+    const size_t minRequired = (diffType == ScanValueType::Float64) ? 8u : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
+    if (!data || !stableMask || size < minRequired || outCandidates.size() >= maxCandidates) {
+        return;
+    }
     const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u : 3u;
+    const size_t minTail = (diffType == ScanValueType::Float64)
+        ? 7u
+        : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
     if (size <= minTail) {
         return;
     }
@@ -1593,7 +1652,8 @@ inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
         float f32 = 0.0f;
         double f64 = 0.0;
         ScanValueType candType = diffType;
-        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
+        const bool canRead4 = (off + 4u <= size);
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && ((off & 3u) != 0u || !canRead4))) {
             uint16_t u16 = 0;
             std::memcpy(&u16, data + off, sizeof(u16));
             u32 = u16;
@@ -2899,6 +2959,42 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
     return ranked;
 }
 
+inline bool IsSignificantAutoHpDrop(const AutoHpTrack& track) noexcept {
+    const bool isIntType =
+        (track.detectedType == ScanValueType::UInt32 || track.detectedType == ScanValueType::UInt16);
+    const bool isF64Type = (track.detectedType == ScanValueType::Float64);
+    if (isIntType) {
+        if (track.initialU32 == 0u) {
+            return true;
+        }
+        if (track.initialU32 <= track.minU32) {
+            return false;
+        }
+        const uint32_t diff = track.initialU32 - track.minU32;
+        const uint32_t minDrop = (track.initialU32 < 200u)
+            ? std::max<uint32_t>(1u, track.initialU32 / 25u)
+            : std::min<uint32_t>(std::max<uint32_t>(track.initialU32 / 1000u, 8u), 12u);
+        return diff >= minDrop;
+    }
+
+    const double initV = isF64Type ? track.initialF64 : static_cast<double>(track.initialF32);
+    const double minV  = isF64Type ? track.minF64     : static_cast<double>(track.minF32);
+    if (initV <= 0.0) {
+        return true;
+    }
+    if (initV <= minV) {
+        return false;
+    }
+    const double diff = initV - minV;
+    if (initV <= 2.0) {
+        return diff >= 0.005;
+    }
+    if (initV < 200.0) {
+        return diff >= std::max(0.5, initV / 25.0);
+    }
+    return diff >= std::min(std::max(initV * 0.001, 8.0), 12.0);
+}
+
 inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcept {
     const uint32_t totalFlips =
         static_cast<uint32_t>(item.track.decreaseCount) + static_cast<uint32_t>(item.track.increaseCount);
@@ -2925,20 +3021,7 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
         : (isF64Type
             ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.10, 50.0))
             : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
-    const bool hasInitialBaseline = isIntType
-        ? (item.track.initialU32 > 0u)
-        : (isF64Type ? (item.track.initialF64 > 0.5) : (item.track.initialF32 > 0.5f));
-    const bool droppedSignificant = !hasInitialBaseline || (isIntType
-        ? (item.track.initialU32 > item.track.minU32 &&
-           (item.track.initialU32 - item.track.minU32) >=
-               std::min<uint32_t>(std::max<uint32_t>(item.track.initialU32 / 1000u, 8u), 12u))
-        : (isF64Type
-            ? (item.track.initialF64 > item.track.minF64 &&
-               (item.track.initialF64 - item.track.minF64) >=
-                   std::min(std::max(item.track.initialF64 * 0.001, 8.0), 12.0))
-            : (item.track.initialF32 > item.track.minF32 &&
-               (item.track.initialF32 - item.track.minF32) >=
-                   std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f))));
+    const bool droppedSignificant = IsSignificantAutoHpDrop(item.track);
     // Kardeş MaxHP yoksa tek basina asagi sayan sayaclara (decreaseCount>=2, increaseCount==0) asla erken kilitlenme;
     // gercek HP'de ya kardes MaxHP, ya yenilenme (increaseCount>0), ya da XY/MaxHP komsuluk kaniti (+820 skor) bulunur
     const bool enoughDrops = (item.siblingMaxHpAddress != 0)
@@ -2980,17 +3063,7 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
         : (isF64Type
             ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.10, 50.0))
             : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
-    const bool droppedSignificant = isIntType
-        ? (item.track.initialU32 > item.track.minU32 &&
-           (item.track.initialU32 - item.track.minU32) >=
-               std::min<uint32_t>(std::max<uint32_t>(item.track.initialU32 / 1000u, 8u), 12u))
-        : (isF64Type
-            ? (item.track.initialF64 > item.track.minF64 &&
-               (item.track.initialF64 - item.track.minF64) >=
-                   std::min(std::max(item.track.initialF64 * 0.001, 8.0), 12.0))
-            : (item.track.initialF32 > item.track.minF32 &&
-               (item.track.initialF32 - item.track.minF32) >=
-                   std::min(std::max(item.track.initialF32 * 0.001f, 8.0f), 12.0f)));
+    const bool droppedSignificant = IsSignificantAutoHpDrop(item.track);
     // Kardeş MaxHP veya yenilenme yokken surekli asagi sayan zamanlayicilari (decreaseCount >= 8, increaseCount == 0)
     // veya toplam dususu < %1 olan ufak arka plan titremelerini ele; gercek 1..7 mob vurusunu koru!
     const bool looksLikeDownCounter =

@@ -2499,6 +2499,193 @@ void TestSettingsIniAndRadarPullSeparation() {
     assert(!M2BotLogic::ShouldPullEntity(loaded, nearBoss));
 }
 
+void TestScannerBugFixesRound2() {
+    // 1. PruneUnknownStableMask (AutoAll) detects high-word changes on 4B-aligned slots,
+    //    detects Float64 hi32 changes, and does NOT falsely eliminate static uint32 HP next to changing float
+    {
+        std::vector<uint8_t> prev(16, 0);
+        std::vector<uint8_t> cur(16, 0);
+        const uint32_t oldU32 = 0x00010000u;
+        const uint32_t newU32 = 0x00020000u; // same low 16 bits (0x0000), high 16 bits changed
+        std::memcpy(prev.data() + 0, &oldU32, 4);
+        std::memcpy(cur.data() + 0, &newU32, 4);
+
+        const uint32_t staticHp = 3000u;
+        const float adjOld = 100.0f;
+        const float adjNew = 95.0f;
+        std::memcpy(prev.data() + 8, &staticHp, 4);
+        std::memcpy(cur.data() + 8, &staticHp, 4);
+        std::memcpy(prev.data() + 12, &adjOld, 4);
+        std::memcpy(cur.data() + 12, &adjNew, 4);
+
+        std::vector<uint8_t> mask(1, 0xFFu); // 8 2-byte slots
+        const size_t kept = M2BotLogic::PruneUnknownStableMask(
+            prev.data(), cur.data(), prev.size(),
+            M2BotLogic::ScanValueType::AutoAll, mask.data(), 0);
+        assert(kept > 0);
+        assert((mask[0] & (1u << 0)) == 0); // offset 0 eliminated (high word changed)
+        assert((mask[0] & (1u << 4)) != 0); // offset 8 (slot 4) kept despite adjacent float change at +12
+
+        // Float64 change where low32 == 0 and hi32 changes (1000.0 -> 999.0) MUST be eliminated
+        std::vector<uint8_t> prevF64(8, 0);
+        std::vector<uint8_t> curF64(8, 0);
+        const double d0 = 1000.0;
+        const double d1 = 999.0;
+        std::memcpy(prevF64.data(), &d0, 8);
+        std::memcpy(curF64.data(), &d1, 8);
+        std::vector<uint8_t> f64Mask(1, 0xFFu);
+        (void)M2BotLogic::PruneUnknownStableMask(
+            prevF64.data(), curF64.data(), prevF64.size(),
+            M2BotLogic::ScanValueType::AutoAll, f64Mask.data(), 0);
+        assert((f64Mask[0] & (1u << 0)) == 0); // off=0 Float64 eliminated
+        assert((f64Mask[0] & (1u << 2)) == 0); // off=4 hi32 changed -> eliminated
+    }
+
+    // 2. ScanBufferUnknownDiff detects Float64 in AutoAll and AutoIntAndFloat
+    {
+        std::vector<uint8_t> prev(8, 0);
+        std::vector<uint8_t> cur(8, 0);
+        const double dPrev = 2500.0;
+        const double dCur = 2400.0;
+        std::memcpy(prev.data(), &dPrev, 8);
+        std::memcpy(cur.data(), &dCur, 8);
+
+        for (auto vt : { M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanValueType::AutoIntAndFloat }) {
+            std::vector<M2BotLogic::ScanCandidate> out;
+            M2BotLogic::ScanBufferUnknownDiff(
+                0x20000000ULL, prev.data(), cur.data(), prev.size(),
+                vt, M2BotLogic::ScanCompareMode::Decreased,
+                0, 0.0f, 1.0f, 0, 0, 100, out);
+            bool foundF64 = false;
+            for (const auto& c : out) {
+                if (c.address == 0x20000000ULL && c.detectedType == M2BotLogic::ScanValueType::Float64) {
+                    foundF64 = true;
+                }
+            }
+            assert(foundF64);
+        }
+    }
+
+    // 3. UInt16 size==2 and tail off == size-2 work safely across all 5 buffer helpers
+    {
+        const uint16_t val16 = 4321u;
+        std::vector<uint8_t> buf2(2, 0);
+        std::memcpy(buf2.data(), &val16, 2);
+
+        std::vector<M2BotLogic::ScanCandidate> exact2;
+        M2BotLogic::ScanBufferForCandidates(
+            0x30000FFEULL, buf2.data(), buf2.size(),
+            M2BotLogic::ScanValueType::UInt16, val16, 0.0f, 1.0f,
+            0, 0, 100, exact2, true, true);
+        assert(exact2.size() == 1 && exact2[0].address == 0x30000FFEULL);
+
+        std::vector<uint8_t> buf6(6, 0);
+        std::memcpy(buf6.data() + 4, &val16, 2); // tail UInt16 at offset 4 (only 2 bytes left)
+        std::vector<M2BotLogic::ScanCandidate> exactAutoTail;
+        M2BotLogic::ScanBufferForCandidates(
+            0x30001000ULL, buf6.data(), buf6.size(),
+            M2BotLogic::ScanValueType::AutoAll, val16, 0.0f, 1.0f,
+            0, 0, 100, exactAutoTail, true, true);
+        bool foundTail = false;
+        for (const auto& c : exactAutoTail) {
+            if (c.address == 0x30001004ULL && c.detectedType == M2BotLogic::ScanValueType::UInt16) {
+                foundTail = true;
+            }
+        }
+        assert(foundTail);
+
+        std::vector<uint8_t> cur6 = buf6;
+        const uint16_t dec16 = 4300u;
+        std::memcpy(cur6.data() + 4, &dec16, 2);
+        std::vector<M2BotLogic::ScanCandidate> diffTail;
+        M2BotLogic::ScanBufferUnknownDiff(
+            0x30001000ULL, buf6.data(), cur6.data(), buf6.size(),
+            M2BotLogic::ScanValueType::UInt16, M2BotLogic::ScanCompareMode::Decreased,
+            0, 0.0f, 1.0f, 0, 0, 100, diffTail);
+        assert(diffTail.size() == 1 && diffTail[0].address == 0x30001004ULL);
+
+        std::vector<uint8_t> maskTail(1, 0xFFu);
+        const size_t diffKept = M2BotLogic::PruneUnknownDiffMask(
+            buf6.data(), cur6.data(), buf6.size(),
+            M2BotLogic::ScanValueType::UInt16, M2BotLogic::ScanCompareMode::Decreased,
+            0, 0.0f, 1.0f, maskTail.data(), 0);
+        assert(diffKept == 1);
+        assert((maskTail[0] & (1u << 2)) != 0);
+
+        std::vector<M2BotLogic::ScanCandidate> extracted;
+        M2BotLogic::ExtractCandidatesFromStableMask(
+            0x30001000ULL, cur6.data(), cur6.size(), maskTail.data(),
+            M2BotLogic::ScanValueType::UInt16, 0, 0, 100, extracted);
+        assert(extracted.size() == 1 && extracted[0].address == 0x30001004ULL &&
+               extracted[0].rawUInt32 == dec16);
+    }
+
+    // 4. IsSignificantAutoHpDrop handles normalized float HP (<= 2.0), low-level HP (< 200),
+    //    and rejects minor noise on high HP (3000 -> 2997)
+    {
+        auto makeF32Track = [](float initV, float minV) {
+            M2BotLogic::AutoHpTrack t{};
+            t.address = 0x40001000ULL;
+            t.detectedType = M2BotLogic::ScanValueType::Float32;
+            t.initialF32 = initV;
+            t.lastF32 = minV;
+            t.minF32 = minV;
+            t.maxF32 = initV;
+            t.decreaseCount = 1;
+            return t;
+        };
+        auto makeU32Track = [](uint32_t initV, uint32_t minV) {
+            M2BotLogic::AutoHpTrack t{};
+            t.address = 0x40002000ULL;
+            t.detectedType = M2BotLogic::ScanValueType::UInt32;
+            t.initialU32 = initV;
+            t.lastU32 = minV;
+            t.minU32 = minV;
+            t.maxU32 = initV;
+            t.decreaseCount = 1;
+            return t;
+        };
+
+        assert(M2BotLogic::IsSignificantAutoHpDrop(makeF32Track(1.0f, 0.85f)));
+        assert(M2BotLogic::IsSignificantAutoHpDrop(makeF32Track(0.5f, 0.45f)));
+        assert(!M2BotLogic::IsSignificantAutoHpDrop(makeF32Track(1.0f, 0.999f)));
+
+        assert(M2BotLogic::IsSignificantAutoHpDrop(makeU32Track(40u, 38u)));
+        assert(!M2BotLogic::IsSignificantAutoHpDrop(makeU32Track(3000u, 2997u)));
+        assert(M2BotLogic::IsSignificantAutoHpDrop(makeU32Track(3000u, 2985u)));
+
+        M2BotLogic::ScanCandidate normCand{};
+        normCand.address = 0x40001000ULL;
+        normCand.detectedType = M2BotLogic::ScanValueType::Float32;
+        normCand.rawFloat = 0.5f;
+        auto normTrack = M2BotLogic::MakeAutoHpTrack(normCand);
+        M2BotLogic::UpdateAutoHpTrackSample(normTrack, 0u, 0.42f);
+        M2BotLogic::UpdateAutoHpTrackSample(normTrack, 0u, 0.45f);
+        M2BotLogic::AutoHpScoredCandidate normScored{};
+        normScored.track = normTrack;
+        normScored.siblingMaxHpAddress = 0x40001004ULL;
+        normScored.score = 650;
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(normScored));
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(normScored));
+
+        // High-HP tiny noise (3000 -> 2997) must NOT lock or commit fallback
+        M2BotLogic::AutoHpScoredCandidate noiseScored{};
+        noiseScored.track = makeU32Track(3000u, 2997u);
+        noiseScored.track.increaseCount = 1;
+        noiseScored.siblingMaxHpAddress = 0x40002004ULL;
+        noiseScored.score = 700;
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(noiseScored));
+        assert(!M2BotLogic::ShouldCommitAutoHpFallback(noiseScored));
+    }
+
+    // 5. Negative-Y world coordinates remain valid for EntityList / distance logic
+    {
+        assert(M2BotLogic::IsValidCoordinate(45000.0f, -32000.0f));
+        assert(M2BotLogic::IsPlausibleEntityRecord(
+            1200u, 1500u, 77u, true, 45500.0f, -32400.0f, 45000.0f, -32000.0f, 60000.0f));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2527,6 +2714,7 @@ int main() {
     TestContinuousDropMaskExtractionAndRanking();
     TestGeneralBugRegressionFixes();
     TestSettingsIniAndRadarPullSeparation();
+    TestScannerBugFixesRound2();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

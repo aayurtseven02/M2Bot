@@ -4,8 +4,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -116,7 +119,6 @@ struct BotSettings {
     uint32_t manaPotCooldownMs = 700;
     uint32_t attackCooldownMs = 150;
     uint32_t pickupCooldownMs = 250;
-    uint32_t skillCooldownMs = 5000;
     uint32_t pullIntervalMs = 100;
     uint32_t scanIntervalMs = 40;
 
@@ -124,7 +126,6 @@ struct BotSettings {
     int manaPotKeyIndex = 1;
     int attackKeyIndex = 0;
     int pickupKeyIndex = 0;
-    int skillKeyIndex = 1;
 
     std::array<SkillSlotSettings, 4> skillSlots = {{
         { true, 2, 12000 },
@@ -304,6 +305,19 @@ inline bool IsEntityCategoryEnabled(const BotSettings& settings, EntityCategory 
     case EntityCategory::Boss:    return settings.targetBosses;
     default: return true;
     }
+}
+
+inline bool ShouldPullEntity(const BotSettings& settings, const EntityInfo& ent) noexcept {
+    if (ent.distance > settings.pullDistance) {
+        return false;
+    }
+    if (!IsEntityCategoryEnabled(settings, ent.category)) {
+        return false;
+    }
+    if (settings.excludeMetinFromPull && ent.category == EntityCategory::Metin) {
+        return false;
+    }
+    return true;
 }
 
 inline int GetCategoryPriorityRank(TargetPriority priority, EntityCategory cat) noexcept {
@@ -3072,6 +3086,208 @@ inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector
         }
     }
     return out;
+}
+
+inline bool SaveSettingsIni(const std::string& filePath, const BotSettings& settings) {
+    std::ofstream out(Metin2::PathFromUtf8(filePath), std::ios::out | std::ios::trunc);
+    if (!out.is_open()) {
+        return false;
+    }
+
+    auto b = [](bool v) { return v ? 1 : 0; };
+    out << "# M2Bot Kullanici Ayarlari (Otomatik Kayit)\n\n"
+        << "[Automation]\n"
+        << "AutoFarm=" << b(settings.autoFarm) << "\n"
+        << "AutoPot=" << b(settings.autoPot) << "\n"
+        << "AutoManaPot=" << b(settings.autoManaPot) << "\n"
+        << "AutoAttack=" << b(settings.autoAttack) << "\n"
+        << "AutoPickup=" << b(settings.autoPickup) << "\n"
+        << "AutoSkill=" << b(settings.autoSkill) << "\n"
+        << "MobPull=" << b(settings.mobPull) << "\n"
+        << "AttackWithoutTarget=" << b(settings.attackWithoutTarget) << "\n"
+        << "LockTargetVID=" << b(settings.lockTargetVID) << "\n"
+        << "InputMethod=" << static_cast<int>(settings.inputMethod) << "\n\n"
+        << "[Targets]\n"
+        << "TargetMonsters=" << b(settings.targetMonsters) << "\n"
+        << "TargetMetins=" << b(settings.targetMetins) << "\n"
+        << "TargetBosses=" << b(settings.targetBosses) << "\n"
+        << "ExcludeMetinFromPull=" << b(settings.excludeMetinFromPull) << "\n"
+        << "AoeMultiTarget=" << b(settings.aoeMultiTarget) << "\n"
+        << "MoveToPriorityTarget=" << b(settings.moveToPriorityTarget) << "\n"
+        << "TargetPriority=" << static_cast<int>(settings.targetPriority) << "\n\n"
+        << "[PotionsAndRecovery]\n"
+        << "PotThreshold=" << settings.potThreshold << "\n"
+        << "ManaThreshold=" << settings.manaThreshold << "\n"
+        << "StopAttackWhenOutOfPots=" << b(settings.stopAttackWhenOutOfPots) << "\n"
+        << "MaxPotRetriesWithoutHeal=" << settings.maxPotRetriesWithoutHeal << "\n"
+        << "AutoRespawn=" << b(settings.autoRespawn) << "\n"
+        << "RespawnKeyIndex=" << settings.respawnKeyIndex << "\n"
+        << "RespawnDelayMs=" << settings.respawnDelayMs << "\n"
+        << "RespawnRetryMs=" << settings.respawnRetryMs << "\n"
+        << "ResumeAttackHpThreshold=" << settings.resumeAttackHpThreshold << "\n\n"
+        << "[MovementAndRadar]\n"
+        << "AttackSpeedBoost=" << b(settings.attackSpeedBoost) << "\n"
+        << "AttackSpeedValue=" << settings.attackSpeedValue << "\n"
+        << "AttackSpeedBaseline=" << settings.attackSpeedBaseline << "\n"
+        << "Wallhack=" << b(settings.wallhack) << "\n"
+        << "ClickMapToTeleport=" << b(settings.clickMapToTeleport) << "\n"
+        << "MapRadarRange=" << settings.mapRadarRange << "\n"
+        << "PullDistance=" << settings.pullDistance << "\n"
+        << "PullOffsetX=" << settings.pullOffsetX << "\n"
+        << "PullOffsetY=" << settings.pullOffsetY << "\n"
+        << "AoeAttackRadius=" << settings.aoeAttackRadius << "\n"
+        << "MeleeApproachRange=" << settings.meleeApproachRange << "\n"
+        << "TeleportStepSize=" << settings.teleportStepSize << "\n"
+        << "MaxPullPerTick=" << settings.maxPullPerTick << "\n\n"
+        << "[TimersAndKeys]\n"
+        << "PotCooldownMs=" << settings.potCooldownMs << "\n"
+        << "ManaPotCooldownMs=" << settings.manaPotCooldownMs << "\n"
+        << "AttackCooldownMs=" << settings.attackCooldownMs << "\n"
+        << "PickupCooldownMs=" << settings.pickupCooldownMs << "\n"
+        << "PullIntervalMs=" << settings.pullIntervalMs << "\n"
+        << "ScanIntervalMs=" << settings.scanIntervalMs << "\n"
+        << "PotKeyIndex=" << settings.potKeyIndex << "\n"
+        << "ManaPotKeyIndex=" << settings.manaPotKeyIndex << "\n"
+        << "AttackKeyIndex=" << settings.attackKeyIndex << "\n"
+        << "PickupKeyIndex=" << settings.pickupKeyIndex << "\n\n"
+        << "[Skills]\n";
+
+    for (size_t i = 0; i < settings.skillSlots.size(); ++i) {
+        const auto& sl = settings.skillSlots[i];
+        out << "Skill" << (i + 1) << "Enabled=" << b(sl.enabled) << "\n"
+            << "Skill" << (i + 1) << "KeyIndex=" << sl.keyIndex << "\n"
+            << "Skill" << (i + 1) << "CooldownMs=" << sl.cooldownMs << "\n";
+    }
+
+    std::string sanitizedMsg = settings.chatMessage;
+    std::replace(sanitizedMsg.begin(), sanitizedMsg.end(), '\r', ' ');
+    std::replace(sanitizedMsg.begin(), sanitizedMsg.end(), '\n', ' ');
+    out << "\n[ChatMacro]\n"
+        << "AutoChat=" << b(settings.autoChat) << "\n"
+        << "ChatIntervalMs=" << settings.chatIntervalMs << "\n"
+        << "ChatMessage=" << sanitizedMsg << "\n";
+
+    return out.good();
+}
+
+inline bool LoadSettingsIni(const std::string& filePath, BotSettings& settings, std::string* outError = nullptr) {
+    std::ifstream in(Metin2::PathFromUtf8(filePath), std::ios::in);
+    if (!in.is_open()) {
+        if (outError) *outError = "Ayar dosyasi acilamadi: " + filePath;
+        return false;
+    }
+
+    BotSettings loaded{};
+    std::string line;
+    auto parseBool = [](const std::string& v) {
+        return (v == "1" || v == "true" || v == "TRUE" || v == "True");
+    };
+    auto parseFloat = [](const std::string& v, float& dst, float minV, float maxV) {
+        char* endPtr = nullptr;
+        const float parsed = std::strtof(v.c_str(), &endPtr);
+        if (endPtr != v.c_str() && std::isfinite(parsed)) {
+            dst = std::clamp(parsed, minV, maxV);
+        }
+    };
+    auto parseInt = [](const std::string& v, int& dst, int minV, int maxV) {
+        char* endPtr = nullptr;
+        const long parsed = std::strtol(v.c_str(), &endPtr, 10);
+        if (endPtr != v.c_str()) {
+            dst = std::clamp(static_cast<int>(parsed), minV, maxV);
+        }
+    };
+    auto parseU32 = [](const std::string& v, uint32_t& dst, uint32_t minV, uint32_t maxV) {
+        size_t parsed = 0;
+        if (Metin2::ParseDecSize(v, parsed)) {
+            dst = static_cast<uint32_t>(std::clamp<size_t>(parsed, minV, maxV));
+        }
+    };
+
+    while (std::getline(in, line)) {
+        std::string trimmed = Metin2::TrimCopy(line);
+        if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';' || trimmed[0] == '[') {
+            continue;
+        }
+        const size_t eqPos = trimmed.find('=');
+        if (eqPos == std::string::npos) {
+            continue;
+        }
+        const std::string key = Metin2::TrimCopy(std::string_view(trimmed).substr(0, eqPos));
+        const std::string val = Metin2::TrimCopy(std::string_view(trimmed).substr(eqPos + 1));
+
+        if (key == "AutoFarm") loaded.autoFarm = parseBool(val);
+        else if (key == "AutoPot") loaded.autoPot = parseBool(val);
+        else if (key == "AutoManaPot") loaded.autoManaPot = parseBool(val);
+        else if (key == "AutoAttack") loaded.autoAttack = parseBool(val);
+        else if (key == "AutoPickup") loaded.autoPickup = parseBool(val);
+        else if (key == "AutoSkill") loaded.autoSkill = parseBool(val);
+        else if (key == "MobPull") loaded.mobPull = parseBool(val);
+        else if (key == "AttackWithoutTarget") loaded.attackWithoutTarget = parseBool(val);
+        else if (key == "LockTargetVID") loaded.lockTargetVID = parseBool(val);
+        else if (key == "InputMethod") {
+            int im = 0;
+            parseInt(val, im, 0, 1);
+            loaded.inputMethod = static_cast<InputMethod>(im);
+        } else if (key == "TargetMonsters") loaded.targetMonsters = parseBool(val);
+        else if (key == "TargetMetins") loaded.targetMetins = parseBool(val);
+        else if (key == "TargetBosses") loaded.targetBosses = parseBool(val);
+        else if (key == "ExcludeMetinFromPull") loaded.excludeMetinFromPull = parseBool(val);
+        else if (key == "AoeMultiTarget") loaded.aoeMultiTarget = parseBool(val);
+        else if (key == "MoveToPriorityTarget") loaded.moveToPriorityTarget = parseBool(val);
+        else if (key == "TargetPriority") {
+            int tp = 0;
+            parseInt(val, tp, 0, 3);
+            loaded.targetPriority = static_cast<TargetPriority>(tp);
+        } else if (key == "PotThreshold") parseFloat(val, loaded.potThreshold, 1.0f, 99.0f);
+        else if (key == "ManaThreshold") parseFloat(val, loaded.manaThreshold, 1.0f, 99.0f);
+        else if (key == "StopAttackWhenOutOfPots") loaded.stopAttackWhenOutOfPots = parseBool(val);
+        else if (key == "MaxPotRetriesWithoutHeal") parseInt(val, loaded.maxPotRetriesWithoutHeal, 1, 20);
+        else if (key == "AutoRespawn") loaded.autoRespawn = parseBool(val);
+        else if (key == "RespawnKeyIndex") parseInt(val, loaded.respawnKeyIndex, 0, 32);
+        else if (key == "RespawnDelayMs") parseU32(val, loaded.respawnDelayMs, 200u, 30000u);
+        else if (key == "RespawnRetryMs") parseU32(val, loaded.respawnRetryMs, 500u, 30000u);
+        else if (key == "ResumeAttackHpThreshold") parseFloat(val, loaded.resumeAttackHpThreshold, 5.0f, 99.0f);
+        else if (key == "AttackSpeedBoost") loaded.attackSpeedBoost = parseBool(val);
+        else if (key == "AttackSpeedValue") parseFloat(val, loaded.attackSpeedValue, 0.5f, 10.0f);
+        else if (key == "AttackSpeedBaseline") parseFloat(val, loaded.attackSpeedBaseline, 0.2f, 5.0f);
+        else if (key == "Wallhack") loaded.wallhack = parseBool(val);
+        else if (key == "ClickMapToTeleport") loaded.clickMapToTeleport = parseBool(val);
+        else if (key == "MapRadarRange") parseFloat(val, loaded.mapRadarRange, 500.0f, 20000.0f);
+        else if (key == "PullDistance") parseFloat(val, loaded.pullDistance, 100.0f, 15000.0f);
+        else if (key == "PullOffsetX") parseFloat(val, loaded.pullOffsetX, -500.0f, 500.0f);
+        else if (key == "PullOffsetY") parseFloat(val, loaded.pullOffsetY, -500.0f, 500.0f);
+        else if (key == "AoeAttackRadius") parseFloat(val, loaded.aoeAttackRadius, 50.0f, 3000.0f);
+        else if (key == "MeleeApproachRange") parseFloat(val, loaded.meleeApproachRange, 30.0f, 1500.0f);
+        else if (key == "TeleportStepSize") parseFloat(val, loaded.teleportStepSize, 50.0f, 2500.0f);
+        else if (key == "MaxPullPerTick") parseInt(val, loaded.maxPullPerTick, 1, 256);
+        else if (key == "PotCooldownMs") parseU32(val, loaded.potCooldownMs, 50u, 60000u);
+        else if (key == "ManaPotCooldownMs") parseU32(val, loaded.manaPotCooldownMs, 50u, 60000u);
+        else if (key == "AttackCooldownMs") parseU32(val, loaded.attackCooldownMs, 20u, 10000u);
+        else if (key == "PickupCooldownMs") parseU32(val, loaded.pickupCooldownMs, 20u, 10000u);
+        else if (key == "PullIntervalMs") parseU32(val, loaded.pullIntervalMs, 20u, 10000u);
+        else if (key == "ScanIntervalMs") parseU32(val, loaded.scanIntervalMs, 10u, 2000u);
+        else if (key == "PotKeyIndex") parseInt(val, loaded.potKeyIndex, 0, 32);
+        else if (key == "ManaPotKeyIndex") parseInt(val, loaded.manaPotKeyIndex, 0, 32);
+        else if (key == "AttackKeyIndex") parseInt(val, loaded.attackKeyIndex, 0, 32);
+        else if (key == "PickupKeyIndex") parseInt(val, loaded.pickupKeyIndex, 0, 32);
+        else if (key == "AutoChat") loaded.autoChat = parseBool(val);
+        else if (key == "ChatIntervalMs") parseU32(val, loaded.chatIntervalMs, 1000u, 600000u);
+        else if (key == "ChatMessage") {
+            if (!val.empty()) {
+                loaded.chatMessage = val;
+            }
+        } else {
+            for (size_t i = 0; i < loaded.skillSlots.size(); ++i) {
+                const std::string pfx = "Skill" + std::to_string(i + 1);
+                if (key == pfx + "Enabled") loaded.skillSlots[i].enabled = parseBool(val);
+                else if (key == pfx + "KeyIndex") parseInt(val, loaded.skillSlots[i].keyIndex, 0, 32);
+                else if (key == pfx + "CooldownMs") parseU32(val, loaded.skillSlots[i].cooldownMs, 100u, 600000u);
+            }
+        }
+    }
+
+    settings = std::move(loaded);
+    return true;
 }
 
 } // namespace M2BotLogic

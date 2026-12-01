@@ -2414,6 +2414,91 @@ void TestGeneralBugRegressionFixes() {
     }
 }
 
+void TestSettingsIniAndRadarPullSeparation() {
+    // 1. SaveSettingsIni / LoadSettingsIni round-trip
+    M2BotLogic::BotSettings cfg;
+    cfg.autoFarm = true;
+    cfg.autoPot = true;
+    cfg.autoManaPot = true;
+    cfg.autoSkill = true;
+    cfg.mobPull = true;
+    cfg.targetMonsters = false;
+    cfg.targetMetins = true;
+    cfg.targetBosses = true;
+    cfg.excludeMetinFromPull = true;
+    cfg.targetPriority = M2BotLogic::TargetPriority::BossFirst;
+    cfg.potThreshold = 62.5f;
+    cfg.manaThreshold = 33.5f;
+    cfg.mapRadarRange = 9500.0f;
+    cfg.pullDistance = 1400.0f;
+    cfg.pullOffsetX = 65.0f;
+    cfg.pullOffsetY = -20.0f;
+    cfg.maxPullPerTick = 48;
+    cfg.attackSpeedBoost = true;
+    cfg.attackSpeedValue = 2.4f;
+    cfg.wallhack = true;
+    cfg.inputMethod = M2BotLogic::InputMethod::ForegroundSendInput;
+    cfg.skillSlots[0] = { true, 3, 15000 };
+    cfg.skillSlots[2] = { true, 5, 42000 };
+    cfg.autoChat = true;
+    cfg.chatIntervalMs = 22000;
+    cfg.chatMessage = "Test ayar mesaji #1";
+
+    const auto tmpSettings = (std::filesystem::temp_directory_path() / "m2bot_test_settings.ini").string();
+    assert(M2BotLogic::SaveSettingsIni(tmpSettings, cfg));
+
+    M2BotLogic::BotSettings loaded{};
+    std::string err;
+    assert(M2BotLogic::LoadSettingsIni(tmpSettings, loaded, &err));
+    std::filesystem::remove(tmpSettings);
+
+    assert(loaded.autoFarm && loaded.autoPot && loaded.autoManaPot && loaded.autoSkill && loaded.mobPull);
+    assert(!loaded.targetMonsters && loaded.targetMetins && loaded.targetBosses);
+    assert(loaded.excludeMetinFromPull);
+    assert(loaded.targetPriority == M2BotLogic::TargetPriority::BossFirst);
+    assert(std::abs(loaded.potThreshold - 62.5f) < 0.01f);
+    assert(std::abs(loaded.manaThreshold - 33.5f) < 0.01f);
+    assert(std::abs(loaded.mapRadarRange - 9500.0f) < 0.01f);
+    assert(std::abs(loaded.pullDistance - 1400.0f) < 0.01f);
+    assert(std::abs(loaded.pullOffsetX - 65.0f) < 0.01f);
+    assert(std::abs(loaded.pullOffsetY + 20.0f) < 0.01f);
+    assert(loaded.maxPullPerTick == 48);
+    assert(loaded.attackSpeedBoost && std::abs(loaded.attackSpeedValue - 2.4f) < 0.01f);
+    assert(loaded.wallhack);
+    assert(loaded.inputMethod == M2BotLogic::InputMethod::ForegroundSendInput);
+    assert(loaded.skillSlots[0].enabled && loaded.skillSlots[0].keyIndex == 3 && loaded.skillSlots[0].cooldownMs == 15000u);
+    assert(loaded.skillSlots[2].enabled && loaded.skillSlots[2].keyIndex == 5 && loaded.skillSlots[2].cooldownMs == 42000u);
+    assert(loaded.autoChat && loaded.chatIntervalMs == 22000u);
+    assert(loaded.chatMessage == "Test ayar mesaji #1");
+
+    // 2. ShouldPullEntity enforces pullDistance + category filter + excludeMetinFromPull
+    M2BotLogic::EntityInfo nearMonster{};
+    nearMonster.category = M2BotLogic::EntityCategory::Monster;
+    nearMonster.distance = 800.0f;
+    assert(!M2BotLogic::ShouldPullEntity(loaded, nearMonster)); // targetMonsters == false
+
+    loaded.targetMonsters = true;
+    assert(M2BotLogic::ShouldPullEntity(loaded, nearMonster));
+
+    M2BotLogic::EntityInfo farMonster = nearMonster;
+    farMonster.distance = 3500.0f; // within radar range (9500), outside pullDistance (1400)
+    assert(!M2BotLogic::ShouldPullEntity(loaded, farMonster));
+
+    M2BotLogic::EntityInfo nearMetin{};
+    nearMetin.category = M2BotLogic::EntityCategory::Metin;
+    nearMetin.distance = 500.0f;
+    assert(!M2BotLogic::ShouldPullEntity(loaded, nearMetin)); // excludeMetinFromPull == true
+    loaded.excludeMetinFromPull = false;
+    assert(M2BotLogic::ShouldPullEntity(loaded, nearMetin));
+
+    M2BotLogic::EntityInfo nearBoss{};
+    nearBoss.category = M2BotLogic::EntityCategory::Boss;
+    nearBoss.distance = 900.0f;
+    assert(M2BotLogic::ShouldPullEntity(loaded, nearBoss));
+    loaded.targetBosses = false;
+    assert(!M2BotLogic::ShouldPullEntity(loaded, nearBoss));
+}
+
 } // namespace
 
 int main() {
@@ -2441,6 +2526,7 @@ int main() {
     TestUnknownOverflowAndEncryptedRankingFixes();
     TestContinuousDropMaskExtractionAndRanking();
     TestGeneralBugRegressionFixes();
+    TestSettingsIniAndRadarPullSeparation();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

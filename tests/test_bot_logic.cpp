@@ -2001,6 +2001,51 @@ void TestStepWatchSiblingMaxHpAndRealDropRanking() {
     assert(filtered[1].address == cFakeJitter.address);
 }
 
+void TestAuditPassFixes() {
+    // 1. EntitySliceLayout includes 8 bytes for Float64 HP/MaxHP and ExtractHp decodes all 4 types
+    Metin2::OffsetConfig cfg{};
+    cfg.entityListBase = 0x1000;
+    cfg.offVID = 0x10;
+    cfg.offPosX = 0x20;
+    cfg.offPosY = 0x24;
+    cfg.offHP = 0x40;
+    cfg.hpValueType = 3; // Float64 (8 bytes)
+    const auto layout = M2BotLogic::EntitySliceLayout::FromOffsets(cfg);
+    assert(layout.canBatch);
+    assert(layout.minOffset == 0x10);
+    assert(layout.spanSize == (0x40 + 8 - 0x10));
+
+    std::vector<uint8_t> sliceBuf(layout.spanSize, 0);
+    const double hp64 = 4321.25;
+    std::memcpy(sliceBuf.data() + (0x40 - 0x10), &hp64, sizeof(hp64));
+    uint32_t decodedHp = 0;
+    assert(layout.ExtractHp(sliceBuf, 0x40, 3, decodedHp));
+    assert(decodedHp == 4321u);
+
+    // 2. DetectAutoStructHintsInBuffer allows up to 8 coordinate copies & offsets up to 0x4000
+    std::vector<uint8_t> structBuf(0x4000, 0);
+    const float coords[5][2] = {
+        { 12500.0f, 31400.0f },
+        { 12500.0f, 31400.0f },
+        { 12500.0f, 31400.0f },
+        { 12500.0f, 31400.0f },
+        { 12500.0f, 31400.0f }
+    };
+    const size_t coordOffs[5] = { 0x420, 0x480, 0x510, 0x620, 0x3200 };
+    for (size_t i = 0; i < 5; ++i) {
+        std::memcpy(structBuf.data() + coordOffs[i], &coords[i][0], 4);
+        std::memcpy(structBuf.data() + coordOffs[i] + 4, &coords[i][1], 4);
+    }
+    const uint32_t hpVal = 2908u;
+    std::memcpy(structBuf.data() + 0x100, &hpVal, 4);
+    std::memcpy(structBuf.data() + 0x104, &hpVal, 4);
+    const auto hints = M2BotLogic::DetectAutoStructHintsInBuffer(
+        structBuf.data(), structBuf.size(), 0x100, 0, 2908u);
+    assert(hints.foundXY);
+    assert(hints.foundMaxHp);
+    assert(hints.offMaxHP == 0x104);
+}
+
 } // namespace
 
 int main() {
@@ -2023,6 +2068,7 @@ int main() {
     TestImage5RegressionFixes();
     TestImage6StepWatchAndUnalignedFixes();
     TestStepWatchSiblingMaxHpAndRealDropRanking();
+    TestAuditPassFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

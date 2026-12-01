@@ -3139,6 +3139,9 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
 }
 
 void GameAutomationEngine::StartContinuousDropScan(const MemoryManager& memory, bool useChanged) {
+    if (m_scanner.valueTypeIdx == 5) {
+        m_scanner.valueTypeIdx = 2; // Oto (Hepsi + 2B + Float64): UInt16 ve 2B hizasiz HP de yakalansin
+    }
     StartUnknownScan(memory);
     if (!m_scanner.scanning) {
         return;
@@ -4030,7 +4033,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             }
             m_scanner.continuousPassCount = 1;
             m_scanner.continuousEmptyRetries = 0;
-            m_scanner.continuousWaitUntilMs = nowMs + 500ULL;
+            m_scanner.continuousWaitUntilMs = nowMs + 1100ULL;
             m_scanner.unknownBlockIdx = 0;
             m_scanner.unknownBlockOffset = 0;
             m_scanner.unknownPruneKeptCount = 0;
@@ -4042,7 +4045,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_scanner.scanning = true;
             char cmsg[192]{};
             std::snprintf(cmsg, sizeof(cmsg),
-                          "Sürekli Tarama: Bellek alındı (%.1f MB). 0.5 sn hasar bekleniyor -> 1. düşüş turu başlıyor...",
+                          "Sürekli Tarama: Bellek alındı (%.1f MB). 1.1 sn hasar bekleniyor -> 1. düşüş turu başlıyor...",
                           static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0));
             m_scanner.statusMessage = cmsg;
         }
@@ -4200,14 +4203,14 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     AddLog("[SÜREKLİ TARAMA BOŞ] 14 denemede 0 düşüş/değişim algılandı.");
                     break;
                 }
-                m_scanner.continuousWaitUntilMs = nowMs + 500ULL;
+                m_scanner.continuousWaitUntilMs = nowMs + 1100ULL;
                 m_scanner.unknownBlockIdx = 0;
                 m_scanner.unknownBlockOffset = 0;
                 m_scanner.unknownPruneKeptCount = 0;
                 m_scanner.bytesScanned = 0;
                 char rmsg[192]{};
                 std::snprintf(rmsg, sizeof(rmsg),
-                              "Sürekli Tarama [Tur %d | Bekleme %d/14]: Henüz hasar gelmedi, 0.5 sn sonra tekrar deneniyor...",
+                              "Sürekli Tarama [Tur %d | Bekleme %d/14]: Henüz hasar gelmedi, 1.1 sn sonra tekrar deneniyor...",
                               m_scanner.continuousPassCount, m_scanner.continuousEmptyRetries);
                 m_scanner.statusMessage = rmsg;
                 break;
@@ -4223,13 +4226,13 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 AddLog(logBuf);
             }
 
-            if (kept > 100000u && m_scanner.continuousPassCount < 6) {
+            if (kept > 100000u && m_scanner.continuousPassCount < 8) {
                 for (auto& blk : m_scanner.unknownSnapshot) {
                     blk.prevMask = blk.stableMask;
                 }
                 ++m_scanner.continuousPassCount;
                 m_scanner.continuousEmptyRetries = 0;
-                m_scanner.continuousWaitUntilMs = nowMs + 500ULL;
+                m_scanner.continuousWaitUntilMs = nowMs + 1100ULL;
                 m_scanner.unknownBlockIdx = 0;
                 m_scanner.unknownBlockOffset = 0;
                 m_scanner.unknownPruneKeptCount = 0;
@@ -4237,19 +4240,35 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 m_scanner.scanStepStartMs = nowMs;
                 char pmsg[192]{};
                 std::snprintf(pmsg, sizeof(pmsg),
-                              "Sürekli Tarama [Tur %d]: %zu aday kaldı -> 0.5 sn sonra tekrar düşenler süzülüyor...",
+                              "Sürekli Tarama [Tur %d/8]: %zu aday kaldı -> 1.1 sn sonra tekrar düşenler süzülüyor...",
                               m_scanner.continuousPassCount, kept);
                 m_scanner.statusMessage = pmsg;
                 break;
             }
 
-            // Adaylar <= 100k (veya 6 tur bitti): adaylari cikar ve 50ms Canli Izlemeye gec!
+            // Adaylar <= 100k (veya 8 tur bitti): ust heap bolgelerini ac birakmadan TUM bloklardan orantili cikar!
+            constexpr size_t kContExtractMax = 100000u;
             m_scanner.candidates.clear();
-            m_scanner.candidates.reserve(std::min<size_t>(kept, 100000u));
-            for (const auto& blk : m_scanner.unknownSnapshot) {
-                if (m_scanner.candidates.size() >= 100000u) {
+            m_scanner.candidates.reserve(std::min<size_t>(kept, kContExtractMax));
+            std::vector<size_t> blockOrder(m_scanner.unknownSnapshot.size());
+            for (size_t bi = 0; bi < blockOrder.size(); ++bi) {
+                blockOrder[bi] = bi;
+            }
+            // Heap (modul disi) bloklari statik modul bloklarindan once isle
+            std::stable_sort(blockOrder.begin(), blockOrder.end(), [&](size_t a, size_t b) {
+                const bool aMod = M2BotLogic::IsInsideModule(m_scanner.unknownSnapshot[a].baseAddress, modBase, modSize);
+                const bool bMod = M2BotLogic::IsInsideModule(m_scanner.unknownSnapshot[b].baseAddress, modBase, modSize);
+                return !aMod && bMod;
+            });
+            const size_t perBlockBudget = (kept > kContExtractMax && !blockOrder.empty())
+                ? std::max<size_t>(256u, kContExtractMax / blockOrder.size())
+                : kContExtractMax;
+            for (const size_t bi : blockOrder) {
+                if (m_scanner.candidates.size() >= kContExtractMax) {
                     break;
                 }
+                const auto& blk = m_scanner.unknownSnapshot[bi];
+                const size_t capNow = std::min(kContExtractMax, m_scanner.candidates.size() + perBlockBudget);
                 M2BotLogic::ExtractCandidatesFromStableMask(
                     blk.baseAddress,
                     blk.data.data(),
@@ -4258,8 +4277,36 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     valType,
                     modBase,
                     modSize,
-                    100000u,
+                    capNow,
                     m_scanner.candidates);
+            }
+            if (m_scanner.candidates.size() < kContExtractMax) {
+                for (const size_t bi : blockOrder) {
+                    if (m_scanner.candidates.size() >= kContExtractMax) {
+                        break;
+                    }
+                    const auto& blk = m_scanner.unknownSnapshot[bi];
+                    M2BotLogic::ExtractCandidatesFromStableMask(
+                        blk.baseAddress,
+                        blk.data.data(),
+                        blk.data.size(),
+                        blk.stableMask.data(),
+                        valType,
+                        modBase,
+                        modSize,
+                        kContExtractMax,
+                        m_scanner.candidates);
+                }
+                std::sort(m_scanner.candidates.begin(), m_scanner.candidates.end(),
+                          [](const M2BotLogic::ScanCandidate& a, const M2BotLogic::ScanCandidate& b) {
+                              return a.address < b.address;
+                          });
+                m_scanner.candidates.erase(
+                    std::unique(m_scanner.candidates.begin(), m_scanner.candidates.end(),
+                                [](const M2BotLogic::ScanCandidate& a, const M2BotLogic::ScanCandidate& b) {
+                                    return a.address == b.address;
+                                }),
+                    m_scanner.candidates.end());
             }
             const bool keepEnc = m_scanner.continuousUseChanged;
             m_scanner.ReleaseUnknownSnapshot();

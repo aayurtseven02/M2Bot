@@ -1463,8 +1463,30 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
         prevDummy.rawFloat = prevF32;
         prevDummy.rawDouble = prevF64;
         prevDummy.detectedType = candType;
-        if (EvaluateScanCandidate(
-                prevDummy, candType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64)) {
+        bool matched = EvaluateScanCandidate(
+            prevDummy, candType, mode, currU32, currF32, targetU32, targetF32, floatTolerance, currF64);
+        if (!matched &&
+            (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+            !autoAllPure16 && (off & 3u) == 0u && (off + 8u) <= size) {
+            uint32_t prevHi = 0, currHi = 0;
+            std::memcpy(&prevHi, prevData + off + 4u, sizeof(prevHi));
+            std::memcpy(&currHi, currData + off + 4u, sizeof(currHi));
+            if (prevHi >= 0x3F847AE1u && prevHi <= 0x416312D0u &&
+                currHi >= 0x3F847AE1u && currHi <= 0x416312D0u) {
+                std::memcpy(&prevF64, prevData + off, sizeof(prevF64));
+                std::memcpy(&currF64, currData + off, sizeof(currF64));
+                if (std::isfinite(prevF64) && std::isfinite(currF64) &&
+                    prevF64 >= 0.01 && prevF64 <= 10000000.0 &&
+                    currF64 >= 0.01 && currF64 <= 10000000.0) {
+                    prevDummy.rawDouble = prevF64;
+                    prevDummy.detectedType = ScanValueType::Float64;
+                    matched = EvaluateScanCandidate(
+                        prevDummy, ScanValueType::Float64, mode, currU32, currF32,
+                        targetU32, targetF32, floatTolerance, currF64);
+                }
+            }
+        }
+        if (matched) {
             ++kept;
         } else {
             byteRef &= static_cast<uint8_t>(~bit);
@@ -1518,6 +1540,17 @@ inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
                        u32 >= 0x3C23D70Au && u32 <= 0x4B189680u &&
                        std::isfinite(f32) && f32 >= 0.01f && f32 <= 10000000.0f) {
                 candType = ScanValueType::Float32;
+            } else if ((type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+                       (off & 3u) == 0u && (off + 8u) <= size &&
+                       (u32 == 0u || u32 > 10000000u)) {
+                uint32_t hi32 = 0;
+                std::memcpy(&hi32, data + off + 4u, sizeof(hi32));
+                if (hi32 >= 0x3F847AE1u && hi32 <= 0x416312D0u) {
+                    std::memcpy(&f64, data + off, sizeof(f64));
+                    if (std::isfinite(f64) && f64 >= 0.01 && f64 <= 10000000.0) {
+                        candType = ScanValueType::Float64;
+                    }
+                }
             }
         }
         const uint64_t addr = bufferBaseAddress + off;

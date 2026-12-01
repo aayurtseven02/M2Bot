@@ -993,7 +993,7 @@ inline float ComputeExactScanFloatTolerance(ScanValueType valType,
         (valType == ScanValueType::AutoIntAndFloat ||
          valType == ScanValueType::AutoAll);
     if (targetHasInt) {
-        if (isAutoComposite || strictWizardMode) {
+        if (isAutoComposite) {
             return std::min(baseTol, 0.01f);
         }
         if (targetU32 == 0u) {
@@ -1033,11 +1033,14 @@ inline uint64_t ExtractCandidateScalar(const ScanCandidate& c, ScanValueType eff
 
 inline void SortScanCandidatesForDisplay(std::vector<ScanCandidate>& candidates, bool preferInt) {
     auto tierOf = [preferInt](const ScanCandidate& c) noexcept -> int {
+        const bool aligned4 = ((c.address & 0x3ULL) == 0ULL);
         if (preferInt) {
             if (c.detectedType == ScanValueType::UInt32) {
+                if (!aligned4) return 4;
                 return c.isModuleStatic ? 1 : 0;
             }
             if (c.detectedType == ScanValueType::Float32) {
+                if (!aligned4) return 4;
                 const bool exactWhole = std::isfinite(c.rawFloat) &&
                     std::abs(c.rawFloat - std::round(c.rawFloat)) <= 0.02f;
                 if (exactWhole) {
@@ -1046,6 +1049,7 @@ inline void SortScanCandidatesForDisplay(std::vector<ScanCandidate>& candidates,
                 return 4;
             }
             if (c.detectedType == ScanValueType::Float64) {
+                if (!aligned4) return 4;
                 const bool exactWhole = std::isfinite(c.rawDouble) &&
                     std::abs(c.rawDouble - std::round(c.rawDouble)) <= 0.02;
                 if (exactWhole) {
@@ -1056,9 +1060,10 @@ inline void SortScanCandidatesForDisplay(std::vector<ScanCandidate>& candidates,
             return 5; // UInt16
         }
         if (c.detectedType == ScanValueType::Float32 || c.detectedType == ScanValueType::Float64) {
+            if (!aligned4) return 2;
             return c.isModuleStatic ? 1 : 0;
         }
-        return 2;
+        return 3;
     };
     std::stable_sort(candidates.begin(), candidates.end(),
                      [&](const ScanCandidate& a, const ScanCandidate& b) {
@@ -1097,7 +1102,9 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
 
     const size_t step = (type == ScanValueType::AutoAll)
         ? (alignedAutoOnly ? 2u : 1u)
-        : ((type == ScanValueType::UInt16) ? 2u : 4u);
+        : ((type == ScanValueType::AutoIntAndFloat)
+            ? (alignedAutoOnly ? 4u : 1u)
+            : ((type == ScanValueType::UInt16) ? 2u : 4u));
     const size_t minTail = (type == ScanValueType::Float64) ? 7u : 3u;
     if (size <= minTail) {
         return;
@@ -2557,6 +2564,74 @@ inline bool ShouldCommitAutoHpFallback(const AutoHpScoredCandidate& item) noexce
            droppedSignificant &&
            totalFlips < 36u &&
            item.score >= 480;
+}
+
+struct StepWatchStats {
+    size_t total = 0;
+    size_t droppedCount = 0;
+    size_t recoveredCount = 0;
+    size_t eliminatedCount = 0;
+};
+
+inline bool IsTrackDroppedBelowInitial(const AutoHpTrack& t) noexcept {
+    if (t.eliminated || t.decreaseCount == 0) {
+        return false;
+    }
+    if (t.detectedType == ScanValueType::UInt32 || t.detectedType == ScanValueType::UInt16) {
+        return t.minU32 < t.initialU32;
+    }
+    if (t.detectedType == ScanValueType::Float64) {
+        return t.minF64 + 0.05 < t.initialF64;
+    }
+    return t.minF32 + 0.05f < t.initialF32;
+}
+
+inline StepWatchStats ComputeStepWatchStats(const std::vector<AutoHpTrack>& tracks) noexcept {
+    StepWatchStats st{};
+    st.total = tracks.size();
+    for (const auto& t : tracks) {
+        if (t.eliminated) {
+            ++st.eliminatedCount;
+            continue;
+        }
+        if (IsTrackDroppedBelowInitial(t)) {
+            ++st.droppedCount;
+            if (t.increaseCount > 0) {
+                ++st.recoveredCount;
+            }
+        }
+    }
+    return st;
+}
+
+inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector<AutoHpTrack>& sortedTracks,
+                                                               size_t maxResults = 500) {
+    std::vector<AutoHpTrack> droppedOnly;
+    droppedOnly.reserve(256);
+    for (const auto& t : sortedTracks) {
+        if (IsTrackDroppedBelowInitial(t)) {
+            droppedOnly.push_back(t);
+        }
+    }
+    std::vector<ScanCandidate> out;
+    if (droppedOnly.empty()) {
+        return out;
+    }
+
+    auto ranked = RankAutoHpTracks(droppedOnly, maxResults);
+    out.reserve(ranked.size());
+    for (const auto& item : ranked) {
+        ScanCandidate c{};
+        c.address = item.track.address;
+        c.rawUInt32 = item.track.lastU32;
+        c.rawFloat = item.track.lastF32;
+        c.rawDouble = item.track.lastF64;
+        c.isModuleStatic = item.track.isModuleStatic;
+        c.moduleRva = item.track.moduleRva;
+        c.detectedType = item.track.detectedType;
+        out.push_back(c);
+    }
+    return out;
 }
 
 } // namespace M2BotLogic

@@ -1895,6 +1895,75 @@ void TestImage5RegressionFixes() {
         0u, 2775.0f, 2908u, 2908.0f, 1.0f));
 }
 
+void TestImage6StepWatchAndUnalignedFixes() {
+    // 1. Explicit Float32 in Wizard honors user tolerance, while AutoIntAndFloat stays tight (0.01f)
+    assert(std::abs(M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::Float32, 1.0f, true, true, false, 2908u) - 1.0f) < 1e-4f);
+    assert(M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::AutoIntAndFloat, 1.0f, true, true, false, 2908u) <= 0.011f);
+
+    // 2. Unaligned scan (alignedAutoOnly=false) finds packed/unaligned UInt32, sorted behind aligned UInt32
+    std::vector<uint8_t> mem(48, 0);
+    const uint32_t hpVal = 2908u;
+    std::memcpy(mem.data() + 0x06, &hpVal, 4); // 2-byte aligned (not 4-byte aligned)
+    std::memcpy(mem.data() + 0x10, &hpVal, 4); // 4-byte aligned
+    std::vector<M2BotLogic::ScanCandidate> hits;
+    M2BotLogic::ScanBufferForCandidates(
+        0x328A8000ULL, mem.data(), mem.size(),
+        M2BotLogic::ScanValueType::AutoIntAndFloat,
+        2908u, 2908.0f, 0.01f, 0ULL, 0u, 1000u, hits, true, false);
+    assert(hits.size() == 2);
+    M2BotLogic::SortScanCandidatesForDisplay(hits, true);
+    assert(hits[0].address == 0x328A8010ULL); // 4-byte aligned first
+    assert(hits[1].address == 0x328A8006ULL); // unaligned second
+
+    // 3. StepWatch catches brief HP drop + regen back to 2908 while rejecting static & wild volatile noise
+    M2BotLogic::ScanCandidate cStatic{};
+    cStatic.address = 0x328A8010ULL;
+    cStatic.rawUInt32 = 2908u;
+    cStatic.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    M2BotLogic::ScanCandidate cMaxHp{};
+    cMaxHp.address = 0x328A8024ULL;
+    cMaxHp.rawUInt32 = 2908u;
+    cMaxHp.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    M2BotLogic::ScanCandidate cRealHp{};
+    cRealHp.address = 0x328A8020ULL;
+    cRealHp.rawUInt32 = 2908u;
+    cRealHp.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    M2BotLogic::ScanCandidate cWild{};
+    cWild.address = 0x328A8064ULL;
+    cWild.rawUInt32 = 2908u;
+    cWild.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    std::vector<M2BotLogic::AutoHpTrack> tracks = {
+        M2BotLogic::MakeAutoHpTrack(cStatic),
+        M2BotLogic::MakeAutoHpTrack(cRealHp),
+        M2BotLogic::MakeAutoHpTrack(cMaxHp),
+        M2BotLogic::MakeAutoHpTrack(cWild)
+    };
+    // Simulate: Real HP drops 2908 -> 2740 -> regens back to 2908; Wild jumps to 90000 (eliminated)
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[0], 2908u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[1], 2740u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[2], 2908u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[3], 90000u, 0.0f);
+
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[1], 2908u, 0.0f);
+
+    const auto st = M2BotLogic::ComputeStepWatchStats(tracks);
+    assert(st.total == 4);
+    assert(st.droppedCount == 1);
+    assert(st.recoveredCount == 1);
+    assert(st.eliminatedCount == 1);
+
+    const auto filtered = M2BotLogic::FilterAndRankStepWatchTracks(tracks, 50);
+    assert(filtered.size() == 1);
+    assert(filtered[0].address == 0x328A8020ULL);
+    assert(filtered[0].rawUInt32 == 2908u);
+}
+
 } // namespace
 
 int main() {
@@ -1915,6 +1984,7 @@ int main() {
     TestNoIdleFalseLockOrBogusMaxHpSp();
     TestImage4RegressionFixes();
     TestImage5RegressionFixes();
+    TestImage6StepWatchAndUnalignedFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

@@ -155,7 +155,7 @@ private:
 
         std::vector<M2BotLogic::ScanCandidate> candidates;
         std::vector<M2BotLogic::ScanCandidate> nextCandidates;
-        std::vector<M2BotLogic::ScanCandidate> undoCandidates;
+        std::vector<std::vector<M2BotLogic::ScanCandidate>> undoHistory;
         std::vector<uint8_t> candVolatileFlags;
         std::vector<uint32_t> candLastLiveU32;
         std::vector<uint16_t> candFlipCounts;
@@ -163,6 +163,25 @@ private:
         std::vector<uint8_t> chunkBuffer;
         M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
+
+        void PushUndoSnapshot() {
+            if (candidates.empty()) {
+                return;
+            }
+            if (undoHistory.size() >= 6u) {
+                undoHistory.erase(undoHistory.begin());
+            }
+            undoHistory.push_back(candidates);
+        }
+
+        void ClearUndoHistory() {
+            undoHistory.clear();
+            undoHistory.shrink_to_fit();
+        }
+
+        bool HasUndoHistory() const noexcept {
+            return !undoHistory.empty();
+        }
 
         void ClearCandidateLiveStats() {
             candVolatileFlags.clear();
@@ -329,6 +348,16 @@ private:
         bool step1HpConfirmed = false;
         bool step2SpConfirmed = false;
         bool step3XyConfirmed = false;
+        bool allowUnalignedScan = false;
+        bool stepWatchActive = false;
+        int stepWatchKind = 0; // 0 = HP, 1 = SP
+        size_t stepWatchCursor = 0;
+        size_t stepWatchDroppedCount = 0;
+        size_t stepWatchRecoveredCount = 0;
+        size_t stepWatchEliminatedCount = 0;
+        uint64_t stepWatchStartMs = 0;
+        M2BotLogic::CooldownTimer stepWatchTimer;
+        std::vector<M2BotLogic::AutoHpTrack> stepWatchTracks;
         uint64_t selectedHpAddress = 0;
         uint64_t selectedSpAddress = 0;
         int spValueType = 0;
@@ -397,6 +426,16 @@ private:
             autoTracks.shrink_to_fit();
             autoCursor = 0;
         }
+
+        void ReleaseStepWatch() {
+            stepWatchActive = false;
+            stepWatchCursor = 0;
+            stepWatchDroppedCount = 0;
+            stepWatchRecoveredCount = 0;
+            stepWatchEliminatedCount = 0;
+            stepWatchTracks.clear();
+            stepWatchTracks.shrink_to_fit();
+        }
     };
 
     struct ChatMacroState {
@@ -444,6 +483,9 @@ private:
     void StartNextScan();
     void RestorePreviousScan();
     void ResetScan();
+    void StartWizardStepWatch(int kind, uint64_t nowMs);
+    void StopWizardStepWatch(bool applyFilter);
+    void StepWizardLiveWatch(const MemoryManager& memory, uint64_t nowMs);
     void StepValueScan(const MemoryManager& memory, uint64_t nowMs);
     void RefreshTopScanCandidates(const MemoryManager& memory, uint64_t nowMs);
 

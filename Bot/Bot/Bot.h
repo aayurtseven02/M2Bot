@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <new>
 #include <string>
 #include <vector>
 #include "BotLogic.h"
@@ -44,6 +45,10 @@ public:
     void SetOffsetsFilePath(const std::string& filePath);
     bool LoadOffsetsFromFile(const std::string& filePath);
     bool SaveOffsetsToFile(const std::string& filePath);
+
+    void SetSettingsFilePath(const std::string& filePath);
+    bool LoadSettingsFromFile(const std::string& filePath);
+    bool SaveSettingsToFile(const std::string& filePath);
 
     bool TryAutoLoadProfile(const MemoryManager& memory);
     bool SaveClientProfile(const MemoryManager& memory);
@@ -195,14 +200,39 @@ private:
         M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
 
+        static constexpr size_t kMaxUndoHistoryEntries = 6u;
+#ifdef _WIN64
+        static constexpr size_t kMaxUndoHistoryBytes = 256ULL * 1024ULL * 1024ULL;
+#else
+        static constexpr size_t kMaxUndoHistoryBytes = 96ULL * 1024ULL * 1024ULL;
+#endif
+
+        size_t EstimateUndoHistoryBytes() const noexcept {
+            size_t total = 0;
+            for (const auto& snap : undoHistory) {
+                total += snap.size() * sizeof(M2BotLogic::ScanCandidate);
+            }
+            return total;
+        }
+
         void PushUndoSnapshot() {
             if (candidates.empty()) {
                 return;
             }
-            if (undoHistory.size() >= 6u) {
+            const size_t snapBytes = candidates.size() * sizeof(M2BotLogic::ScanCandidate);
+            if (snapBytes > kMaxUndoHistoryBytes) {
+                return;
+            }
+            while (!undoHistory.empty() &&
+                   (undoHistory.size() >= kMaxUndoHistoryEntries ||
+                    EstimateUndoHistoryBytes() + snapBytes > kMaxUndoHistoryBytes)) {
                 undoHistory.erase(undoHistory.begin());
             }
-            undoHistory.push_back(candidates);
+            try {
+                undoHistory.push_back(candidates);
+            } catch (const std::bad_alloc&) {
+                ClearUndoHistory();
+            }
         }
 
         void ClearUndoHistory() {
@@ -418,7 +448,6 @@ private:
         uint32_t userMaxHpHint = 0;
         uint32_t userSpHint = 0;
         int autoDiscoveryKind = 0; // 0 = HP (LocalPlayer), 1 = SP/Mana (ManaBase/OffMP)
-        bool showSpFinder = false;
         char maxHpInput[64] = "";
         char spValueInput[64] = "100";
         char optionalSpInput[64] = "";
@@ -641,7 +670,6 @@ private:
     M2BotLogic::CooldownTimer m_manaPotTimer;
     M2BotLogic::CooldownTimer m_attackTimer;
     M2BotLogic::CooldownTimer m_pickupTimer;
-    M2BotLogic::CooldownTimer m_skillTimer;
     M2BotLogic::CooldownTimer m_approachTimer;
     std::array<M2BotLogic::CooldownTimer, 4> m_skillSlotTimers;
 
@@ -662,6 +690,7 @@ private:
     bool m_logAutoScroll = true;
     std::string m_baseDirectory;
     std::string m_offsetsFilePath = "offsets.ini";
+    std::string m_settingsFilePath = "settings.ini";
     std::string m_activeProfilePath;
     std::string m_detectedFingerprintId;
     bool m_profileAutoLoaded = false;

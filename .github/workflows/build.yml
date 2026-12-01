@@ -9,6 +9,15 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run C++20 logic unit tests
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I Bot/Bot tests/test_bot_logic.cpp -o /tmp/test_bot_logic
+          /tmp/test_bot_logic
+
   build:
     runs-on: windows-2022
     strategy:
@@ -25,7 +34,7 @@ jobs:
           path: Bot/Bot/bin/${{ matrix.platform }}/Release/Bot.exe
 
   package:
-    needs: build
+    needs: [build, test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

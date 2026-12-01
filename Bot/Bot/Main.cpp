@@ -493,11 +493,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     const std::string baseDir = GetExecutableDirPath(L"");
     const std::string offsetsPath = GetExecutableDirPath(L"offsets.ini");
+    const std::string settingsPath = GetExecutableDirPath(L"settings.ini");
     bot.SetBaseDirectory(baseDir);
     bot.SetOffsetsFilePath(offsetsPath);
+    bot.SetSettingsFilePath(settingsPath);
     std::error_code fsErr;
     if (std::filesystem::exists(Metin2::PathFromUtf8(offsetsPath), fsErr)) {
         bot.LoadOffsetsFromFile(offsetsPath);
+    }
+    if (std::filesystem::exists(Metin2::PathFromUtf8(settingsPath), fsErr)) {
+        bot.LoadSettingsFromFile(settingsPath);
     }
 
     bool done = false;
@@ -557,6 +562,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         if (!memory.IsAttached()) {
             if (wasAttached) {
                 wasAttached = false;
+                bot.RestoreMemoryMods(memory);
                 memory.Close();
                 bot.ResetTarget();
                 bot.AddLog("Hedef surec baglantisi kesildi.");
@@ -733,6 +739,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
     }
 
+    bot.SaveSettingsToFile(settingsPath);
     bot.RestoreMemoryMods(memory);
     bot.ResetTarget();
     memory.Close();

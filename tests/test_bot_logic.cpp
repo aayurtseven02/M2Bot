@@ -137,6 +137,7 @@ void TestCooldownAndAutomationRules() {
     // Dead player (currentHP == 0) must NOT trigger AutoPot
     settings.autoPot = true;
     settings.potThreshold = 50.0f;
+    telemetry.hpValid = true;
     telemetry.playerValid = true;
     telemetry.currentHP = 0;
     telemetry.maxHP = 10000;
@@ -364,6 +365,7 @@ void TestAdvancedCombatRecoveryAndMapLogic() {
 
     // 4. Mana pot triggering
     M2BotLogic::BotTelemetry tel;
+    tel.hpValid = true;
     tel.playerValid = true;
     tel.currentHP = 8000;
     tel.maxHP = 10000;
@@ -2295,6 +2297,123 @@ void TestContinuousDropMaskExtractionAndRanking() {
     assert(rankedEnc2[0].track.address == 0x60000100ULL);
 }
 
+void TestGeneralBugRegressionFixes() {
+    // 1. LoadOffsetsIni must NOT leak stale *Module fields from previous OffsetConfig when omitted
+    {
+        Metin2::OffsetConfig prevCfg;
+        prevCfg.localPlayerModule = "GameLib.dll";
+        prevCfg.coordBaseModule = "ClientCore.dll";
+        prevCfg.manaBaseModule = "python27.dll";
+        prevCfg.entityListModule = "EterBase.dll";
+        prevCfg.targetVIDModule = "UserInterface.dll";
+
+        Metin2::OffsetConfig cleanNewCfg;
+        cleanNewCfg.processName = "MarkMT2.exe";
+        cleanNewCfg.localPlayer = 0x123456ULL;
+        cleanNewCfg.offHP = 0x540ULL;
+
+        const auto tmpIni = (std::filesystem::temp_directory_path() / "m2bot_test_stale_mod.ini").string();
+        assert(Metin2::SaveOffsetsIni(tmpIni, cleanNewCfg));
+        assert(Metin2::LoadOffsetsIni(tmpIni, prevCfg));
+        std::filesystem::remove(tmpIni);
+
+        assert(prevCfg.processName == "MarkMT2.exe");
+        assert(prevCfg.localPlayer == 0x123456ULL);
+        assert(prevCfg.localPlayerModule.empty());
+        assert(prevCfg.coordBaseModule.empty());
+        assert(prevCfg.manaBaseModule.empty());
+        assert(prevCfg.entityListModule.empty());
+        assert(prevCfg.targetVIDModule.empty());
+    }
+
+    // 2. AutoPot & PotionDepletionTracker depend on hpValid (even without coordsValid/playerValid)
+    {
+        M2BotLogic::BotSettings settings;
+        settings.autoPot = true;
+        settings.potThreshold = 60.0f;
+        settings.maxPotRetriesWithoutHeal = 2;
+
+        M2BotLogic::BotTelemetry tel;
+        tel.hpValid = true;
+        tel.coordsValid = false;
+        tel.playerValid = false;
+        tel.currentHP = 300;
+        tel.maxHP = 1000;
+        tel.hpPercent = 30.0f;
+        assert(M2BotLogic::ShouldTriggerAutoPot(settings, tel));
+
+        tel.hpValid = false;
+        tel.playerValid = true; // even if playerValid were stale, hpValid=false blocks pot
+        assert(!M2BotLogic::ShouldTriggerAutoPot(settings, tel));
+
+        M2BotLogic::PotionDepletionTracker tracker;
+        M2BotLogic::OnPotionAttempted(300, 2, tracker);
+        M2BotLogic::OnPotionAttempted(300, 2, tracker);
+        M2BotLogic::OnPotionAttempted(300, 2, tracker);
+        assert(tracker.depleted);
+
+        tel.hpValid = true;
+        tel.playerValid = false;
+        tel.hpPercent = 75.0f;
+        M2BotLogic::SyncPotionTrackerWithTelemetry(settings, tel, tracker);
+        assert(!tracker.depleted);
+    }
+
+    // 3. AutoManaPot depends on manaValid even when HP/Coords are unconfigured (playerValid=false, hpValid=false)
+    {
+        M2BotLogic::BotSettings settings;
+        settings.autoManaPot = true;
+        settings.manaThreshold = 50.0f;
+
+        M2BotLogic::BotTelemetry tel;
+        tel.manaValid = true;
+        tel.hpValid = false;
+        tel.playerValid = false;
+        tel.currentHP = 0; // HP unconfigured
+        tel.currentMP = 200;
+        tel.maxMP = 1000;
+        tel.mpPercent = 20.0f;
+        assert(M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+
+        // Dead player with valid HP=0 still blocks mana pot
+        tel.hpValid = true;
+        tel.currentHP = 0;
+        assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+
+        tel.currentHP = 500;
+        tel.isDead = true;
+        assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
+    }
+
+    // 4. 3D Holographic radar projection -> unprojection round-trip accuracy
+    {
+        const float centerX = 320.0f;
+        const float centerY = 240.0f;
+        const float radius = 100.0f;
+        const float yaw = 0.72f;
+        const float pitch = 0.65f;
+        const float playerX = 12000.0f;
+        const float playerY = 8500.0f;
+        const float range = 4000.0f;
+
+        const float targetWorldX = 13400.0f; // relX = +0.35
+        const float targetWorldY = 7500.0f;  // relY = -0.25
+        float sx = 0.0f, sy = 0.0f, depth = 1.0f;
+        M2BotLogic::RadarProject3D(
+            (targetWorldX - playerX) / range,
+            (targetWorldY - playerY) / range,
+            centerX, centerY, radius, yaw, pitch, sx, sy, depth);
+
+        float outWorldX = 0.0f, outWorldY = 0.0f;
+        M2BotLogic::RadarUnproject3DToWorld(
+            sx, sy, centerX, centerY, radius, yaw, pitch,
+            playerX, playerY, range, outWorldX, outWorldY);
+
+        assert(std::abs(outWorldX - targetWorldX) < 1.0f);
+        assert(std::abs(outWorldY - targetWorldY) < 1.0f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2321,6 +2440,7 @@ int main() {
     TestImage7BroadWatchAndEncryptedScanFixes();
     TestUnknownOverflowAndEncryptedRankingFixes();
     TestContinuousDropMaskExtractionAndRanking();
+    TestGeneralBugRegressionFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

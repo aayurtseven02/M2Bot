@@ -183,6 +183,11 @@ void GameAutomationEngine::SetTarget(HWND hwnd, uint64_t moduleBase) {
     m_gameHwnd = hwnd;
     m_moduleBase = moduleBase;
     m_playerBaseAddress = 0;
+    m_coordBaseAddress = 0;
+    m_manaBaseAddress = 0;
+    m_observedMaxHp = 0;
+    m_observedMaxMp = 0;
+    ResetTelemetryStabilityStats();
     m_telemetry.Clear();
     m_scanTimer.Reset();
     m_pullTimer.Reset();
@@ -554,26 +559,27 @@ void GameAutomationEngine::ReleaseAllPendingKeys() {
     m_pendingKeyReleases.clear();
 }
 
-void GameAutomationEngine::PressKey(uint16_t vk, uint64_t nowMs) {
+bool GameAutomationEngine::PressKey(uint16_t vk, uint64_t nowMs) {
     for (const auto& pending : m_pendingKeyReleases) {
         if (pending.vk == vk) {
-            return;
+            return false;
         }
     }
 
     if (m_settings.inputMethod == M2BotLogic::InputMethod::ForegroundSendInput) {
         if (!m_gameHwnd || GetForegroundWindow() != m_gameHwnd) {
-            return;
+            return false;
         }
     } else {
         if (!m_gameHwnd || !IsWindow(m_gameHwnd)) {
-            return;
+            return false;
         }
     }
 
     const uint64_t holdMs = m_settings.attackSpeedBoost ? 12ULL : kKeyHoldDurationMs;
     DispatchKeyDown(m_gameHwnd, vk, m_settings.inputMethod);
     m_pendingKeyReleases.push_back({ vk, m_settings.inputMethod, nowMs + holdMs });
+    return true;
 }
 
 bool GameAutomationEngine::TeleportPlayerTo(MemoryManager& memory,
@@ -1060,6 +1066,21 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
     }
 }
 
+void GameAutomationEngine::RestoreMemoryMods(MemoryManager& memory) {
+    const uint64_t actorBase = GetPlayerCoordBase();
+    if (memory.IsAttached() && memory.HasWriteAccess() && actorBase != 0) {
+        if (m_wallhackApplied && m_offsets.offWallhack != 0) {
+            const uint8_t offByte = static_cast<uint8_t>(m_offsets.wallhackOffValue & 0xFFu);
+            memory.WriteMemory<uint8_t>(actorBase + m_offsets.offWallhack, offByte);
+        }
+        if (m_attackSpeedApplied && m_offsets.offAttackSpeed != 0) {
+            memory.WriteMemory<float>(actorBase + m_offsets.offAttackSpeed, m_settings.attackSpeedBaseline);
+        }
+    }
+    m_wallhackApplied = false;
+    m_attackSpeedApplied = false;
+}
+
 void GameAutomationEngine::ProcessMemoryMods(MemoryManager& memory) {
     const uint64_t actorBase = GetPlayerCoordBase();
     if (!memory.HasWriteAccess() || actorBase == 0) {
@@ -1103,9 +1124,10 @@ void GameAutomationEngine::ProcessChatMacro(uint64_t nowMs) {
             m_chatMacro.triggerImmediate = false;
             m_settings.chatMessage = m_chatMacro.messageBuffer;
             if (!Metin2::TrimCopy(m_settings.chatMessage).empty()) {
-                PressKey(VK_RETURN, nowMs);
-                m_chatMacro.phase = ChatMacroState::Phase::WaitAfterOpen;
-                m_chatMacro.nextStepAtMs = nowMs + 140;
+                if (PressKey(VK_RETURN, nowMs)) {
+                    m_chatMacro.phase = ChatMacroState::Phase::WaitAfterOpen;
+                    m_chatMacro.nextStepAtMs = nowMs + 140;
+                }
             }
         }
         break;
@@ -1189,7 +1211,7 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
     }
 
     // 5. Coklu Skill Rotasyonu (4 Slot)
-    if (m_settings.autoSkill && !m_telemetry.isDead && !m_telemetry.outOfPots) {
+    if (m_settings.autoSkill && !m_telemetry.isDead && !m_telemetry.combatPaused && !m_telemetry.outOfPots) {
         for (size_t i = 0; i < m_settings.skillSlots.size(); ++i) {
             const auto& slot = m_settings.skillSlots[i];
             if (slot.enabled && m_skillSlotTimers[i].TryConsume(nowMs, slot.cooldownMs)) {
@@ -1942,29 +1964,61 @@ UiCommands GameAutomationEngine::RenderImGuiControls(MemoryManager& memory,
                                                        UiWindowState& windowState) {
     UiCommands cmds{};
 
-    // Ust durum cubugu
-    if (memory.IsAttached()) {
-        const ImVec4 statusColor = memory.HasWriteAccess()
-            ? ImVec4(0.25f, 0.90f, 0.45f, 1.0f)
-            : ImVec4(0.95f, 0.75f, 0.20f, 1.0f);
-        ImGui::TextColored(
-            statusColor,
-            "Bağlı: %s (PID: %lu | %s | %s)",
-            m_offsets.processName.c_str(),
-            memory.GetPid(),
-            memory.IsTarget64Bit() ? "x64" : "x86",
-            memory.HasWriteAccess() ? "R/W" : "Salt Okunur");
-        ImGui::Text("Taban: 0x%llX | Pencere: %s",
-                    static_cast<unsigned long long>(memory.GetModuleBase()),
-                    (m_gameHwnd && IsWindow(m_gameHwnd)) ? "Bulundu" : "Bekleniyor");
-    } else {
-        ImGui::TextColored(
-            ImVec4(0.95f, 0.42f, 0.25f, 1.0f),
-            "%s bekleniyor...",
-            m_offsets.processName.c_str());
-        if (!memory.GetLastErrorMessage().empty()) {
-            ImGui::TextColored(ImVec4(0.85f, 0.75f, 0.35f, 1.0f), "Durum: %s", memory.GetLastErrorMessage().c_str());
+    // Ust durum cubugu (Cyber Neon Cyan/Magenta serit)
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 stripMin = ImGui::GetCursorScreenPos();
+        const float availW = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+        const float stripH = 44.0f;
+        const ImVec2 stripMax(stripMin.x + availW, stripMin.y + stripH);
+
+        dl->AddRectFilledMultiColor(
+            stripMin,
+            stripMax,
+            IM_COL32(8, 22, 42, 235),
+            IM_COL32(28, 12, 44, 235),
+            IM_COL32(18, 10, 32, 225),
+            IM_COL32(6, 16, 30, 225));
+        dl->AddRect(stripMin, stripMax, IM_COL32(0, 225, 255, 130), 6.0f, 0, 1.2f);
+        dl->AddLine(
+            ImVec2(stripMin.x + 4.0f, stripMax.y),
+            ImVec2(stripMax.x - 4.0f, stripMax.y),
+            IM_COL32(235, 65, 220, 185),
+            1.5f);
+
+        ImGui::BeginGroup();
+        ImGui::SetCursorScreenPos(ImVec2(stripMin.x + 8.0f, stripMin.y + 5.0f));
+        if (memory.IsAttached()) {
+            const ImVec4 statusColor = memory.HasWriteAccess()
+                ? ImVec4(0.10f, 0.96f, 0.85f, 1.0f)
+                : ImVec4(1.00f, 0.78f, 0.22f, 1.0f);
+            ImGui::TextColored(
+                statusColor,
+                "BAĞLI: %s  |  PID: %lu  |  %s  |  %s",
+                m_offsets.processName.c_str(),
+                memory.GetPid(),
+                memory.IsTarget64Bit() ? "x64" : "x86",
+                memory.HasWriteAccess() ? "R/W" : "Salt Okunur");
+            ImGui::SetCursorScreenPos(ImVec2(stripMin.x + 8.0f, stripMin.y + 23.0f));
+            ImGui::TextColored(
+                ImVec4(0.75f, 0.86f, 1.00f, 0.92f),
+                "Modül Tabanı: 0x%llX  |  Oyun Penceresi: %s",
+                static_cast<unsigned long long>(memory.GetModuleBase()),
+                (m_gameHwnd && IsWindow(m_gameHwnd)) ? "Aktif" : "Bekleniyor");
+        } else {
+            ImGui::TextColored(
+                ImVec4(1.00f, 0.36f, 0.62f, 1.0f),
+                "SİNYAL BEKLENİYOR: %s...",
+                m_offsets.processName.c_str());
+            ImGui::SetCursorScreenPos(ImVec2(stripMin.x + 8.0f, stripMin.y + 23.0f));
+            if (!memory.GetLastErrorMessage().empty()) {
+                ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.35f, 1.0f), "Durum: %s", memory.GetLastErrorMessage().c_str());
+            } else {
+                ImGui::TextColored(ImVec4(0.45f, 0.82f, 0.96f, 0.85f), "Oyun açıldığında otomatik bağlanılır");
+            }
         }
+        ImGui::EndGroup();
+        ImGui::SetCursorScreenPos(ImVec2(stripMin.x, stripMax.y + 6.0f));
     }
 
     if (ImGui::Button("Yeniden Bağlan")) {
@@ -2321,93 +2375,207 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
 }
 
 void GameAutomationEngine::RenderRadarTab(MemoryManager& memory) {
-    ImGui::Text(
+    ImGui::TextColored(
+        ImVec4(0.25f, 0.94f, 1.00f, 1.0f),
         "Varlık: %d | Menzilde: %d | Etki Alanı: %d",
         m_telemetry.visibleEntityCount,
         m_telemetry.inRangeCount,
         m_telemetry.aoeCount);
+    ImGui::SameLine();
+    ImGui::Checkbox("3D Hologram", &m_mapTeleport.radar3DMode);
+    if (m_mapTeleport.radar3DMode) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Açıyı Sıfırla##ResetRadar3D")) {
+            m_mapTeleport.radarYaw = 0.52f;
+            m_mapTeleport.radarPitch = 0.62f;
+        }
+    }
 
-    // Etkilesimli 2D Mini Harita & Teleport
-    const float radarSize = 200.0f;
+    // Etkilesimli 3D Holografik Neon / 2D Klasik Radar & Teleport
+    const float radarSize = 224.0f;
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
-    const ImVec2 canvasCenter(canvasPos.x + radarSize * 0.5f, canvasPos.y + radarSize * 0.5f);
-    const float radarRadius = radarSize * 0.46f;
+    const ImVec2 canvasCenter(canvasPos.x + radarSize * 0.5f, canvasPos.y + radarSize * 0.52f);
+    const float radarRadius = radarSize * 0.45f;
     const float mapRange = std::max(500.0f, m_settings.mapRadarRange);
 
     ImGui::InvisibleButton("InteractiveRadarCanvas", ImVec2(radarSize, radarSize));
     const bool radarHovered = ImGui::IsItemHovered();
     const bool radarClicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    if (m_mapTeleport.radar3DMode &&
+        (radarHovered || ImGui::IsItemActive()) &&
+        ImGui::IsMouseDragging(ImGuiMouseButton_Right, 1.0f)) {
+        const ImVec2 delta = ImGui::GetIO().MouseDelta;
+        m_mapTeleport.radarYaw += delta.x * 0.012f;
+        m_mapTeleport.radarPitch = std::clamp(m_mapTeleport.radarPitch + delta.y * 0.010f, 0.25f, 1.25f);
+    }
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(
+    draw->PushClipRect(canvasPos, ImVec2(canvasPos.x + radarSize, canvasPos.y + radarSize), true);
+    draw->AddRectFilledMultiColor(
         canvasPos,
         ImVec2(canvasPos.x + radarSize, canvasPos.y + radarSize),
-        IM_COL32(20, 24, 30, 225),
-        6.0f);
+        IM_COL32(7, 11, 24, 242),
+        IM_COL32(16, 10, 30, 242),
+        IM_COL32(10, 14, 28, 242),
+        IM_COL32(6, 16, 26, 242));
     draw->AddRect(
         canvasPos,
         ImVec2(canvasPos.x + radarSize, canvasPos.y + radarSize),
-        radarHovered ? IM_COL32(95, 165, 225, 255) : IM_COL32(70, 85, 105, 255),
-        6.0f);
-    draw->AddCircle(canvasCenter, radarRadius, IM_COL32(60, 130, 180, 160), 48, 1.0f);
-    draw->AddCircle(canvasCenter, radarRadius * 0.5f, IM_COL32(60, 130, 180, 90), 36, 1.0f);
-    draw->AddLine(
-        ImVec2(canvasCenter.x - radarRadius, canvasCenter.y),
-        ImVec2(canvasCenter.x + radarRadius, canvasCenter.y),
-        IM_COL32(65, 75, 90, 120));
-    draw->AddLine(
-        ImVec2(canvasCenter.x, canvasCenter.y - radarRadius),
-        ImVec2(canvasCenter.x, canvasCenter.y + radarRadius),
-        IM_COL32(65, 75, 90, 120));
+        radarHovered ? IM_COL32(0, 245, 255, 255) : IM_COL32(0, 185, 235, 190),
+        8.0f,
+        0,
+        1.5f);
+
+    auto projectPoint = [&](float relX, float relY, float& outX, float& outY, float& outDepthScale) {
+        if (m_mapTeleport.radar3DMode) {
+            M2BotLogic::RadarProject3D(
+                relX, relY,
+                canvasCenter.x, canvasCenter.y, radarRadius,
+                m_mapTeleport.radarYaw, m_mapTeleport.radarPitch,
+                outX, outY, outDepthScale);
+        } else {
+            outX = canvasCenter.x + relX * radarRadius;
+            outY = canvasCenter.y - relY * radarRadius;
+            outDepthScale = 1.0f;
+        }
+    };
+
+    if (m_mapTeleport.radar3DMode) {
+        // 3D Perspektif Izgara
+        for (int g = -2; g <= 2; ++g) {
+            const float f = static_cast<float>(g) * 0.5f;
+            float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f, dTmp = 1.0f;
+            projectPoint(f, -1.0f, x0, y0, dTmp);
+            projectPoint(f, 1.0f, x1, y1, dTmp);
+            draw->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(0, 195, 255, 42), 1.0f);
+
+            projectPoint(-1.0f, f, x0, y0, dTmp);
+            projectPoint(1.0f, f, x1, y1, dTmp);
+            draw->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(195, 55, 235, 42), 1.0f);
+        }
+
+        // 3D Es Merkezli Halkalar
+        constexpr int kSegments = 40;
+        const float rings[3] = { 0.35f, 0.70f, 1.0f };
+        for (int rIdx = 0; rIdx < 3; ++rIdx) {
+            const float rr = rings[rIdx];
+            const ImU32 ringCol = (rIdx == 2)
+                ? IM_COL32(0, 225, 255, 130)
+                : IM_COL32(0, 175, 235, 72);
+            float prevX = 0.0f, prevY = 0.0f, dTmp = 1.0f;
+            for (int s = 0; s <= kSegments; ++s) {
+                const float ang = (static_cast<float>(s) / static_cast<float>(kSegments)) * 6.2831853f;
+                float sx = 0.0f, sy = 0.0f;
+                projectPoint(std::cos(ang) * rr, std::sin(ang) * rr, sx, sy, dTmp);
+                if (s > 0) {
+                    draw->AddLine(ImVec2(prevX, prevY), ImVec2(sx, sy), ringCol, (rIdx == 2) ? 1.4f : 1.0f);
+                }
+                prevX = sx;
+                prevY = sy;
+            }
+        }
+    } else {
+        draw->AddCircle(canvasCenter, radarRadius, IM_COL32(0, 210, 255, 145), 48, 1.2f);
+        draw->AddCircle(canvasCenter, radarRadius * 0.5f, IM_COL32(0, 175, 235, 85), 36, 1.0f);
+        draw->AddLine(
+            ImVec2(canvasCenter.x - radarRadius, canvasCenter.y),
+            ImVec2(canvasCenter.x + radarRadius, canvasCenter.y),
+            IM_COL32(0, 185, 235, 85));
+        draw->AddLine(
+            ImVec2(canvasCenter.x, canvasCenter.y - radarRadius),
+            ImVec2(canvasCenter.x, canvasCenter.y + radarRadius),
+            IM_COL32(215, 65, 235, 85));
+    }
+
+    // Donen neon tarama isini
+    {
+        const float sweepAng = static_cast<float>(ImGui::GetTime()) * 1.45f;
+        float sx = 0.0f, sy = 0.0f, dTmp = 1.0f;
+        projectPoint(std::cos(sweepAng), std::sin(sweepAng), sx, sy, dTmp);
+        draw->AddLine(canvasCenter, ImVec2(sx, sy), IM_COL32(0, 255, 240, 120), 1.6f);
+    }
 
     if (m_telemetry.coordsValid) {
         for (const auto& ent : m_telemetry.nearbyEntities) {
-            const float relX = (ent.posX - m_telemetry.posX) / mapRange;
-            const float relY = (ent.posY - m_telemetry.posY) / mapRange;
-            const float px = canvasCenter.x + std::clamp(relX, -1.0f, 1.0f) * radarRadius;
-            const float py = canvasCenter.y - std::clamp(relY, -1.0f, 1.0f) * radarRadius;
+            const float relX = std::clamp((ent.posX - m_telemetry.posX) / mapRange, -1.0f, 1.0f);
+            const float relY = std::clamp((ent.posY - m_telemetry.posY) / mapRange, -1.0f, 1.0f);
+            float px = 0.0f, py = 0.0f, depthScale = 1.0f;
+            projectPoint(relX, relY, px, py, depthScale);
             const bool isPrimary = (ent.vid == m_telemetry.nearestVID);
 
-            ImU32 color = IM_COL32(235, 80, 80, 230);
+            ImU32 color = IM_COL32(255, 78, 110, 240);
+            ImU32 glowColor = IM_COL32(255, 78, 110, 80);
+            float pillarH = 10.0f * depthScale;
             if (isPrimary) {
-                color = IM_COL32(255, 210, 50, 255);
+                color = IM_COL32(255, 230, 65, 255);
+                glowColor = IM_COL32(255, 230, 65, 115);
+                pillarH = 18.0f * depthScale;
             } else if (ent.category == M2BotLogic::EntityCategory::Boss) {
-                color = IM_COL32(215, 75, 245, 255);
+                color = IM_COL32(240, 75, 255, 255);
+                glowColor = IM_COL32(240, 75, 255, 100);
+                pillarH = 16.0f * depthScale;
             } else if (ent.category == M2BotLogic::EntityCategory::Metin) {
-                color = IM_COL32(70, 195, 255, 255);
+                color = IM_COL32(45, 225, 255, 255);
+                glowColor = IM_COL32(45, 225, 255, 95);
+                pillarH = 14.0f * depthScale;
             }
-            draw->AddCircleFilled(ImVec2(px, py), isPrimary ? 4.8f : 3.4f, color);
+
+            const float nodeR = (isPrimary ? 4.4f : 3.1f) * std::clamp(depthScale, 0.7f, 1.35f);
+            if (m_mapTeleport.radar3DMode) {
+                draw->AddCircle(ImVec2(px, py), nodeR + 2.2f, glowColor, 16, 1.1f);
+                draw->AddLine(ImVec2(px, py), ImVec2(px, py - pillarH), color, isPrimary ? 1.8f : 1.2f);
+                draw->AddCircleFilled(ImVec2(px, py - pillarH), nodeR, color);
+            } else {
+                draw->AddCircleFilled(ImVec2(px, py), nodeR + 2.0f, glowColor);
+                draw->AddCircleFilled(ImVec2(px, py), nodeR, color);
+            }
         }
 
         if (m_mapTeleport.hasLastTeleport) {
             const float relX = (m_mapTeleport.lastTeleportX - m_telemetry.posX) / mapRange;
             const float relY = (m_mapTeleport.lastTeleportY - m_telemetry.posY) / mapRange;
             if (std::abs(relX) <= 1.0f && std::abs(relY) <= 1.0f) {
-                const float tx = canvasCenter.x + relX * radarRadius;
-                const float ty = canvasCenter.y - relY * radarRadius;
-                draw->AddLine(ImVec2(tx - 5, ty), ImVec2(tx + 5, ty), IM_COL32(120, 255, 255, 255), 1.5f);
-                draw->AddLine(ImVec2(tx, ty - 5), ImVec2(tx, ty + 5), IM_COL32(120, 255, 255, 255), 1.5f);
+                float tx = 0.0f, ty = 0.0f, dTmp = 1.0f;
+                projectPoint(relX, relY, tx, ty, dTmp);
+                draw->AddLine(ImVec2(tx - 6, ty), ImVec2(tx + 6, ty), IM_COL32(0, 255, 255, 255), 1.6f);
+                draw->AddLine(ImVec2(tx, ty - 6), ImVec2(tx, ty + 6), IM_COL32(0, 255, 255, 255), 1.6f);
             }
         }
 
-        draw->AddCircleFilled(canvasCenter, 4.5f, IM_COL32(60, 230, 120, 255));
+        // Karakter merkez isaretcisi
+        draw->AddCircle(canvasCenter, 8.5f, IM_COL32(0, 255, 190, 125), 24, 1.2f);
+        if (m_mapTeleport.radar3DMode) {
+            draw->AddLine(canvasCenter, ImVec2(canvasCenter.x, canvasCenter.y - 16.0f), IM_COL32(0, 255, 190, 240), 2.0f);
+            draw->AddCircleFilled(ImVec2(canvasCenter.x, canvasCenter.y - 16.0f), 4.6f, IM_COL32(60, 255, 170, 255));
+        } else {
+            draw->AddCircleFilled(canvasCenter, 4.6f, IM_COL32(60, 255, 170, 255));
+        }
 
         if (radarHovered) {
             const ImVec2 mp = ImGui::GetIO().MousePos;
             float hoverX = 0.0f;
             float hoverY = 0.0f;
-            M2BotLogic::RadarPixelToWorld(
-                mp.x, mp.y, canvasCenter.x, canvasCenter.y, radarRadius,
-                m_telemetry.posX, m_telemetry.posY, mapRange, hoverX, hoverY);
-            ImGui::SetTooltip("Hedef: %.0f, %.0f%s",
+            if (m_mapTeleport.radar3DMode) {
+                M2BotLogic::RadarUnproject3DToWorld(
+                    mp.x, mp.y, canvasCenter.x, canvasCenter.y, radarRadius,
+                    m_mapTeleport.radarYaw, m_mapTeleport.radarPitch,
+                    m_telemetry.posX, m_telemetry.posY, mapRange, hoverX, hoverY);
+            } else {
+                M2BotLogic::RadarPixelToWorld(
+                    mp.x, mp.y, canvasCenter.x, canvasCenter.y, radarRadius,
+                    m_telemetry.posX, m_telemetry.posY, mapRange, hoverX, hoverY);
+            }
+            ImGui::SetTooltip("Hedef: %.0f, %.0f%s%s",
                               hoverX, hoverY,
-                              m_settings.clickMapToTeleport ? "\n(Sol Tık: Işınlan)" : "");
+                              m_settings.clickMapToTeleport ? "\n(Sol Tık: Işınlan)" : "",
+                              m_mapTeleport.radar3DMode ? "\n(Sağ Sürükle: 3D Döndür)" : "");
 
             if (radarClicked && m_settings.clickMapToTeleport) {
-                TeleportPlayerTo(memory, hoverX, hoverY, "Harita");
+                TeleportPlayerTo(memory, hoverX, hoverY, m_mapTeleport.radar3DMode ? "3D Harita" : "Harita");
             }
         }
     }
+    draw->PopClipRect();
 
     ImGui::SameLine();
     ImGui::BeginGroup();

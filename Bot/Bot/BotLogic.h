@@ -382,6 +382,59 @@ inline void RadarPixelToWorld(float mouseX, float mouseY,
     outWorldY = playerY + relY * safeRange;
 }
 
+inline void RadarProject3D(float relX, float relY,
+                           float centerX, float centerY,
+                           float radarRadius,
+                           float yawRad, float pitchRad,
+                           float& outScreenX, float& outScreenY,
+                           float& outDepthScale) noexcept {
+    const float cosY = std::cos(yawRad);
+    const float sinY = std::sin(yawRad);
+    const float x1 = relX * cosY - relY * sinY;
+    const float y1 = relX * sinY + relY * cosY;
+
+    const float pClamped = std::clamp(pitchRad, 0.25f, 1.25f);
+    const float pSin = std::sin(pClamped);
+    const float pCos = std::cos(pClamped);
+    const float k = 0.36f * pSin;
+    const float denom = std::max(0.35f, 1.0f + y1 * k);
+    const float scale = 0.96f * std::max(1.0f, radarRadius);
+
+    outScreenX = centerX + (x1 / denom) * scale;
+    outScreenY = centerY - ((y1 * pCos) / denom) * scale;
+    outDepthScale = 1.0f / denom;
+}
+
+inline void RadarUnproject3DToWorld(float mouseX, float mouseY,
+                                    float centerX, float centerY,
+                                    float radarRadius,
+                                    float yawRad, float pitchRad,
+                                    float playerX, float playerY,
+                                    float radarRange,
+                                    float& outWorldX, float& outWorldY) noexcept {
+    const float scale = 0.96f * std::max(1.0f, radarRadius);
+    const float safeRange = std::max(100.0f, radarRange);
+    const float nx = (mouseX - centerX) / scale;
+    const float ny = -(mouseY - centerY) / scale;
+
+    const float pClamped = std::clamp(pitchRad, 0.25f, 1.25f);
+    const float pSin = std::sin(pClamped);
+    const float pCos = std::cos(pClamped);
+    const float k = 0.36f * pSin;
+
+    const float y1 = ny / std::max(0.15f, pCos - ny * k);
+    const float denom = std::max(0.35f, 1.0f + y1 * k);
+    const float x1 = nx * denom;
+
+    const float cosY = std::cos(yawRad);
+    const float sinY = std::sin(yawRad);
+    const float relX = std::clamp(x1 * cosY + y1 * sinY, -1.0f, 1.0f);
+    const float relY = std::clamp(-x1 * sinY + y1 * cosY, -1.0f, 1.0f);
+
+    outWorldX = playerX + relX * safeRange;
+    outWorldY = playerY + relY * safeRange;
+}
+
 inline bool ComputeApproachStep(float playerX, float playerY,
                                 float targetX, float targetY,
                                 float stopDistance, float maxStep,
@@ -398,7 +451,7 @@ inline bool ComputeApproachStep(float playerX, float playerY,
 }
 
 inline bool ShouldTriggerAutoPot(const BotSettings& settings, const BotTelemetry& telemetry) noexcept {
-    if (!telemetry.playerValid) {
+    if (!telemetry.hpValid) {
         return false;
     }
     if (telemetry.maxHP == 0 || telemetry.currentHP == 0 || telemetry.isDead) {
@@ -414,10 +467,10 @@ inline bool ShouldTriggerAutoPot(const BotSettings& settings, const BotTelemetry
 }
 
 inline bool ShouldTriggerAutoManaPot(const BotSettings& settings, const BotTelemetry& telemetry) noexcept {
-    if (!settings.autoManaPot || !telemetry.playerValid || !telemetry.manaValid) {
+    if (!settings.autoManaPot || !telemetry.manaValid) {
         return false;
     }
-    if (telemetry.maxMP == 0 || telemetry.isDead || telemetry.currentHP == 0) {
+    if (telemetry.maxMP == 0 || telemetry.isDead || (telemetry.hpValid && telemetry.currentHP == 0)) {
         return false;
     }
     return telemetry.mpPercent < settings.manaThreshold;
@@ -457,7 +510,7 @@ inline void OnPotionAttempted(uint32_t currentHP,
 inline void SyncPotionTrackerWithTelemetry(const BotSettings& settings,
                                            const BotTelemetry& telemetry,
                                            PotionDepletionTracker& tracker) noexcept {
-    if (!telemetry.playerValid || telemetry.currentHP == 0 || telemetry.isDead) {
+    if (!telemetry.hpValid || telemetry.currentHP == 0 || telemetry.isDead) {
         tracker.tracking = false;
         tracker.consecutiveNoHeal = 0;
         return;

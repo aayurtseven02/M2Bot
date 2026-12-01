@@ -357,7 +357,7 @@ inline bool LoadOffsetsIni(const std::string& filePath, OffsetConfig& cfg, std::
         return false;
     }
 
-    OffsetConfig loaded = cfg;
+    OffsetConfig loaded{};
     std::string line;
     int lineNo = 0;
 

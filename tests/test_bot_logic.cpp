@@ -2247,6 +2247,31 @@ void TestContinuousDropMaskExtractionAndRanking() {
     const auto ranked = M2BotLogic::RankAutoHpTracks({ contTrack }, 16, false);
     assert(ranked.size() == 1);
     assert(ranked[0].score >= 750);
+
+    // 3. AutoAll must catch Float64 (double) HP drop even when low32 wraps upward (2908.5 -> 2907.25)
+    std::vector<uint8_t> d0(32, 0), d1(32, 0);
+    double dv0 = 2908.5, dv1 = 2907.25;
+    std::memcpy(d0.data() + 8, &dv0, sizeof(dv0));
+    std::memcpy(d1.data() + 8, &dv1, sizeof(dv1));
+    std::vector<uint8_t> dMask(2, 0xFFu);
+    const size_t dKept = M2BotLogic::PruneUnknownDiffMask(
+        d0.data(), d1.data(), d0.size(),
+        M2BotLogic::ScanValueType::AutoAll,
+        M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, dMask.data(), 0u);
+    assert(dKept >= 1u);
+    std::vector<M2BotLogic::ScanCandidate> dOut;
+    M2BotLogic::ExtractCandidatesFromStableMask(
+        0x50000000ULL, d1.data(), d1.size(), dMask.data(),
+        M2BotLogic::ScanValueType::AutoAll, 0ULL, 0ULL, 100u, dOut);
+    bool foundDoubleAt8 = false;
+    for (const auto& c : dOut) {
+        if (c.address == 0x50000008ULL && c.detectedType == M2BotLogic::ScanValueType::Float64 &&
+            std::abs(c.rawDouble - 2907.25) < 0.01) {
+            foundDoubleAt8 = true;
+        }
+    }
+    assert(foundDoubleAt8);
 }
 
 } // namespace

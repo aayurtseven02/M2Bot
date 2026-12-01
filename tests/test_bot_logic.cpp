@@ -2046,6 +2046,45 @@ void TestAuditPassFixes() {
     assert(hints.offMaxHP == 0x104);
 }
 
+void TestImage7BroadWatchAndEncryptedScanFixes() {
+    // 1. Broad AutoAll (!strictWizardMode) tolerates rounded UI float (e.g., 2907.8f displayed as 2908),
+    //    while AutoIntAndFloat keeps strict 0.01f tolerance.
+    const float broadTol = M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::AutoAll, 0.6f, true, false, false, 2908u);
+    assert(broadTol >= 0.54f && broadTol <= 0.56f);
+    assert(M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::AutoIntAndFloat, 0.6f, true, false, false, 2908u) <= 0.011f);
+
+    // 2. ScanBufferUnknownDiff classifies Float32 decrease (2908.0f -> 2850.0f) as Float32, not raw UInt32
+    std::vector<uint8_t> prevBuf(16, 0);
+    std::vector<uint8_t> currBuf(16, 0);
+    const float prevF = 2908.0f;
+    const float currF = 2850.0f;
+    std::memcpy(prevBuf.data() + 0x04, &prevF, 4);
+    std::memcpy(currBuf.data() + 0x04, &currF, 4);
+    std::vector<M2BotLogic::ScanCandidate> diffHits;
+    M2BotLogic::ScanBufferUnknownDiff(
+        0x10000000ULL, prevBuf.data(), currBuf.data(), prevBuf.size(),
+        M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, 0ULL, 0u, 100u, diffHits);
+    assert(diffHits.size() == 1);
+    assert(diffHits[0].detectedType == M2BotLogic::ScanValueType::Float32);
+    assert(std::abs(diffHits[0].rawFloat - 2850.0f) < 0.01f);
+
+    // 3. StepWatch with allowEncryptedChanges tracks XOR-jumped values without eliminating them
+    M2BotLogic::ScanCandidate xorCand{};
+    xorCand.address = 0x20000100ULL;
+    xorCand.rawUInt32 = 0x12345678u;
+    xorCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+    auto xorTrack = M2BotLogic::MakeAutoHpTrack(xorCand);
+    M2BotLogic::UpdateAutoHpTrackSample(xorTrack, 0x9ABCDEF0u, 0.0f, 0.0, true);
+    assert(!xorTrack.eliminated);
+    assert(xorTrack.decreaseCount == 1);
+    const auto encStats = M2BotLogic::ComputeStepWatchStats({ xorTrack }, true);
+    assert(encStats.droppedCount == 1);
+    assert(encStats.eliminatedCount == 0);
+}
+
 } // namespace
 
 int main() {
@@ -2069,6 +2108,7 @@ int main() {
     TestImage6StepWatchAndUnalignedFixes();
     TestStepWatchSiblingMaxHpAndRealDropRanking();
     TestAuditPassFixes();
+    TestImage7BroadWatchAndEncryptedScanFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

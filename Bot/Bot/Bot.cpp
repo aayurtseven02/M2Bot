@@ -2506,6 +2506,7 @@ void GameAutomationEngine::StartFirstScan(const MemoryManager& memory) {
     m_wizard.fallbackHpValueType = 0;
     m_scanner.autoHpMode = false;
     m_scanner.fastAlignedManual = false;
+    m_scanner.cameFromUnknownScan = false;
     m_scanner.lastNarrowEmpty = false;
     m_scanner.targetHasInt = hasInt;
     m_scanner.targetU32 = u32;
@@ -2983,6 +2984,8 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
     m_scanner.bytesScanned = 0;
     m_scanner.phase = ScannerState::ScanPhase::UnknownCapture;
     m_scanner.hasScannedOnce = false;
+    m_scanner.cameFromUnknownScan = true;
+    m_wizard.autoStartStepWatchKind = -1;
     m_scanner.scanning = true;
     if (m_scanner.compareModeIdx == 0) {
         m_scanner.compareModeIdx = 4; // Azaldi (HP/koordinat daraltma icin pratik varsayilan)
@@ -3074,7 +3077,10 @@ void GameAutomationEngine::ResetScan() {
     m_scanner.scanning = false;
     m_scanner.autoHpMode = false;
     m_scanner.fastAlignedManual = false;
+    m_scanner.cameFromUnknownScan = false;
     m_wizard.autoDiscoveryKind = 0;
+    m_wizard.autoStartStepWatchKind = -1;
+    m_wizard.broadScanTriedWritable = false;
     m_wizard.ReleaseStepWatch();
     m_scanner.lastNarrowEmpty = false;
     m_scanner.phase = ScannerState::ScanPhase::Idle;
@@ -3144,7 +3150,10 @@ void GameAutomationEngine::StopWizardStepWatch(bool applyFilter) {
         return;
     }
     if (applyFilter) {
-        auto filtered = M2BotLogic::FilterAndRankStepWatchTracks(m_wizard.stepWatchTracks, 500);
+        const bool allowEnc =
+            (m_scanner.cameFromUnknownScan &&
+             m_scanner.compareModeIdx == static_cast<int>(M2BotLogic::ScanCompareMode::Changed));
+        auto filtered = M2BotLogic::FilterAndRankStepWatchTracks(m_wizard.stepWatchTracks, 500, allowEnc);
         if (filtered.empty()) {
             m_scanner.lastNarrowEmpty = true;
             m_scanner.statusMessage = (m_wizard.stepWatchKind == 1)
@@ -3177,6 +3186,9 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
     }
     const ULONGLONG startTick = GetTickCount64();
     constexpr ULONGLONG kStepWatchBudgetMs = 24;
+    const bool allowEnc =
+        (m_scanner.cameFromUnknownScan &&
+         m_scanner.compareModeIdx == static_cast<int>(M2BotLogic::ScanCompareMode::Changed));
 
     auto trackReadBytes = [](M2BotLogic::ScanValueType t) -> uint64_t {
         if (t == M2BotLogic::ScanValueType::Float64) return 8ULL;
@@ -3238,7 +3250,7 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
                             std::memcpy(&f64, m_scanner.chunkBuffer.data() + off, sizeof(f64));
                         }
                     }
-                    M2BotLogic::UpdateAutoHpTrackSample(tr, u32, f32, f64);
+                    M2BotLogic::UpdateAutoHpTrackSample(tr, u32, f32, f64, allowEnc);
                 }
             }
         } else {
@@ -3255,7 +3267,7 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
                     double f64 = 0.0;
                     if (readSz >= 4u) std::memcpy(&f32, &raw8, sizeof(f32));
                     if (readSz == 8u) std::memcpy(&f64, &raw8, sizeof(f64));
-                    M2BotLogic::UpdateAutoHpTrackSample(tr, u32, f32, f64);
+                    M2BotLogic::UpdateAutoHpTrackSample(tr, u32, f32, f64, allowEnc);
                 }
             }
         }
@@ -3266,7 +3278,7 @@ void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint
     }
 
     m_wizard.stepWatchCursor = 0;
-    const auto stats = M2BotLogic::ComputeStepWatchStats(m_wizard.stepWatchTracks);
+    const auto stats = M2BotLogic::ComputeStepWatchStats(m_wizard.stepWatchTracks, allowEnc);
     m_wizard.stepWatchDroppedCount = stats.droppedCount;
     m_wizard.stepWatchRecoveredCount = stats.recoveredCount;
     m_wizard.stepWatchEliminatedCount = stats.eliminatedCount;
@@ -3619,6 +3631,8 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         m_scanner.scanning = false;
         m_scanner.phase = ScannerState::ScanPhase::Idle;
         m_scanner.regions.clear();
+        const int pendingWatchKind = m_wizard.autoStartStepWatchKind;
+        m_wizard.autoStartStepWatchKind = -1;
         if (m_scanner.candidates.empty()) {
             m_scanner.hasScannedOnce = false;
             m_scanner.lastNarrowEmpty = true;
@@ -3636,6 +3650,9 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             if (m_scanner.candidates.size() <= 4096) {
                 m_wizard.candidateProfiles.clear();
                 m_wizard.profCandidateCountSnapshot = 0;
+            }
+            if (pendingWatchKind >= 0 && m_scanner.candidates.size() <= 100000u) {
+                StartWizardStepWatch(pendingWatchKind, nowMs);
             }
         }
         AddLog("Değer tarama tamamlandı: " + m_scanner.statusMessage);
@@ -7073,6 +7090,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         m_wizard.selectedHpAddress = 0;
                         m_wizard.activePtrPreviewIdx = -1;
                         m_wizard.step1NewHpInput[0] = '\0';
+                        m_wizard.broadScanTriedWritable = false;
+                        m_wizard.autoStartStepWatchKind = -1;
                         m_offsets.localPlayer = 0;
                         m_offsets.playerChain.clear();
                         m_offsets.offHP = 0;
@@ -7120,6 +7139,40 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::SameLine();
                             if (ImGui::Button("Durdur##S1WatchStop")) {
                                 StopWizardStepWatch(false);
+                            }
+                            if (watchSecs >= 4.0 && m_wizard.stepWatchDroppedCount == 0) {
+                                ImGui::Spacing();
+                                ImGui::TextColored(
+                                    ImVec4(1.0f, 0.72f, 0.22f, 1.0f),
+                                    "UYARI: %.0f sn geçti ama bu %zu adreste HİÇ düşüş yok! Gerçek HP 1B/2B hizasız, UInt16, küsuratlı Float veya şifreli olabilir.",
+                                    watchSecs,
+                                    m_wizard.stepWatchTracks.size());
+                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.74f, 0.45f, 0.12f, 1.0f));
+                                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.56f, 0.18f, 1.0f));
+                                const char* broadLbl = !m_wizard.broadScanTriedWritable
+                                    ? "Geniş Tarama (1B/2B + UInt16 + Float) & İzle##S1BroadWatch"
+                                    : "Tam Bellek (Salt Okunur Dahil) Geniş Tara & İzle##S1BroadWatch";
+                                if (ImGui::Button(broadLbl)) {
+                                    StopWizardStepWatch(false);
+                                    m_wizard.allowUnalignedScan = true;
+                                    m_scanner.valueTypeIdx = 2; // Oto (Hepsi + 2B)
+                                    m_scanner.floatTolerance = std::max(m_scanner.floatTolerance, 0.6f);
+                                    m_scanner.writableOnly = m_wizard.broadScanTriedWritable ? false : true;
+                                    m_wizard.broadScanTriedWritable = true;
+                                    m_wizard.autoStartStepWatchKind = 0;
+                                    StartFirstScan(memory);
+                                    if (m_scanner.scanning) {
+                                        m_scanner.fastAlignedManual = false;
+                                    }
+                                }
+                                ImGui::PopStyleColor(2);
+                                ImGui::SameLine();
+                                if (ImGui::Button("Şifreli HP -> Bilinmeyen İlk##S1WatchUnk")) {
+                                    StopWizardStepWatch(false);
+                                    m_wizard.selectedHpAddress = 0;
+                                    ResetPointerScan();
+                                    StartUnknownScan(memory);
+                                }
                             }
                         }
                         ImGui::EndChild();
@@ -7658,6 +7711,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         m_wizard.selectedSpAddress = 0;
                         m_wizard.activePtrPreviewIdx = -1;
                         m_wizard.step2NewSpInput[0] = '\0';
+                        m_wizard.broadScanTriedWritable = false;
+                        m_wizard.autoStartStepWatchKind = -1;
                         m_offsets.manaBase = 0;
                         m_offsets.manaChain.clear();
                         m_offsets.offMP = 0;
@@ -7670,6 +7725,12 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         }
                     }
                     ImGui::PopStyleColor(2);
+                    ImGui::SameLine();
+                    if (ImGui::Button("Bilinmeyen İlk (Şifreli SP)##S2Unk")) {
+                        m_wizard.selectedSpAddress = 0;
+                        ResetPointerScan();
+                        StartUnknownScan(memory);
+                    }
                 } else {
                     if (m_wizard.stepWatchActive && m_wizard.stepWatchKind == 1) {
                         const double watchSecs = static_cast<double>(GetTickCount64() - m_wizard.stepWatchStartMs) / 1000.0;
@@ -7699,6 +7760,41 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::SameLine();
                             if (ImGui::Button("Durdur##S2WatchStop")) {
                                 StopWizardStepWatch(false);
+                            }
+                            if (watchSecs >= 4.0 && m_wizard.stepWatchDroppedCount == 0) {
+                                ImGui::Spacing();
+                                ImGui::TextColored(
+                                    ImVec4(1.0f, 0.72f, 0.22f, 1.0f),
+                                    "UYARI: %.0f sn geçti ama bu %zu adreste HİÇ düşüş yok! Gerçek SP 1B/2B hizasız, UInt16, küsuratlı Float veya şifreli olabilir.",
+                                    watchSecs,
+                                    m_wizard.stepWatchTracks.size());
+                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.74f, 0.45f, 0.12f, 1.0f));
+                                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.56f, 0.18f, 1.0f));
+                                const char* broadSpLbl = !m_wizard.broadScanTriedWritable
+                                    ? "Geniş Tarama (1B/2B + UInt16 + Float) & İzle##S2BroadWatch"
+                                    : "Tam Bellek (Salt Okunur Dahil) Geniş Tara & İzle##S2BroadWatch";
+                                if (ImGui::Button(broadSpLbl)) {
+                                    StopWizardStepWatch(false);
+                                    CopyStringToBuffer(m_wizard.spManualInput, m_scanner.valueInput, sizeof(m_scanner.valueInput));
+                                    m_wizard.allowUnalignedScan = true;
+                                    m_scanner.valueTypeIdx = 2; // Oto (Hepsi + 2B)
+                                    m_scanner.floatTolerance = std::max(m_scanner.floatTolerance, 0.6f);
+                                    m_scanner.writableOnly = m_wizard.broadScanTriedWritable ? false : true;
+                                    m_wizard.broadScanTriedWritable = true;
+                                    m_wizard.autoStartStepWatchKind = 1;
+                                    StartFirstScan(memory);
+                                    if (m_scanner.scanning) {
+                                        m_scanner.fastAlignedManual = false;
+                                    }
+                                }
+                                ImGui::PopStyleColor(2);
+                                ImGui::SameLine();
+                                if (ImGui::Button("Şifreli SP -> Bilinmeyen İlk##S2WatchUnk")) {
+                                    StopWizardStepWatch(false);
+                                    m_wizard.selectedSpAddress = 0;
+                                    ResetPointerScan();
+                                    StartUnknownScan(memory);
+                                }
                             }
                         }
                         ImGui::EndChild();

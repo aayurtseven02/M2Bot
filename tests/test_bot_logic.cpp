@@ -2115,6 +2115,70 @@ void TestImage7BroadWatchAndEncryptedScanFixes() {
     assert(M2BotLogic::IsTrackDroppedBelowInitial(pctTrack));
 }
 
+void TestUnknownOverflowAndEncryptedRankingFixes() {
+    // 1. AutoAll unknown diff/prune checks 2-byte aligned UInt16 even next to ticking UInt16
+    std::vector<uint8_t> a0(16, 0), aIdle(16, 0), aHit(16, 0);
+    const uint16_t tick0 = 10, tick1 = 11, tick2 = 12;
+    const uint16_t hp0 = 2908, hpHit = 2500;
+    std::memcpy(a0.data() + 0x00, &tick0, 2);
+    std::memcpy(aIdle.data() + 0x00, &tick1, 2);
+    std::memcpy(aHit.data() + 0x00, &tick2, 2);
+    std::memcpy(a0.data() + 0x02, &hp0, 2);
+    std::memcpy(aIdle.data() + 0x02, &hp0, 2);
+    std::memcpy(aHit.data() + 0x02, &hpHit, 2);
+    std::vector<uint8_t> m2((a0.size() / 2 + 7) / 8, 0xFFu);
+    M2BotLogic::PruneUnknownStableMask(a0.data(), aIdle.data(), a0.size(), M2BotLogic::ScanValueType::AutoAll, m2.data(), 0);
+    const size_t diffKept = M2BotLogic::PruneUnknownDiffMask(
+        a0.data(), aHit.data(), a0.size(),
+        M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, m2.data(), 0);
+    assert(diffKept >= 1);
+
+    std::vector<M2BotLogic::ScanCandidate> u16Out;
+    M2BotLogic::ScanBufferUnknownDiff(
+        0x40000000ULL, a0.data(), aHit.data(), a0.size(),
+        M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, 0ULL, 0u, 100u, u16Out, m2.data(), 0);
+    bool foundU16At02 = false;
+    for (const auto& c : u16Out) {
+        if (c.address == 0x40000002ULL && c.detectedType == M2BotLogic::ScanValueType::UInt16 && c.rawUInt32 == 2500u) {
+            foundU16At02 = true;
+        }
+    }
+    assert(foundU16At02);
+
+    // 2. Encrypted Float32-tagged candidate (e.g. XOR bytes that look like Float32 then turn into NaN/huge)
+    //    must survive UpdateAutoHpTrackSample(..., allowEncryptedChanges=true) and rank at top!
+    M2BotLogic::ScanCandidate encFloatCand{};
+    encFloatCand.address = 0x50000100ULL;
+    encFloatCand.detectedType = M2BotLogic::ScanValueType::Float32;
+    encFloatCand.rawUInt32 = 0x44801234u;
+    std::memcpy(&encFloatCand.rawFloat, &encFloatCand.rawUInt32, sizeof(float));
+    auto encTrack = M2BotLogic::MakeAutoHpTrack(encFloatCand);
+    const uint32_t hitRaw1 = 0xFFC05678u; // NaN as float!
+    float hitF1 = 0.0f;
+    std::memcpy(&hitF1, &hitRaw1, sizeof(hitF1));
+    M2BotLogic::UpdateAutoHpTrackSample(encTrack, hitRaw1, hitF1, 0.0, true);
+    assert(!encTrack.eliminated);
+    assert(encTrack.decreaseCount == 1);
+
+    const auto rankedEnc = M2BotLogic::RankAutoHpTracks({ encTrack }, 16, true);
+    assert(rankedEnc.size() == 1);
+    assert(rankedEnc[0].score >= 500);
+
+    // 3. Normalized 0.01..1.0 float HP drop scores positively in RankAutoHpTracks
+    M2BotLogic::ScanCandidate pctCand{};
+    pctCand.address = 0x50000200ULL;
+    pctCand.detectedType = M2BotLogic::ScanValueType::Float32;
+    pctCand.rawFloat = 1.0f;
+    auto pctTrack = M2BotLogic::MakeAutoHpTrack(pctCand);
+    M2BotLogic::UpdateAutoHpTrackSample(pctTrack, 0u, 0.985f);
+    M2BotLogic::UpdateAutoHpTrackSample(pctTrack, 0u, 0.992f);
+    const auto rankedPct = M2BotLogic::RankAutoHpTracks({ pctTrack }, 16, false);
+    assert(rankedPct.size() == 1);
+    assert(rankedPct[0].score >= 800);
+}
+
 } // namespace
 
 int main() {
@@ -2139,6 +2203,7 @@ int main() {
     TestStepWatchSiblingMaxHpAndRealDropRanking();
     TestAuditPassFixes();
     TestImage7BroadWatchAndEncryptedScanFixes();
+    TestUnknownOverflowAndEncryptedRankingFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

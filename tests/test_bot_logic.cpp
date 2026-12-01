@@ -2272,6 +2272,27 @@ void TestContinuousDropMaskExtractionAndRanking() {
         }
     }
     assert(foundDoubleAt8);
+
+    // 4. In encrypted mode (allowAnyChange=true), discrete item-toggle track (3 changes)
+    //    must outrank noisy frame-timer track (25 changes)!
+    M2BotLogic::ScanCandidate encToggle{}, encTimer{};
+    encToggle.address = 0x60000100ULL;
+    encToggle.detectedType = M2BotLogic::ScanValueType::UInt32;
+    encToggle.rawUInt32 = 0x11223344u;
+    encTimer.address = 0x60000200ULL;
+    encTimer.detectedType = M2BotLogic::ScanValueType::UInt32;
+    encTimer.rawUInt32 = 0x55667788u;
+    auto trToggle = M2BotLogic::MakeAutoHpTrack(encToggle);
+    auto trTimer = M2BotLogic::MakeAutoHpTrack(encTimer);
+    for (uint32_t i = 1; i <= 3; ++i) {
+        M2BotLogic::UpdateAutoHpTrackSample(trToggle, 0x11223344u ^ i, 0.0f, 0.0, true);
+    }
+    for (uint32_t i = 1; i <= 25; ++i) {
+        M2BotLogic::UpdateAutoHpTrackSample(trTimer, 0x55667788u + i, 0.0f, 0.0, true);
+    }
+    const auto rankedEnc2 = M2BotLogic::RankAutoHpTracks({ trToggle, trTimer }, 16, true);
+    assert(rankedEnc2.size() == 2);
+    assert(rankedEnc2[0].track.address == 0x60000100ULL);
 }
 
 } // namespace

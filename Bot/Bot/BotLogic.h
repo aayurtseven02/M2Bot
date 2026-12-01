@@ -2745,7 +2745,13 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             }
         }
         score += std::min<int>(t.decreaseCount, 4) * 40;
-        if (!allowAnyChange) {
+        if (allowAnyChange) {
+            if (t.decreaseCount >= 2u && t.decreaseCount <= 8u) {
+                score += 350;
+            } else if (t.decreaseCount >= 15u) {
+                score -= 500;
+            }
+        } else {
             if (t.decreaseCount > 0 && t.increaseCount > 0) {
                 score += 300;
                 if (cappedAtInitial) {

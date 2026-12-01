@@ -3289,6 +3289,7 @@ void GameAutomationEngine::ResetScan() {
     m_scanner.encryptedScanMode = false;
     m_wizard.autoDiscoveryKind = 0;
     m_wizard.autoStartStepWatchKind = -1;
+    m_wizard.itemToggleGuideStep = 0;
     m_wizard.broadScanTriedWritable = false;
     m_wizard.ReleaseStepWatch();
     m_scanner.lastNarrowEmpty = false;
@@ -3430,6 +3431,9 @@ void GameAutomationEngine::StopWizardStepWatch(bool applyFilter) {
         m_scanner.statusMessage = "Canlı izleme durduruldu.";
     }
     m_wizard.ReleaseStepWatch();
+    if (applyFilter && m_wizard.itemToggleGuideStep == 6) {
+        m_wizard.itemToggleGuideStep = 7;
+    }
 }
 
 void GameAutomationEngine::StepWizardLiveWatch(const MemoryManager& memory, uint64_t nowMs) {
@@ -4048,6 +4052,8 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                           "Sürekli Tarama: Bellek alındı (%.1f MB). 1.1 sn hasar bekleniyor -> 1. düşüş turu başlıyor...",
                           static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0));
             m_scanner.statusMessage = cmsg;
+        } else if (m_wizard.itemToggleGuideStep == 1) {
+            m_wizard.itemToggleGuideStep = 2;
         }
         break;
     }
@@ -4398,6 +4404,14 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         }
         m_scanner.scanning = false;
         m_scanner.phase = ScannerState::ScanPhase::Idle;
+        if (m_wizard.itemToggleGuideStep == 2) {
+            m_wizard.itemToggleGuideStep = 3;
+        } else if (m_wizard.itemToggleGuideStep == 3) {
+            m_wizard.itemToggleGuideStep = 4;
+        } else if (m_wizard.itemToggleGuideStep == 4 && !m_scanner.hasUnknownSnapshot &&
+                   !m_scanner.candidates.empty() && m_scanner.candidates.size() <= 100000u) {
+            m_wizard.itemToggleGuideStep = 5;
+        }
         break;
     }
 
@@ -4502,6 +4516,17 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             if (m_scanner.candidates.size() <= 4096) {
                 m_wizard.candidateProfiles.clear();
                 m_wizard.profCandidateCountSnapshot = 0;
+            }
+            if (m_wizard.itemToggleGuideStep == 4 && m_scanner.candidates.size() <= 100000u) {
+                m_wizard.itemToggleGuideStep = 5;
+            }
+            if (m_wizard.autoStartStepWatchKind >= 0 && m_scanner.candidates.size() <= 100000u) {
+                const int wk = m_wizard.autoStartStepWatchKind;
+                m_wizard.autoStartStepWatchKind = -1;
+                StartWizardStepWatch(wk, nowMs);
+                if (m_wizard.itemToggleGuideStep == 5) {
+                    m_wizard.itemToggleGuideStep = 6;
+                }
             }
         }
         break;
@@ -7765,6 +7790,85 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                     }
                 }
 
+                if (m_wizard.itemToggleGuideStep > 0) {
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.10f, 0.22f, 0.16f, 0.98f));
+                    if (ImGui::BeginChild("S1ItemGuideCoach", ImVec2(0.0f, 0.0f),
+                                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
+                        ImGui::TextColored(ImVec4(0.38f, 0.96f, 0.56f, 1.0f),
+                                           "ADIM ADIM REHBER (İTEM TAK-ÇIKAR İLE ŞİFRELİ HP BULMA)");
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Rehberi Kapat##S1GuideOff")) {
+                            m_wizard.itemToggleGuideStep = 0;
+                        }
+                        if (m_wizard.itemToggleGuideStep == 1) {
+                            ImGui::TextWrapped("ŞİMDİ BEKLEYİN: Oyunda item çıkılı kalsın ve karakteri kıpırdatmayın. Tüm bellek alınıyor...");
+                        } else if (m_wizard.itemToggleGuideStep == 2 && !m_scanner.scanning) {
+                            ImGui::TextWrapped("ADIM 2/5 — ŞİMDİ BUNU YAPIN: Oyuna GEÇMEYİN, itemi takmayın. Aşağıdaki butona 1 kez basın:");
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.62f, 1.0f));
+                            if (ImGui::Button("1. Sabitleri Koru (Aynı - 1/2)##S1Coach2")) {
+                                m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Unchanged);
+                                StartNextScan();
+                            }
+                            ImGui::PopStyleColor();
+                        } else if (m_wizard.itemToggleGuideStep == 3 && !m_scanner.scanning) {
+                            ImGui::TextWrapped("ADIM 3/5 — ŞİMDİ BUNU YAPIN: Hâlâ itemi takmayın. Tekrar aşağıdaki butona basın:");
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.62f, 1.0f));
+                            if (ImGui::Button("2. Sabitleri Koru (Aynı - 2/2)##S1Coach3")) {
+                                m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Unchanged);
+                                StartNextScan();
+                            }
+                            ImGui::PopStyleColor();
+                        } else if (m_wizard.itemToggleGuideStep == 4 && !m_scanner.scanning) {
+                            if (m_scanner.hasUnknownSnapshot) {
+                                ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.32f, 1.0f),
+                                                   "ADIM 4/5 — ŞİMDİ OYUNA GEÇİN -> HP veren İTEMİ TAKIN -> Bota dönüp aşağıdaki butona basın!");
+                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.45f, 0.14f, 1.0f));
+                                if (ImGui::Button("3. İtemi Taktım -> Değişenleri Bul##S1Coach4")) {
+                                    m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Changed);
+                                    StartNextScan();
+                                }
+                                ImGui::PopStyleColor();
+                            } else if (!m_scanner.candidates.empty()) {
+                                ImGui::TextWrapped("ADIM 4b — %zu aday kaldı. Oyunda 1 sn bekleyip aşağıdaki butona basın (100k altına indirir):", m_scanner.candidates.size());
+                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.62f, 1.0f));
+                                if (ImGui::Button("Sabitleri Koru (Aynı)##S1Coach4b")) {
+                                    m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Unchanged);
+                                    StartNextScan();
+                                }
+                                ImGui::PopStyleColor();
+                            }
+                        } else if (m_wizard.itemToggleGuideStep == 5 && !m_scanner.scanning) {
+                            ImGui::TextWrapped("ADIM 5/6 — HARİKA! %zu aday kaldı. Oyuna DOKUNMADAN 1 sn bekleyip aşağıdaki butona basın:", m_scanner.candidates.size());
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.64f, 0.32f, 1.0f));
+                            if (ImGui::Button("4. 1 sn Bekledim -> Sabit Koru & Canlı İzle Başlat##S1Coach5")) {
+                                m_wizard.autoStartStepWatchKind = 0;
+                                m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Unchanged);
+                                StartNextScan();
+                            }
+                            ImGui::PopStyleColor();
+                        } else if (m_wizard.itemToggleGuideStep == 6 && m_wizard.stepWatchActive) {
+                            ImGui::TextColored(ImVec4(1.0f, 0.90f, 0.35f, 1.0f),
+                                               "ADIM 6/6 — ŞİMDİ OYUNA GEÇİN -> İtemi 2-3 kez ÇIKAR / TAK yapın (her seferinde 1 sn bekleyin) -> Bota dönüp aşağıdaki butona basın!");
+                            ImGui::BeginDisabled(m_wizard.stepWatchDroppedCount == 0);
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.64f, 0.32f, 1.0f));
+                            char coachWatchLbl[80]{};
+                            std::snprintf(coachWatchLbl, sizeof(coachWatchLbl),
+                                          "5. Tak-Çıkar Bitti -> Yakalananları Listele (%zu)##S1Coach6",
+                                          m_wizard.stepWatchDroppedCount);
+                            if (ImGui::Button(coachWatchLbl)) {
+                                StopWizardStepWatch(true);
+                            }
+                            ImGui::PopStyleColor();
+                            ImGui::EndDisabled();
+                        } else if (m_wizard.itemToggleGuideStep == 7) {
+                            ImGui::TextWrapped("TAMAMLANDI! Aşağıdaki listeden en üstteki adayları 'HP Seç' ile deneyip oyunda itemi tak-çıkar veya hasar alarak gerçek HP'yi onaylayın (%zu aday).", m_scanner.candidates.size());
+                        }
+                    }
+                    ImGui::EndChild();
+                    ImGui::PopStyleColor();
+                    ImGui::Spacing();
+                }
+
                 if (m_scanner.scanning) {
                     float p = 0.0f;
                     if (m_scanner.totalBytesToScan > 0 &&
@@ -7786,11 +7890,26 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::TextColored(ImVec4(0.45f, 0.88f, 0.98f, 1.0f), "%s", m_scanner.statusMessage.c_str());
                     }
                 } else if (!m_scanner.hasScannedOnce) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.60f, 0.34f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.72f, 0.42f, 1.0f));
+                    if (ImGui::Button("İtem Tak-Çıkar ile HP Bul (Adım Adım Rehber)##S1ItemCoachStart")) {
+                        m_wizard.selectedHpAddress = 0;
+                        m_scanner.valueTypeIdx = 2; // Oto (Hepsi + 2B)
+                        ResetPointerScan();
+                        m_wizard.itemToggleGuideStep = 1;
+                        StartUnknownScan(memory);
+                        if (!m_scanner.scanning) {
+                            m_wizard.itemToggleGuideStep = 0;
+                        }
+                    }
+                    ImGui::PopStyleColor(2);
+                    ImGui::SameLine();
                     static bool s_continuousIncludeEncrypted = false;
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.42f, 0.12f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.52f, 0.16f, 1.0f));
-                    if (ImGui::Button("Sürekli Hasar Al -> Düşen HP Yakala (ÖNERİLEN)##S1ContDrop")) {
+                    if (ImGui::Button("Sürekli Hasar Al -> Düşen HP Yakala##S1ContDrop")) {
                         m_wizard.selectedHpAddress = 0;
+                        m_wizard.itemToggleGuideStep = 0;
                         ResetPointerScan();
                         StartContinuousDropScan(memory, s_continuousIncludeEncrypted);
                     }

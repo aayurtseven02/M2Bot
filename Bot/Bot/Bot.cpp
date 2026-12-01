@@ -1190,6 +1190,30 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
             }
         }
     }
+
+    // Bagli HP pointerinin gercekten hasar alinca dusup dusmedigini canli izle
+    if (m_offsets.HasHpOffsets() && m_telemetry.hpValid && m_telemetry.currentHP > 0) {
+        const uint64_t ptrKey =
+            (m_offsets.localPlayer ^ (m_offsets.offHP << 17) ^
+             (static_cast<uint64_t>(m_offsets.hpValueType) << 56) ^ m_wizard.selectedHpAddress);
+        if (m_wizard.s1PtrTrackedKey != ptrKey) {
+            m_wizard.s1PtrTrackedKey = ptrKey;
+            m_wizard.s1PtrInitialHp = m_telemetry.currentHP;
+            m_wizard.s1PtrMinHp = m_telemetry.currentHP;
+            m_wizard.s1PtrSawDrop = false;
+        } else if (m_telemetry.currentHP < m_wizard.s1PtrInitialHp) {
+            m_wizard.s1PtrSawDrop = true;
+            m_wizard.s1PtrMinHp = std::min(m_wizard.s1PtrMinHp, m_telemetry.currentHP);
+        } else if (!m_wizard.s1PtrSawDrop && m_telemetry.currentHP > m_wizard.s1PtrInitialHp) {
+            m_wizard.s1PtrInitialHp = m_telemetry.currentHP;
+            m_wizard.s1PtrMinHp = m_telemetry.currentHP;
+        }
+    } else if (!m_offsets.HasHpOffsets()) {
+        m_wizard.s1PtrTrackedKey = 0;
+        m_wizard.s1PtrInitialHp = 0;
+        m_wizard.s1PtrMinHp = 0;
+        m_wizard.s1PtrSawDrop = false;
+    }
 }
 
 void GameAutomationEngine::StepCandidateProfiler(const MemoryManager& memory, uint64_t nowMs) {
@@ -1946,6 +1970,11 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, hpBarColor);
         ImGui::ProgressBar(m_telemetry.hpPercent / 100.0f, ImVec2(-1.0f, 0.0f), hpOverlay);
         ImGui::PopStyleColor();
+        if (m_wizard.step1HpConfirmed && !m_wizard.s1PtrSawDrop && m_telemetry.currentHP == m_telemetry.maxHP) {
+            ImGui::TextColored(
+                ImVec4(1.0f, 0.72f, 0.25f, 1.0f),
+                "Not: Hasar alınca bu bar azalmıyorsa Sihirbaz Adım 1'de 'Düzenle' -> 'Sonraki HP Adayını Dene' basın.");
+        }
     } else {
         ImGui::ProgressBar(0.0f, ImVec2(-1.0f, 0.0f), "HP: -- / --");
     }
@@ -4172,8 +4201,10 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
         if (firstInit) {
             m_scanner.candVolatileFlags.assign(limit, 0);
             m_scanner.candLastLiveU32.assign(limit, 0);
+            m_scanner.candMinLiveU32.assign(limit, 0);
             m_scanner.candFlipCounts.assign(limit, 0);
             m_scanner.candPrevDir.assign(limit, 0);
+            m_scanner.candSawDrop.assign(limit, 0);
         }
         for (size_t i = 0; i < limit; ++i) {
             auto& cand = m_scanner.candidates[i];
@@ -4205,6 +4236,7 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
                     }
                     if (firstInit) {
                         m_scanner.candLastLiveU32[i] = curScalar;
+                        m_scanner.candMinLiveU32[i] = curScalar;
                     } else if (curScalar != m_scanner.candLastLiveU32[i]) {
                         const int8_t dir = (curScalar > m_scanner.candLastLiveU32[i]) ? 1 : -1;
                         if (m_scanner.candPrevDir[i] != 0 && dir != m_scanner.candPrevDir[i] &&
@@ -4215,6 +4247,12 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
                         if (M2BotLogic::IsWildHpStepJump(m_scanner.candLastLiveU32[i], curScalar) ||
                             m_scanner.candFlipCounts[i] >= 4u) {
                             m_scanner.candVolatileFlags[i] = 1;
+                            m_scanner.candSawDrop[i] = 0;
+                        } else if (curScalar > 0u && curScalar < m_scanner.candLastLiveU32[i]) {
+                            m_scanner.candSawDrop[i] = 1;
+                            if (m_scanner.candMinLiveU32[i] == 0u || curScalar < m_scanner.candMinLiveU32[i]) {
+                                m_scanner.candMinLiveU32[i] = curScalar;
+                            }
                         }
                         m_scanner.candLastLiveU32[i] = curScalar;
                     }
@@ -6177,6 +6215,10 @@ void GameAutomationEngine::ResetWizardStepByStep() {
     m_wizard.selectedSpAddress = 0;
     m_wizard.spValueType = 0;
     m_wizard.activePtrPreviewIdx = -1;
+    m_wizard.s1PtrTrackedKey = 0;
+    m_wizard.s1PtrInitialHp = 0;
+    m_wizard.s1PtrMinHp = 0;
+    m_wizard.s1PtrSawDrop = false;
     m_wizard.autoPipelineActive = false;
     m_wizard.autoBatchPtrMode = false;
     m_wizard.autoStructProbeActive = false;
@@ -7212,13 +7254,18 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             }
                         }
                     }
+                    if (m_scanner.candidates.size() > 1u && m_scanner.candidates.size() <= 100u) {
+                        ImGui::TextColored(
+                            ImVec4(0.95f, 0.85f, 0.40f, 1.0f),
+                            "İpucu: Listede birden fazla aynı değer varsa oyuna geçip 1 hasar alın; 'HASAR!' yazan gerçek HP'dir.");
+                    }
                     if (ImGui::BeginTable("WizStep1HpTable", 5,
                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                             ImVec2(0.0f, 114.0f))) {
                         ImGui::TableSetupColumn("Adres", ImGuiTableColumnFlags_WidthFixed, 92.0f);
                         ImGui::TableSetupColumn("Canlı Değer", ImGuiTableColumnFlags_WidthStretch);
-                        ImGui::TableSetupColumn("Tip", ImGuiTableColumnFlags_WidthFixed, 62.0f);
-                        ImGui::TableSetupColumn("Durum", ImGuiTableColumnFlags_WidthFixed, 68.0f);
+                        ImGui::TableSetupColumn("Tip", ImGuiTableColumnFlags_WidthFixed, 58.0f);
+                        ImGui::TableSetupColumn("Durum", ImGuiTableColumnFlags_WidthFixed, 102.0f);
                         ImGui::TableSetupColumn("Seç", ImGuiTableColumnFlags_WidthFixed, 72.0f);
                         ImGui::TableHeadersRow();
 
@@ -7229,6 +7276,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ? c.detectedType
                                 : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
                             const bool isVol = (i < m_scanner.candVolatileFlags.size() && m_scanner.candVolatileFlags[i] != 0);
+                            const bool sawDrop = (i < m_scanner.candSawDrop.size() && m_scanner.candSawDrop[i] != 0);
+                            const uint32_t minSeen = (i < m_scanner.candMinLiveU32.size()) ? m_scanner.candMinLiveU32[i] : 0u;
                             const int8_t dir = (i < m_scanner.candPrevDir.size()) ? m_scanner.candPrevDir[i] : 0;
                             ImGui::PushID(21000 + static_cast<int>(i));
                             ImGui::TableNextRow();
@@ -7252,12 +7301,14 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::TableSetColumnIndex(3);
                             if (isVol) {
                                 ImGui::TextColored(ImVec4(0.98f, 0.35f, 0.28f, 1.0f), "OYNAK!");
+                            } else if (sawDrop) {
+                                ImGui::TextColored(ImVec4(0.28f, 1.0f, 0.45f, 1.0f), "HASAR! (%u)", minSeen);
                             } else if (dir > 0) {
                                 ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "Doluyor");
                             } else if (dir < 0) {
                                 ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.28f, 1.0f), "Düşüyor");
                             } else {
-                                ImGui::TextColored(ImVec4(0.32f, 0.95f, 0.50f, 1.0f), "Sabit");
+                                ImGui::TextColored(ImVec4(0.75f, 0.85f, 0.80f, 1.0f), "Sabit");
                             }
                             ImGui::TableSetColumnIndex(4);
                             const bool sel = (m_wizard.selectedHpAddress == c.address);
@@ -7268,6 +7319,14 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             if (ImGui::SmallButton(sel ? "Seçili *" : "HP Seç")) {
                                 m_wizard.selectedHpAddress = c.address;
                                 m_offsets.hpValueType = M2BotLogic::ScanValueTypeToHpEncoding(dispType);
+                                m_offsets.localPlayer = 0;
+                                m_offsets.playerChain.clear();
+                                m_offsets.offHP = 0;
+                                m_offsets.offMaxHP = 0;
+                                m_playerBaseAddress = 0;
+                                m_wizard.activePtrPreviewIdx = -1;
+                                m_wizard.s1PtrTrackedKey = 0;
+                                m_wizard.s1PtrSawDrop = false;
                                 ResetPointerScan();
                                 SyncOffsetBuffersFromConfig();
                                 CopyStringToBuffer(Metin2::FormatHex(c.address), m_ptrScanner.targetAddressInput, sizeof(m_ptrScanner.targetAddressInput));
@@ -7342,6 +7401,18 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 ImGui::TextColored(ImVec4(0.32f, 0.95f, 0.50f, 1.0f),
                                                    "CANLI OKUNAN HP (Pointer): %u",
                                                    m_telemetry.currentHP);
+                                if (m_wizard.s1PtrSawDrop) {
+                                    ImGui::TextColored(
+                                        ImVec4(0.28f, 1.0f, 0.45f, 1.0f),
+                                        "[DOĞRULANDI] Hasar algılandı (%u -> %u)! Bu gerçek canlı HP!",
+                                        m_wizard.s1PtrInitialHp,
+                                        m_wizard.s1PtrMinHp);
+                                } else {
+                                    ImGui::TextColored(
+                                        ImVec4(1.0f, 0.72f, 0.22f, 1.0f),
+                                        "[TEST EDİN] Oyunda hasar alın! Şu an %u sabit — hasar alınca azalmıyorsa SAHTE / MaxHP kopyasıdır!",
+                                        m_telemetry.currentHP);
+                                }
                             } else {
                                 ImGui::TextColored(ImVec4(1.0f, 0.50f, 0.25f, 1.0f),
                                                    "CANLI OKUNAN HP: Okunamadı / 0 (Sonraki zinciri deneyin)");
@@ -7349,7 +7420,6 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             if (m_wizard.activePtrPreviewIdx >= 0 &&
                                 static_cast<size_t>(m_wizard.activePtrPreviewIdx) < m_ptrScanner.results.size()) {
                                 const auto& cur = m_ptrScanner.results[static_cast<size_t>(m_wizard.activePtrPreviewIdx)];
-                                ImGui::SameLine();
                                 ImGui::TextDisabled("(%s | LP: %s0x%llX + 0x%llX)",
                                                     (cur.verified && cur.baseStable && cur.valueStable) ? "SABİT" : "TEST",
                                                     cur.moduleName.empty() ? "" : (cur.moduleName + "+").c_str(),
@@ -7357,11 +7427,44 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                                     static_cast<unsigned long long>(cur.structOffset));
                             }
                             ImGui::TextWrapped(
-                                "Oyunda hasar alın veya pot için: Yukarıdaki CANLI OKUNAN HP sizin gerçek canınızla BİREBİR değişiyorsa aşağıdaki yeşil butona basın.");
+                                "Hasar alınca yukarıdaki CANLI OKUNAN HP düşüyorsa aşağıdaki yeşil 'Onayla' butonuna basın; düşmüyorsa sonraki adayı deneyin.");
                             if (ImGui::Button("Yanlış -> Sonraki Zinciri Dene##S1NextPtr")) {
                                 TryNextWizardPointerChain(memory, 0, false);
                             }
-                            ImGui::SameLine();
+                            if (m_scanner.candidates.size() > 1u) {
+                                ImGui::SameLine();
+                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.42f, 0.12f, 1.0f));
+                                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.80f, 0.50f, 0.16f, 1.0f));
+                                if (ImGui::Button("Bu Değer Azalmıyor -> Sonraki HP Adayını Dene##S1NextCand")) {
+                                    size_t curIdx = 0;
+                                    for (size_t k = 0; k < m_scanner.candidates.size(); ++k) {
+                                        if (m_scanner.candidates[k].address == m_wizard.selectedHpAddress) {
+                                            curIdx = k;
+                                            break;
+                                        }
+                                    }
+                                    const size_t nextIdx = (curIdx + 1u) % m_scanner.candidates.size();
+                                    const auto& nxt = m_scanner.candidates[nextIdx];
+                                    const auto nDt = (m_scanner.valueTypeIdx == 2 || m_scanner.valueTypeIdx == 5)
+                                        ? nxt.detectedType
+                                        : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
+                                    m_wizard.selectedHpAddress = nxt.address;
+                                    m_offsets.hpValueType = M2BotLogic::ScanValueTypeToHpEncoding(nDt);
+                                    m_offsets.localPlayer = 0;
+                                    m_offsets.playerChain.clear();
+                                    m_offsets.offHP = 0;
+                                    m_offsets.offMaxHP = 0;
+                                    m_playerBaseAddress = 0;
+                                    m_wizard.activePtrPreviewIdx = -1;
+                                    m_wizard.s1PtrTrackedKey = 0;
+                                    m_wizard.s1PtrSawDrop = false;
+                                    SyncOffsetBuffersFromConfig();
+                                    CopyStringToBuffer(Metin2::FormatHex(nxt.address), m_ptrScanner.targetAddressInput, sizeof(m_ptrScanner.targetAddressInput));
+                                    m_wizard.autoPipelineActive = false;
+                                    StartPointerScan(memory, nxt.address, 0);
+                                }
+                                ImGui::PopStyleColor(2);
+                            }
                             ImGui::PushItemWidth(90.0f);
                             ImGui::InputText("MaxHP (Ops.)##S1MaxHpIn", m_wizard.step1MaxHpInput, sizeof(m_wizard.step1MaxHpInput));
                             ImGui::PopItemWidth();

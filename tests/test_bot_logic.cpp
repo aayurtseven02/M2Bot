@@ -1964,6 +1964,43 @@ void TestImage6StepWatchAndUnalignedFixes() {
     assert(filtered[0].rawUInt32 == 2908u);
 }
 
+void TestStepWatchSiblingMaxHpAndRealDropRanking() {
+    // Fake 2908 copy (drops by 1 tick once with no sibling MaxHP) vs Real 2908 HP (combat drop + unchanged sibling MaxHP at +4)
+    M2BotLogic::ScanCandidate cFakeJitter{};
+    cFakeJitter.address = 0x328A9000ULL;
+    cFakeJitter.rawUInt32 = 2908u;
+    cFakeJitter.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    M2BotLogic::ScanCandidate cRealHp{};
+    cRealHp.address = 0x328A8020ULL;
+    cRealHp.rawUInt32 = 2908u;
+    cRealHp.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    M2BotLogic::ScanCandidate cSiblingMax{};
+    cSiblingMax.address = 0x328A8024ULL;
+    cSiblingMax.rawUInt32 = 2908u;
+    cSiblingMax.detectedType = M2BotLogic::ScanValueType::UInt32;
+
+    std::vector<M2BotLogic::AutoHpTrack> tracks = {
+        M2BotLogic::MakeAutoHpTrack(cRealHp),
+        M2BotLogic::MakeAutoHpTrack(cSiblingMax),
+        M2BotLogic::MakeAutoHpTrack(cFakeJitter)
+    };
+    // Fake drops by 1 and recovers (same decrease/increase counts as real HP)
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[2], 2907u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[2], 2908u, 0.0f);
+
+    // Real HP takes a real hit (2908 -> 2740) and recovers, while sibling MaxHP stays 2908
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[0], 2740u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[0], 2908u, 0.0f);
+    M2BotLogic::UpdateAutoHpTrackSample(tracks[1], 2908u, 0.0f);
+
+    const auto filtered = M2BotLogic::FilterAndRankStepWatchTracks(tracks, 50);
+    assert(filtered.size() == 2);
+    assert(filtered[0].address == cRealHp.address);
+    assert(filtered[1].address == cFakeJitter.address);
+}
+
 } // namespace
 
 int main() {
@@ -1985,6 +2022,7 @@ int main() {
     TestImage4RegressionFixes();
     TestImage5RegressionFixes();
     TestImage6StepWatchAndUnalignedFixes();
+    TestStepWatchSiblingMaxHpAndRealDropRanking();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

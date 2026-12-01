@@ -4428,10 +4428,36 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 double newF64 = 0.0;
                 std::memcpy(&newF64, &raw8, sizeof(newF64));
 
-                if (M2BotLogic::EvaluateScanCandidate(
+                bool keepCandidate = false;
+                if (m_scanner.encryptedScanMode &&
+                    (cmpMode == M2BotLogic::ScanCompareMode::Changed ||
+                     cmpMode == M2BotLogic::ScanCompareMode::Unchanged)) {
+                    if (readBytes == 8u) {
+                        uint64_t prev64 = 0;
+                        std::memcpy(&prev64, &prev.rawDouble, sizeof(prev64));
+                        keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
+                            ? (raw8 != prev64)
+                            : (raw8 == prev64);
+                    } else if (prev.detectedType == M2BotLogic::ScanValueType::UInt16 ||
+                               valType == M2BotLogic::ScanValueType::UInt16) {
+                        const uint16_t prev16 = static_cast<uint16_t>(prev.rawUInt32 & 0xFFFFu);
+                        const uint16_t cur16 = static_cast<uint16_t>(newU32 & 0xFFFFu);
+                        keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
+                            ? (cur16 != prev16)
+                            : (cur16 == prev16);
+                    } else {
+                        keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
+                            ? (newU32 != prev.rawUInt32)
+                            : (newU32 == prev.rawUInt32);
+                    }
+                } else {
+                    keepCandidate = M2BotLogic::EvaluateScanCandidate(
                         prev, valType, cmpMode, newU32, newF32,
                         m_scanner.targetU32, m_scanner.targetF32, narrowTol,
-                        newF64, m_scanner.targetHasInt)) {
+                        newF64, m_scanner.targetHasInt);
+                }
+
+                if (keepCandidate) {
                     M2BotLogic::ScanCandidate updated = prev;
                     updated.rawUInt32 = newU32;
                     updated.rawFloat = newF32;
@@ -7813,7 +7839,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 m_wizard.stepWatchRecoveredCount,
                                 m_wizard.stepWatchEliminatedCount);
                             ImGui::TextWrapped(
-                                "Oyuna geçip 1 kez hasar alın (can hızlıca geri dolsa bile yakalanır). Düşen >= 1 olunca 'Yakalananları Listele'ye basın.");
+                                m_scanner.encryptedScanMode
+                                    ? "Oyuna geçip itemi 2-3 kez Tak-Çıkar yapın (veya 1 hasar alın); sadece değişenler yakalanır, sonra 'Yakalananları Listele'ye basın."
+                                    : "Oyuna geçip 1 kez hasar alın veya HP itemini tak-çıkar yapın. Düşen/Değişen >= 1 olunca 'Yakalananları Listele'ye basın.");
                             ImGui::BeginDisabled(m_wizard.stepWatchDroppedCount == 0);
                             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.62f, 0.30f, 1.0f));
                             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.74f, 0.38f, 1.0f));
@@ -7869,7 +7897,10 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                m_scanner.candidates.size() <= 100000u) {
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.58f, 0.28f, 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.70f, 0.36f, 1.0f));
-                        if (ImGui::Button("Canlı Hasar İzle (Önerilen: Oyuna Geç -> 1 Hasar Al)##S1LiveWatch")) {
+                        const char* liveWatchBtnLbl = m_scanner.encryptedScanMode
+                            ? "Canlı Değişim İzle (Önerilen: İtem Tak-Çıkar / Hasar Al)##S1LiveWatch"
+                            : "Canlı Hasar İzle (Önerilen: Oyuna Geç -> 1 Hasar Al)##S1LiveWatch";
+                        if (ImGui::Button(liveWatchBtnLbl)) {
                             StartWizardStepWatch(0, GetTickCount64());
                         }
                         ImGui::PopStyleColor(2);

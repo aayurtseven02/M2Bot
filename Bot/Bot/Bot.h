@@ -394,6 +394,7 @@ private:
         bool allowUnalignedScan = false;
         bool broadScanTriedWritable = false;
         int autoStartStepWatchKind = -1; // -1 = yok, 0 = HP, 1 = SP
+        int itemToggleGuideStep = 0; // 0=kapali, 1=ilk alim, 2=ayni1, 3=ayni2, 4=itemTakDegisti, 5=ayniVeCanliIzle, 6=takCikarIzle, 7=secim
         bool stepWatchActive = false;
         int stepWatchKind = 0; // 0 = HP, 1 = SP
         size_t stepWatchCursor = 0;

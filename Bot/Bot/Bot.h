@@ -33,6 +33,7 @@ public:
 
     void SetTarget(HWND hwnd, uint64_t moduleBase);
     void SetGameWindow(HWND hwnd);
+    void RestoreMemoryMods(MemoryManager& memory);
     void ResetTarget();
 
     void Tick(MemoryManager& memory);
@@ -510,6 +511,9 @@ private:
         float lastTeleportX = 0.0f;
         float lastTeleportY = 0.0f;
         bool hasLastTeleport = false;
+        bool radar3DMode = true;
+        float radarYaw = 0.52f;
+        float radarPitch = 0.62f;
         std::string statusMessage;
     };
 
@@ -519,7 +523,7 @@ private:
     void ProcessChatMacro(uint64_t nowMs);
     void ProcessPendingKeyReleases(uint64_t nowMs);
     void ReleaseAllPendingKeys();
-    void PressKey(uint16_t vk, uint64_t nowMs);
+    bool PressKey(uint16_t vk, uint64_t nowMs);
     bool TeleportPlayerTo(MemoryManager& memory, float worldX, float worldY, const char* reason);
 
     void StartFirstScan(const MemoryManager& memory);

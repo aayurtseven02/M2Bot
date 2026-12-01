@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <tchar.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -129,31 +130,113 @@ void LoadTurkishUiFont(ImGuiIO& io) {
     io.Fonts->AddFontDefault();
 }
 
-void ApplyModernDarkStyle() {
+void ApplyNeonCyberStyle() {
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 6.0f;
-    style.FrameRounding = 4.0f;
+    style.WindowRounding = 8.0f;
+    style.ChildRounding = 6.0f;
+    style.FrameRounding = 5.0f;
+    style.PopupRounding = 6.0f;
     style.GrabRounding = 4.0f;
-    style.TabRounding = 4.0f;
-    style.ScrollbarRounding = 4.0f;
+    style.TabRounding = 6.0f;
+    style.ScrollbarRounding = 6.0f;
+    style.WindowBorderSize = 1.0f;
+    style.ChildBorderSize = 1.0f;
+    style.FrameBorderSize = 1.0f;
     style.WindowPadding = ImVec2(10.0f, 10.0f);
     style.FramePadding = ImVec2(8.0f, 4.0f);
     style.ItemSpacing = ImVec2(8.0f, 6.0f);
 
     ImVec4* colors = style.Colors;
-    colors[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.10f, 0.13f, 0.94f);
-    colors[ImGuiCol_TitleBg] = ImVec4(0.07f, 0.08f, 0.11f, 1.00f);
-    colors[ImGuiCol_TitleBgActive] = ImVec4(0.11f, 0.15f, 0.22f, 1.00f);
-    colors[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.18f, 0.23f, 1.00f);
-    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.22f, 0.26f, 0.34f, 1.00f);
-    colors[ImGuiCol_Button] = ImVec4(0.20f, 0.38f, 0.62f, 1.00f);
-    colors[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.47f, 0.75f, 1.00f);
-    colors[ImGuiCol_CheckMark] = ImVec4(0.32f, 0.75f, 0.95f, 1.00f);
-    colors[ImGuiCol_SliderGrab] = ImVec4(0.28f, 0.60f, 0.88f, 1.00f);
-    colors[ImGuiCol_Tab] = ImVec4(0.14f, 0.17f, 0.23f, 1.00f);
-    colors[ImGuiCol_TabSelected] = ImVec4(0.22f, 0.42f, 0.68f, 1.00f);
-    colors[ImGuiCol_TabHovered] = ImVec4(0.28f, 0.50f, 0.78f, 1.00f);
+    colors[ImGuiCol_Text] = ImVec4(0.91f, 0.96f, 1.00f, 1.00f);
+    colors[ImGuiCol_TextDisabled] = ImVec4(0.48f, 0.62f, 0.78f, 0.85f);
+    colors[ImGuiCol_WindowBg] = ImVec4(0.04f, 0.05f, 0.10f, 0.94f);
+    colors[ImGuiCol_ChildBg] = ImVec4(0.05f, 0.07f, 0.14f, 0.78f);
+    colors[ImGuiCol_PopupBg] = ImVec4(0.05f, 0.07f, 0.14f, 0.97f);
+    colors[ImGuiCol_Border] = ImVec4(0.00f, 0.80f, 0.98f, 0.36f);
+    colors[ImGuiCol_BorderShadow] = ImVec4(0.85f, 0.18f, 0.82f, 0.10f);
+    colors[ImGuiCol_TitleBg] = ImVec4(0.04f, 0.06f, 0.12f, 1.00f);
+    colors[ImGuiCol_TitleBgActive] = ImVec4(0.06f, 0.12f, 0.24f, 1.00f);
+    colors[ImGuiCol_FrameBg] = ImVec4(0.07f, 0.12f, 0.22f, 0.90f);
+    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.10f, 0.20f, 0.36f, 0.96f);
+    colors[ImGuiCol_FrameBgActive] = ImVec4(0.13f, 0.28f, 0.48f, 1.00f);
+    colors[ImGuiCol_Button] = ImVec4(0.08f, 0.21f, 0.38f, 0.96f);
+    colors[ImGuiCol_ButtonHovered] = ImVec4(0.12f, 0.34f, 0.58f, 1.00f);
+    colors[ImGuiCol_ButtonActive] = ImVec4(0.18f, 0.48f, 0.76f, 1.00f);
+    colors[ImGuiCol_Header] = ImVec4(0.08f, 0.24f, 0.44f, 0.85f);
+    colors[ImGuiCol_HeaderHovered] = ImVec4(0.12f, 0.36f, 0.62f, 0.95f);
+    colors[ImGuiCol_HeaderActive] = ImVec4(0.18f, 0.48f, 0.78f, 1.00f);
+    colors[ImGuiCol_CheckMark] = ImVec4(0.00f, 0.96f, 1.00f, 1.00f);
+    colors[ImGuiCol_SliderGrab] = ImVec4(0.00f, 0.88f, 1.00f, 1.00f);
+    colors[ImGuiCol_SliderGrabActive] = ImVec4(0.95f, 0.28f, 0.84f, 1.00f);
+    colors[ImGuiCol_Tab] = ImVec4(0.06f, 0.10f, 0.20f, 0.96f);
+    colors[ImGuiCol_TabSelected] = ImVec4(0.08f, 0.42f, 0.68f, 1.00f);
+    colors[ImGuiCol_TabHovered] = ImVec4(0.14f, 0.32f, 0.56f, 1.00f);
+    colors[ImGuiCol_Separator] = ImVec4(0.00f, 0.82f, 0.98f, 0.30f);
+    colors[ImGuiCol_PlotHistogram] = ImVec4(0.00f, 0.92f, 0.98f, 1.00f);
+    colors[ImGuiCol_ScrollbarBg] = ImVec4(0.03f, 0.05f, 0.10f, 0.85f);
+    colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.08f, 0.38f, 0.58f, 0.85f);
+    colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.00f, 0.72f, 0.92f, 0.95f);
+}
+
+void RenderNeon3DBackdrop(ImDrawList* draw, const ImVec2& pos, const ImVec2& size, float timeSec) {
+    if (!draw || size.x < 40.0f || size.y < 40.0f) {
+        return;
+    }
+
+    const ImVec2 maxPos(pos.x + size.x, pos.y + size.y);
+    draw->PushClipRect(pos, maxPos, true);
+
+    // Subtle top cyan-to-magenta cyber aurora glow
+    draw->AddRectFilledMultiColor(
+        pos,
+        ImVec2(maxPos.x, pos.y + size.y * 0.45f),
+        IM_COL32(0, 120, 185, 22),
+        IM_COL32(145, 25, 175, 22),
+        IM_COL32(25, 10, 45, 6),
+        IM_COL32(0, 35, 65, 6));
+
+    // 3D perspective synthwave floor grid in lower half
+    const float horizonY = pos.y + size.y * 0.58f;
+    const float bottomY = maxPos.y;
+    const float centerX = pos.x + size.x * 0.5f;
+    const float gridHeight = std::max(20.0f, bottomY - horizonY);
+
+    draw->AddLine(
+        ImVec2(pos.x, horizonY),
+        ImVec2(maxPos.x, horizonY),
+        IM_COL32(0, 225, 255, 38),
+        1.0f);
+
+    constexpr int kRayCount = 10;
+    for (int i = -kRayCount; i <= kRayCount; ++i) {
+        const float frac = static_cast<float>(i) / static_cast<float>(kRayCount);
+        const float topX = centerX + frac * size.x * 0.18f;
+        const float botX = centerX + frac * size.x * 1.15f;
+        const ImU32 rayCol = (i == 0) ? IM_COL32(220, 60, 235, 34) : IM_COL32(0, 180, 240, 22);
+        draw->AddLine(ImVec2(topX, horizonY), ImVec2(botX, bottomY), rayCol, 1.0f);
+    }
+
+    const float scroll = std::fmod(timeSec * 0.35f, 1.0f);
+    constexpr int kDepthRows = 7;
+    for (int r = 0; r < kDepthRows; ++r) {
+        const float t = (static_cast<float>(r) + scroll) / static_cast<float>(kDepthRows);
+        const float perspT = t * t;
+        const float y = horizonY + perspT * gridHeight;
+        const int alpha = static_cast<int>(10.0f + perspT * 30.0f);
+        draw->AddLine(ImVec2(pos.x, y), ImVec2(maxPos.x, y), IM_COL32(0, 200, 255, alpha), 1.0f);
+    }
+
+    // Floating holographic corner accents
+    for (int k = 0; k < 4; ++k) {
+        const float phase = timeSec * 0.7f + static_cast<float>(k) * 1.57f;
+        const float nx = pos.x + size.x * (0.16f + 0.22f * static_cast<float>(k)) + std::sin(phase) * 12.0f;
+        const float ny = pos.y + size.y * (0.20f + 0.14f * static_cast<float>(k % 2)) + std::cos(phase * 1.3f) * 8.0f;
+        const ImU32 col = (k % 2 == 0) ? IM_COL32(0, 235, 255, 28) : IM_COL32(235, 65, 225, 28);
+        draw->AddCircle(ImVec2(nx, ny), 10.0f + static_cast<float>(k % 2) * 5.0f, col, 16, 1.0f);
+    }
+
+    draw->PopClipRect();
 }
 
 void CreateRenderTarget() {
@@ -399,7 +482,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     LoadTurkishUiFont(io);
-    ApplyModernDarkStyle();
+    ApplyNeonCyberStyle();
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -565,6 +648,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 "M2BotPanel",
                 nullptr,
                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+            RenderNeon3DBackdrop(
+                ImGui::GetWindowDrawList(),
+                ImGui::GetWindowPos(),
+                ImGui::GetWindowSize(),
+                static_cast<float>(ImGui::GetTime()));
             cmds = bot.RenderImGuiControls(memory, matchingProcesses, windowState);
             ImGui::End();
             ImGui::PopStyleVar();
@@ -577,6 +665,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
             const ImVec2 winPos = ImGui::GetWindowPos();
             const ImVec2 winSize = ImGui::GetWindowSize();
+            RenderNeon3DBackdrop(
+                ImGui::GetWindowDrawList(),
+                winPos,
+                winSize,
+                static_cast<float>(ImGui::GetTime()));
             POINT topLeft{ static_cast<LONG>(winPos.x), static_cast<LONG>(winPos.y) };
             POINT bottomRight{
                 static_cast<LONG>(winPos.x + winSize.x),
@@ -595,6 +688,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             windowState.menuVisible = false;
         }
         if (cmds.requestedPid != 0) {
+            bot.RestoreMemoryMods(memory);
             bot.ResetTarget();
             if (memory.AttachByPid(cmds.requestedPid, targetExeW.c_str())) {
                 wasAttached = true;
@@ -607,6 +701,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 wasAttached = false;
             }
         } else if (cmds.requestReconnect) {
+            bot.RestoreMemoryMods(memory);
             bot.ResetTarget();
             memory.Close();
             wasAttached = false;
@@ -622,7 +717,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
         ImGui::Render();
 
-        const float opaqueClear[4] = { 0.08f, 0.09f, 0.11f, 1.00f };
+        const float opaqueClear[4] = { 0.03f, 0.04f, 0.08f, 1.00f };
         const float transparentClear[4] = { 0.00f, 0.00f, 0.00f, 0.00f };
         const float* clearColor = windowState.overlayMode ? transparentClear : opaqueClear;
 
@@ -638,6 +733,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
     }
 
+    bot.RestoreMemoryMods(memory);
     bot.ResetTarget();
     memory.Close();
 

@@ -2957,6 +2957,12 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
     }
 
     m_scanner.regions = memory.QueryReadableRegions(true);
+    std::erase_if(m_scanner.regions, [&](const MemoryRegion& reg) {
+        return memory.IsAddressInSystemModule(reg.baseAddress);
+    });
+    if (m_scanner.regions.empty()) {
+        m_scanner.regions = memory.QueryReadableRegions(true);
+    }
     if (m_scanner.regions.empty()) {
         m_scanner.statusMessage = "Yazılabilir bellek bölgesi bulunamadı.";
         return;
@@ -3026,11 +3032,14 @@ void GameAutomationEngine::StartNextScan() {
         m_scanner.candidates.clear();
         m_scanner.unknownBlockIdx = 0;
         m_scanner.unknownBlockOffset = 0;
+        m_scanner.unknownPruneKeptCount = 0;
         m_scanner.bytesScanned = 0;
         m_scanner.totalBytesToScan = m_scanner.unknownSnapshotBytes;
         m_scanner.phase = ScannerState::ScanPhase::UnknownNext;
         m_scanner.scanning = true;
-        m_scanner.statusMessage = "Bilinmeyen anlık görüntüyle karşılaştırılıyor...";
+        m_scanner.statusMessage = (mode == M2BotLogic::ScanCompareMode::Unchanged)
+            ? "Oynak veriler eleniyor (sabitler korunuyor)..."
+            : "Bilinmeyen anlık görüntüyle karşılaştırılıyor...";
         return;
     }
 
@@ -3675,6 +3684,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 blk.baseAddress = reg.baseAddress;
                 blk.data.resize(reg.size);
                 if (memory.ReadBytes(reg.baseAddress, blk.data.data(), reg.size)) {
+                    blk.InitStableMask();
                     m_scanner.unknownSnapshotBytes += blk.data.size();
                     m_scanner.bytesScanned = m_scanner.unknownSnapshotBytes;
                     m_scanner.unknownSnapshot.push_back(std::move(blk));
@@ -3691,6 +3701,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                             }
                             cur.data.insert(cur.data.end(), pageBuf, pageBuf + pLen);
                         } else if (!cur.data.empty()) {
+                            cur.InitStableMask();
                             m_scanner.unknownSnapshotBytes += cur.data.size();
                             m_scanner.bytesScanned = m_scanner.unknownSnapshotBytes;
                             m_scanner.unknownSnapshot.push_back(std::move(cur));
@@ -3698,6 +3709,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                         }
                     }
                     if (!cur.data.empty()) {
+                        cur.InitStableMask();
                         m_scanner.unknownSnapshotBytes += cur.data.size();
                         m_scanner.bytesScanned = m_scanner.unknownSnapshotBytes;
                         m_scanner.unknownSnapshot.push_back(std::move(cur));
@@ -3715,11 +3727,11 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         m_scanner.hasScannedOnce = true;
         m_scanner.hasUnknownSnapshot = !m_scanner.unknownSnapshot.empty();
         m_scanner.regions.clear();
-        char msg[160]{};
+        char msg[192]{};
         std::snprintf(
             msg,
             sizeof(msg),
-            "Anlık bellek alındı (%.1f MB). Şimdi oyunda değeri değiştirip 'Daralt' butonuna basın.",
+            "Anlık bellek alındı (%.1f MB). Hasar almadan 1-2 kez 'Aynı'ya basıp oynakları eleyin, sonra hasar alıp 'Azaldı' veya 'Değişti' basın!",
             static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0));
         m_scanner.statusMessage = msg;
         AddLog("Bilinmeyen ilk değer görüntüsü alındı.");
@@ -3727,8 +3739,9 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
     }
 
     case ScannerState::ScanPhase::UnknownNext: {
+        const bool pruneIdleOnly = (cmpMode == M2BotLogic::ScanCompareMode::Unchanged);
         while (m_scanner.unknownBlockIdx < m_scanner.unknownSnapshot.size()) {
-            const auto& blk = m_scanner.unknownSnapshot[m_scanner.unknownBlockIdx];
+            auto& blk = m_scanner.unknownSnapshot[m_scanner.unknownBlockIdx];
             if (m_scanner.unknownBlockOffset >= blk.data.size()) {
                 ++m_scanner.unknownBlockIdx;
                 m_scanner.unknownBlockOffset = 0;
@@ -3740,41 +3753,65 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_scanner.chunkBuffer.resize(chunkLen);
 
             if (memory.ReadBytes(blk.baseAddress + m_scanner.unknownBlockOffset, m_scanner.chunkBuffer.data(), chunkLen)) {
-                M2BotLogic::ScanBufferUnknownDiff(
-                    blk.baseAddress + m_scanner.unknownBlockOffset,
-                    blk.data.data() + m_scanner.unknownBlockOffset,
-                    m_scanner.chunkBuffer.data(),
-                    chunkLen,
-                    valType,
-                    cmpMode,
-                    m_scanner.targetU32,
-                    m_scanner.targetF32,
-                    m_scanner.floatTolerance,
-                    modBase,
-                    modSize,
-                    ScannerState::kMaxCandidates,
-                    m_scanner.candidates);
+                if (pruneIdleOnly) {
+                    m_scanner.unknownPruneKeptCount += M2BotLogic::PruneUnknownStableMask(
+                        blk.data.data() + m_scanner.unknownBlockOffset,
+                        m_scanner.chunkBuffer.data(),
+                        chunkLen,
+                        valType,
+                        blk.stableMask.data(),
+                        m_scanner.unknownBlockOffset);
+                } else {
+                    M2BotLogic::ScanBufferUnknownDiff(
+                        blk.baseAddress + m_scanner.unknownBlockOffset,
+                        blk.data.data() + m_scanner.unknownBlockOffset,
+                        m_scanner.chunkBuffer.data(),
+                        chunkLen,
+                        valType,
+                        cmpMode,
+                        m_scanner.targetU32,
+                        m_scanner.targetF32,
+                        m_scanner.floatTolerance,
+                        modBase,
+                        modSize,
+                        ScannerState::kMaxCandidates,
+                        m_scanner.candidates,
+                        blk.stableMask.data(),
+                        m_scanner.unknownBlockOffset);
+                }
             } else {
                 constexpr size_t kPage = 4096;
                 for (size_t pOff = 0; pOff < chunkLen; pOff += kPage) {
                     const size_t pLen = std::min(kPage, chunkLen - pOff);
                     if (memory.ReadBytes(blk.baseAddress + m_scanner.unknownBlockOffset + pOff, m_scanner.chunkBuffer.data(), pLen)) {
-                        M2BotLogic::ScanBufferUnknownDiff(
-                            blk.baseAddress + m_scanner.unknownBlockOffset + pOff,
-                            blk.data.data() + m_scanner.unknownBlockOffset + pOff,
-                            m_scanner.chunkBuffer.data(),
-                            pLen,
-                            valType,
-                            cmpMode,
-                            m_scanner.targetU32,
-                            m_scanner.targetF32,
-                            m_scanner.floatTolerance,
-                            modBase,
-                            modSize,
-                            ScannerState::kMaxCandidates,
-                            m_scanner.candidates);
+                        if (pruneIdleOnly) {
+                            m_scanner.unknownPruneKeptCount += M2BotLogic::PruneUnknownStableMask(
+                                blk.data.data() + m_scanner.unknownBlockOffset + pOff,
+                                m_scanner.chunkBuffer.data(),
+                                pLen,
+                                valType,
+                                blk.stableMask.data(),
+                                m_scanner.unknownBlockOffset + pOff);
+                        } else {
+                            M2BotLogic::ScanBufferUnknownDiff(
+                                blk.baseAddress + m_scanner.unknownBlockOffset + pOff,
+                                blk.data.data() + m_scanner.unknownBlockOffset + pOff,
+                                m_scanner.chunkBuffer.data(),
+                                pLen,
+                                valType,
+                                cmpMode,
+                                m_scanner.targetU32,
+                                m_scanner.targetF32,
+                                m_scanner.floatTolerance,
+                                modBase,
+                                modSize,
+                                ScannerState::kMaxCandidates,
+                                m_scanner.candidates,
+                                blk.stableMask.data(),
+                                m_scanner.unknownBlockOffset + pOff);
+                        }
                     }
-                    if (m_scanner.candidates.size() >= ScannerState::kMaxCandidates) {
+                    if (!pruneIdleOnly && m_scanner.candidates.size() >= ScannerState::kMaxCandidates) {
                         break;
                     }
                 }
@@ -3783,7 +3820,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             m_scanner.unknownBlockOffset += chunkLen;
             m_scanner.bytesScanned += chunkLen;
 
-            if (m_scanner.candidates.size() >= ScannerState::kMaxCandidates) {
+            if (!pruneIdleOnly && m_scanner.candidates.size() >= ScannerState::kMaxCandidates) {
                 break;
             }
             if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
@@ -3791,7 +3828,16 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
             }
         }
 
-        if (!m_scanner.candidates.empty()) {
+        if (pruneIdleOnly) {
+            m_scanner.lastNarrowEmpty = false;
+            char msg[192]{};
+            std::snprintf(
+                msg,
+                sizeof(msg),
+                "Oynaklar elendi! Sabit kalan slot: %zu. Şimdi hasar alıp 'Azaldı' veya şifreliyse 'Değişti' basın!",
+                m_scanner.unknownPruneKeptCount);
+            m_scanner.statusMessage = msg;
+        } else if (!m_scanner.candidates.empty()) {
             m_scanner.ReleaseUnknownSnapshot();
             m_scanner.lastNarrowEmpty = false;
             if (m_scanner.candidates.size() <= 50000u) {
@@ -7185,6 +7231,44 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             StartWizardStepWatch(0, GetTickCount64());
                         }
                         ImGui::PopStyleColor(2);
+                        ImGui::SameLine();
+                        if (ImGui::Button("Şifreli HP (Bilinmeyen İlk)##S1UnkInline")) {
+                            m_wizard.selectedHpAddress = 0;
+                            ResetPointerScan();
+                            StartUnknownScan(memory);
+                        }
+                    } else if (m_scanner.hasUnknownSnapshot) {
+                        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.12f, 0.16f, 0.24f, 0.96f));
+                        if (ImGui::BeginChild("S1UnknownGuidePanel", ImVec2(0.0f, 0.0f),
+                                              ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
+                            ImGui::TextColored(ImVec4(0.40f, 0.88f, 1.0f, 1.0f),
+                                               "ŞİFRELİ / GİZLİ HP TARAMASI AKTİF (%.1f MB)",
+                                               static_cast<double>(m_scanner.unknownSnapshotBytes) / (1024.0 * 1024.0));
+                            ImGui::TextWrapped(
+                                "1) Hasar almadan 1-2 kez 'Aynı (Oynakları Ele)' basın.  2) Sonra 1 hasar alıp 'Azaldı' veya şifreliyse 'Değişti (Şifreli)' basın!");
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.54f, 0.58f, 1.0f));
+                            if (ImGui::Button("1. Aynı (Oynakları Ele)##S1UnkPrune")) {
+                                m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Unchanged);
+                                StartNextScan();
+                            }
+                            ImGui::PopStyleColor();
+                            ImGui::SameLine();
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.46f, 0.78f, 1.0f));
+                            if (ImGui::Button("2a. Hasar Aldım -> Azaldı##S1UnkDec")) {
+                                m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Decreased);
+                                StartNextScan();
+                            }
+                            ImGui::PopStyleColor();
+                            ImGui::SameLine();
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.44f, 0.14f, 1.0f));
+                            if (ImGui::Button("2b. Hasar Aldım -> Değişti (Şifreli)##S1UnkChg")) {
+                                m_scanner.compareModeIdx = static_cast<int>(M2BotLogic::ScanCompareMode::Changed);
+                                StartNextScan();
+                            }
+                            ImGui::PopStyleColor();
+                        }
+                        ImGui::EndChild();
+                        ImGui::PopStyleColor();
                     }
 
                     if (!m_wizard.stepWatchActive) {

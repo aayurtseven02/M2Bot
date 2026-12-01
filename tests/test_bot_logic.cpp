@@ -2083,6 +2083,36 @@ void TestImage7BroadWatchAndEncryptedScanFixes() {
     const auto encStats = M2BotLogic::ComputeStepWatchStats({ xorTrack }, true);
     assert(encStats.droppedCount == 1);
     assert(encStats.eliminatedCount == 0);
+
+    // 4. PruneUnknownStableMask clears noisy timers while keeping static encrypted/float slots,
+    //    and 0.01..1.0 percentage float HP drops (e.g. 1.0 -> 0.985) are tracked cleanly.
+    std::vector<uint8_t> s0(32, 0);
+    std::vector<uint8_t> sIdle(32, 0);
+    std::vector<uint8_t> sHit(32, 0);
+    const uint32_t timer0 = 1000u, timer1 = 1005u, timer2 = 1010u;
+    const float pct0 = 1.0f, pctHit = 0.985f;
+    std::memcpy(s0.data() + 0x00, &timer0, 4);
+    std::memcpy(sIdle.data() + 0x00, &timer1, 4);
+    std::memcpy(sHit.data() + 0x00, &timer2, 4);
+    std::memcpy(s0.data() + 0x10, &pct0, 4);
+    std::memcpy(sIdle.data() + 0x10, &pct0, 4);
+    std::memcpy(sHit.data() + 0x10, &pctHit, 4);
+    std::vector<uint8_t> mask((s0.size() / 2 + 7) / 8, 0xFFu);
+    M2BotLogic::PruneUnknownStableMask(s0.data(), sIdle.data(), s0.size(), M2BotLogic::ScanValueType::AutoAll, mask.data(), 0);
+
+    std::vector<M2BotLogic::ScanCandidate> prunedHits;
+    M2BotLogic::ScanBufferUnknownDiff(
+        0x30000000ULL, s0.data(), sHit.data(), s0.size(),
+        M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, 0ULL, 0u, 100u, prunedHits, mask.data(), 0);
+    assert(prunedHits.size() == 1);
+    assert(prunedHits[0].address == 0x30000010ULL);
+    assert(prunedHits[0].detectedType == M2BotLogic::ScanValueType::Float32);
+
+    auto pctTrack = M2BotLogic::MakeAutoHpTrack(prunedHits[0]);
+    M2BotLogic::UpdateAutoHpTrackSample(pctTrack, 0u, 0.960f);
+    assert(pctTrack.decreaseCount == 1);
+    assert(M2BotLogic::IsTrackDroppedBelowInitial(pctTrack));
 }
 
 } // namespace

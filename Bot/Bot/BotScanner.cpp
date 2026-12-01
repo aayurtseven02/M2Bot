@@ -1251,6 +1251,14 @@ void GameAutomationEngine::StartNextScan() {
                    mode == M2BotLogic::ScanCompareMode::Increased) {
             m_scanner.encryptedScanMode = false;
         }
+        const size_t prevKeptCount = m_scanner.unknownPruneKeptCount;
+        for (auto& blk : m_scanner.unknownSnapshot) {
+            try {
+                blk.prevMask = blk.stableMask;
+            } catch (const std::bad_alloc&) {
+                blk.prevMask.clear();
+            }
+        }
         m_scanner.candidates.clear();
         m_scanner.unknownBlockIdx = 0;
         m_scanner.unknownBlockOffset = 0;
@@ -1258,7 +1266,7 @@ void GameAutomationEngine::StartNextScan() {
         m_scanner.unknownMaskOnlyPass = false;
         m_scanner.bytesScanned = 0;
         m_scanner.scanStepStartMs = GetTickCount64();
-        m_scanner.prevCandidateCount = m_scanner.unknownPruneKeptCount;
+        m_scanner.prevCandidateCount = prevKeptCount;
         m_scanner.totalBytesToScan = m_scanner.unknownSnapshotBytes;
         m_scanner.phase = ScannerState::ScanPhase::UnknownNext;
         m_scanner.scanning = true;
@@ -1281,6 +1289,11 @@ void GameAutomationEngine::StartNextScan() {
 
     m_wizard.ReleaseStepWatch();
     m_scanner.PushUndoSnapshot();
+    std::sort(m_scanner.candidates.begin(), m_scanner.candidates.end(),
+              [](const M2BotLogic::ScanCandidate& a, const M2BotLogic::ScanCandidate& b) {
+                  if (a.address != b.address) return a.address < b.address;
+                  return static_cast<int>(a.detectedType) < static_cast<int>(b.detectedType);
+              });
     m_scanner.prevCandidateCount = m_scanner.candidates.size();
     m_scanner.scanStepStartMs = GetTickCount64();
     m_scanner.nextCandidates.clear();
@@ -1645,7 +1658,25 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         return targetPageOk;
     };
 
+    auto deduplicateExactCandidates = [&]() {
+        if (m_scanner.candidates.size() <= 1u) {
+            return;
+        }
+        std::sort(m_scanner.candidates.begin(), m_scanner.candidates.end(),
+                  [](const M2BotLogic::ScanCandidate& a, const M2BotLogic::ScanCandidate& b) {
+                      if (a.address != b.address) return a.address < b.address;
+                      return static_cast<int>(a.detectedType) < static_cast<int>(b.detectedType);
+                  });
+        m_scanner.candidates.erase(
+            std::unique(m_scanner.candidates.begin(), m_scanner.candidates.end(),
+                        [](const M2BotLogic::ScanCandidate& a, const M2BotLogic::ScanCandidate& b) {
+                            return a.address == b.address && a.detectedType == b.detectedType;
+                        }),
+            m_scanner.candidates.end());
+    };
+
     auto beginAutoWatchFromExact = [&]() {
+        deduplicateExactCandidates();
         m_scanner.regions.clear();
         m_scanner.hasScannedOnce = true;
         m_wizard.diagTotalExactMatches = m_scanner.candidates.size();
@@ -1888,8 +1919,12 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 }
             }
 
-            m_scanner.regionOffset += advanced;
-            m_scanner.bytesScanned += advanced;
+            const size_t overlapBytes = (!alignedScan)
+                ? ((m_scanner.regionOffset + advanced < reg.size && advanced > 7u) ? 7u : 0u)
+                : ((m_scanner.regionOffset + advanced < reg.size && advanced > 4u) ? 4u : 0u);
+            const size_t stepAdvance = advanced - overlapBytes;
+            m_scanner.regionOffset += stepAdvance;
+            m_scanner.bytesScanned += stepAdvance;
 
             if (alignedScan && m_scanner.candidates.size() >= 1200000) {
                 // Yuksek heap'teki gercek oyuncuya ulasmak icin once hizasiz, sonra 16-bit fazlaligi buda
@@ -1922,6 +1957,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                     beginAutoWatchFromExact();
                     return;
                 }
+                deduplicateExactCandidates();
                 m_scanner.scanning = false;
                 m_scanner.phase = ScannerState::ScanPhase::Idle;
                 m_scanner.hasScannedOnce = true;
@@ -1960,6 +1996,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         m_scanner.scanning = false;
         m_scanner.phase = ScannerState::ScanPhase::Idle;
         m_scanner.regions.clear();
+        deduplicateExactCandidates();
         const int pendingWatchKind = m_wizard.autoStartStepWatchKind;
         m_wizard.autoStartStepWatchKind = -1;
         if (m_scanner.candidates.empty()) {
@@ -2394,36 +2431,66 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
         }
 
         if (pruneIdleOnly) {
-            m_scanner.lastNarrowEmpty = false;
-            char msg[192]{};
-            std::snprintf(
-                msg,
-                sizeof(msg),
-                "Oynaklar elendi! Sabit kalan slot: %zu. Şimdi hasar alıp 'Azaldı' veya şifreliyse 'Değişti' basın!",
-                m_scanner.unknownPruneKeptCount);
-            m_scanner.statusMessage = msg;
-            char logBuf[192]{};
-            std::snprintf(logBuf, sizeof(logBuf),
-                          "[BİLİNMEYEN AYNI BİTTİ] Süre=%llums | SabitSlot=%zu",
-                          static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs),
-                          m_scanner.unknownPruneKeptCount);
-            AddLog(logBuf);
+            if (m_scanner.unknownPruneKeptCount == 0) {
+                for (auto& blk : m_scanner.unknownSnapshot) {
+                    if (!blk.prevMask.empty()) {
+                        blk.stableMask = blk.prevMask;
+                    }
+                }
+                m_scanner.unknownPruneKeptCount = m_scanner.prevCandidateCount;
+                m_scanner.lastNarrowEmpty = true;
+                m_scanner.statusMessage =
+                    "Sabit kalan slot: 0! Önceki maske geri yüklendi — hareket/hasar yokken tekrar 'Aynı' veya 'Değişti' deneyin.";
+                AddLog("[BİLİNMEYEN AYNI BOŞ] Süre=" +
+                       std::to_string(static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs)) +
+                       "ms | 0 slot -> önceki stableMask geri yüklendi.");
+            } else {
+                m_scanner.lastNarrowEmpty = false;
+                char msg[192]{};
+                std::snprintf(
+                    msg,
+                    sizeof(msg),
+                    "Oynaklar elendi! Sabit kalan slot: %zu. Şimdi hasar alıp 'Azaldı' veya şifreliyse 'Değişti' basın!",
+                    m_scanner.unknownPruneKeptCount);
+                m_scanner.statusMessage = msg;
+                char logBuf[192]{};
+                std::snprintf(logBuf, sizeof(logBuf),
+                              "[BİLİNMEYEN AYNI BİTTİ] Süre=%llums | SabitSlot=%zu",
+                              static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs),
+                              m_scanner.unknownPruneKeptCount);
+                AddLog(logBuf);
+            }
         } else if (m_scanner.unknownMaskOnlyPass) {
             m_scanner.unknownMaskOnlyPass = false;
-            m_scanner.lastNarrowEmpty = (m_scanner.unknownPruneKeptCount == 0);
-            char msg[224]{};
-            std::snprintf(
-                msg,
-                sizeof(msg),
-                "Tam bellek maskesi güncellendi (kalan slot: %zu). Hasar almadan '1. Aynı' veya tekrar hasar alıp 'Azaldı / Değişti' basın!",
-                m_scanner.unknownPruneKeptCount);
-            m_scanner.statusMessage = msg;
-            char logBuf[192]{};
-            std::snprintf(logBuf, sizeof(logBuf),
-                          "[BİLİNMEYEN MASKE TAŞMA BİTTİ] Süre=%llums | KalanSlot=%zu",
-                          static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs),
-                          m_scanner.unknownPruneKeptCount);
-            AddLog(logBuf);
+            if (m_scanner.unknownPruneKeptCount == 0) {
+                for (auto& blk : m_scanner.unknownSnapshot) {
+                    if (!blk.prevMask.empty()) {
+                        blk.stableMask = blk.prevMask;
+                    }
+                }
+                m_scanner.unknownPruneKeptCount = m_scanner.prevCandidateCount;
+                m_scanner.lastNarrowEmpty = true;
+                m_scanner.statusMessage =
+                    "Tam bellek maskesi: 0 slot kaldı! Önceki maske geri yüklendi.";
+                AddLog("[BİLİNMEYEN MASKE TAŞMA BOŞ] Süre=" +
+                       std::to_string(static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs)) +
+                       "ms | 0 slot -> önceki stableMask geri yüklendi.");
+            } else {
+                m_scanner.lastNarrowEmpty = false;
+                char msg[224]{};
+                std::snprintf(
+                    msg,
+                    sizeof(msg),
+                    "Tam bellek maskesi güncellendi (kalan slot: %zu). Hasar almadan '1. Aynı' veya tekrar hasar alıp 'Azaldı / Değişti' basın!",
+                    m_scanner.unknownPruneKeptCount);
+                m_scanner.statusMessage = msg;
+                char logBuf[192]{};
+                std::snprintf(logBuf, sizeof(logBuf),
+                              "[BİLİNMEYEN MASKE TAŞMA BİTTİ] Süre=%llums | KalanSlot=%zu",
+                              static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs),
+                              m_scanner.unknownPruneKeptCount);
+                AddLog(logBuf);
+            }
         } else if (!m_scanner.candidates.empty()) {
             m_scanner.ReleaseUnknownSnapshot();
             m_scanner.lastNarrowEmpty = false;
@@ -2454,10 +2521,11 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 m_wizard.profCandidateCountSnapshot = 0;
             }
         } else {
+            m_scanner.unknownPruneKeptCount = m_scanner.prevCandidateCount;
             m_scanner.lastNarrowEmpty = true;
             m_scanner.statusMessage =
-                "Değişen sonuç: 0! (Sunucu canı şifreliyse 'Azaldı' yerine 'Değişti' deneyin!)";
-            AddLog("[BİLİNMEYEN FARK BİTTİ] Sonuç=0 (Süre=" +
+                "Değişen sonuç: 0! Önceki anlık görüntü korundu (şifreliyse 'Azaldı' yerine 'Değişti' deneyin!).";
+            AddLog("[BİLİNMEYEN FARK BİTTİ] Sonuç=0 -> anlık görüntü korundu (Süre=" +
                    std::to_string(static_cast<unsigned long long>(GetTickCount64() - m_scanner.scanStepStartMs)) + "ms)");
         }
         m_scanner.scanning = false;
@@ -2483,63 +2551,122 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                   m_scanner.autoHpMode,
                   m_scanner.targetU32)
             : m_scanner.floatTolerance;
-        while (m_scanner.candidateIdx < m_scanner.candidates.size()) {
-            const auto& prev = m_scanner.candidates[m_scanner.candidateIdx];
-            uint64_t raw8 = 0;
-            const size_t readBytes =
-                (prev.detectedType == M2BotLogic::ScanValueType::Float64 ||
-                 valType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
-            if (memory.ReadBytes(prev.address, &raw8, readBytes)) {
-                uint32_t newU32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
-                if (prev.detectedType == M2BotLogic::ScanValueType::UInt16 ||
-                    valType == M2BotLogic::ScanValueType::UInt16) {
-                    newU32 &= 0xFFFFu;
-                }
-                float newF32 = 0.0f;
-                std::memcpy(&newF32, &raw8, sizeof(newF32));
-                double newF64 = 0.0;
-                std::memcpy(&newF64, &raw8, sizeof(newF64));
+        auto getCandReadBytes = [&](const M2BotLogic::ScanCandidate& c) -> size_t {
+            if (c.detectedType == M2BotLogic::ScanValueType::Float64 ||
+                valType == M2BotLogic::ScanValueType::Float64) {
+                return 8u;
+            }
+            if (c.detectedType == M2BotLogic::ScanValueType::UInt16 ||
+                valType == M2BotLogic::ScanValueType::UInt16) {
+                return 2u;
+            }
+            return 4u;
+        };
+        auto evaluateOneCandidate = [&](const M2BotLogic::ScanCandidate& prev,
+                                        uint64_t raw8,
+                                        size_t readBytes) {
+            uint32_t newU32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
+            if (readBytes == 2u) {
+                newU32 &= 0xFFFFu;
+            }
+            float newF32 = 0.0f;
+            std::memcpy(&newF32, &raw8, sizeof(newF32));
+            double newF64 = 0.0;
+            std::memcpy(&newF64, &raw8, sizeof(newF64));
 
-                bool keepCandidate = false;
-                if (m_scanner.encryptedScanMode &&
-                    (cmpMode == M2BotLogic::ScanCompareMode::Changed ||
-                     cmpMode == M2BotLogic::ScanCompareMode::Unchanged)) {
-                    if (readBytes == 8u) {
-                        uint64_t prev64 = 0;
-                        std::memcpy(&prev64, &prev.rawDouble, sizeof(prev64));
-                        keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
-                            ? (raw8 != prev64)
-                            : (raw8 == prev64);
-                    } else if (prev.detectedType == M2BotLogic::ScanValueType::UInt16 ||
-                               valType == M2BotLogic::ScanValueType::UInt16) {
-                        const uint16_t prev16 = static_cast<uint16_t>(prev.rawUInt32 & 0xFFFFu);
-                        const uint16_t cur16 = static_cast<uint16_t>(newU32 & 0xFFFFu);
-                        keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
-                            ? (cur16 != prev16)
-                            : (cur16 == prev16);
-                    } else {
-                        keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
-                            ? (newU32 != prev.rawUInt32)
-                            : (newU32 == prev.rawUInt32);
-                    }
+            bool keepCandidate = false;
+            if (m_scanner.encryptedScanMode &&
+                (cmpMode == M2BotLogic::ScanCompareMode::Changed ||
+                 cmpMode == M2BotLogic::ScanCompareMode::Unchanged)) {
+                if (readBytes == 8u) {
+                    uint64_t prev64 = 0;
+                    std::memcpy(&prev64, &prev.rawDouble, sizeof(prev64));
+                    keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
+                        ? (raw8 != prev64)
+                        : (raw8 == prev64);
+                } else if (readBytes == 2u) {
+                    const uint16_t prev16 = static_cast<uint16_t>(prev.rawUInt32 & 0xFFFFu);
+                    const uint16_t cur16 = static_cast<uint16_t>(newU32 & 0xFFFFu);
+                    keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
+                        ? (cur16 != prev16)
+                        : (cur16 == prev16);
                 } else {
-                    keepCandidate = M2BotLogic::EvaluateScanCandidate(
-                        prev, valType, cmpMode, newU32, newF32,
-                        m_scanner.targetU32, m_scanner.targetF32, narrowTol,
-                        newF64, m_scanner.targetHasInt);
+                    keepCandidate = (cmpMode == M2BotLogic::ScanCompareMode::Changed)
+                        ? (newU32 != prev.rawUInt32)
+                        : (newU32 == prev.rawUInt32);
                 }
+            } else {
+                keepCandidate = M2BotLogic::EvaluateScanCandidate(
+                    prev, valType, cmpMode, newU32, newF32,
+                    m_scanner.targetU32, m_scanner.targetF32, narrowTol,
+                    newF64, m_scanner.targetHasInt);
+            }
 
-                if (keepCandidate) {
-                    M2BotLogic::ScanCandidate updated = prev;
-                    updated.rawUInt32 = newU32;
-                    updated.rawFloat = newF32;
-                    updated.rawDouble = newF64;
-                    m_scanner.nextCandidates.push_back(updated);
+            if (keepCandidate) {
+                M2BotLogic::ScanCandidate updated = prev;
+                updated.rawUInt32 = newU32;
+                updated.rawFloat = newF32;
+                updated.rawDouble = newF64;
+                m_scanner.nextCandidates.push_back(updated);
+            }
+        };
+
+        constexpr size_t kNarrowBatchBytes = 65536u;
+        while (m_scanner.candidateIdx < m_scanner.candidates.size()) {
+            const uint64_t batchStartAddr = m_scanner.candidates[m_scanner.candidateIdx].address;
+            size_t batchEndIdx = m_scanner.candidateIdx;
+            uint64_t batchEndAddr = batchStartAddr + getCandReadBytes(m_scanner.candidates[batchEndIdx]);
+            ++batchEndIdx;
+
+            while (batchEndIdx < m_scanner.candidates.size()) {
+                const auto& nxt = m_scanner.candidates[batchEndIdx];
+                if (nxt.address < batchStartAddr) {
+                    break;
+                }
+                const size_t nxtBytes = getCandReadBytes(nxt);
+                const uint64_t nxtEnd = nxt.address + nxtBytes;
+                if (nxtEnd - batchStartAddr > kNarrowBatchBytes) {
+                    break;
+                }
+                if (nxtEnd > batchEndAddr) {
+                    batchEndAddr = nxtEnd;
+                }
+                ++batchEndIdx;
+            }
+
+            const size_t batchSpan = static_cast<size_t>(batchEndAddr - batchStartAddr);
+            m_scanner.chunkBuffer.resize(batchSpan);
+            const bool batchOk = (batchSpan > 0) &&
+                memory.ReadBytes(batchStartAddr, m_scanner.chunkBuffer.data(), batchSpan);
+
+            if (batchOk) {
+                for (size_t i = m_scanner.candidateIdx; i < batchEndIdx; ++i) {
+                    const auto& prev = m_scanner.candidates[i];
+                    const size_t readBytes = getCandReadBytes(prev);
+                    const size_t relOff = static_cast<size_t>(prev.address - batchStartAddr);
+                    if (relOff + readBytes <= batchSpan) {
+                        uint64_t raw8 = 0;
+                        std::memcpy(&raw8, m_scanner.chunkBuffer.data() + relOff, readBytes);
+                        evaluateOneCandidate(prev, raw8, readBytes);
+                    }
+                }
+                m_scanner.candidateIdx = batchEndIdx;
+            } else {
+                while (m_scanner.candidateIdx < batchEndIdx) {
+                    const auto& prev = m_scanner.candidates[m_scanner.candidateIdx];
+                    const size_t readBytes = getCandReadBytes(prev);
+                    uint64_t raw8 = 0;
+                    if (memory.ReadBytes(prev.address, &raw8, readBytes)) {
+                        evaluateOneCandidate(prev, raw8, readBytes);
+                    }
+                    ++m_scanner.candidateIdx;
+                    if ((m_scanner.candidateIdx & 255) == 0 && (GetTickCount64() - startTick) >= 64ULL) {
+                        return;
+                    }
                 }
             }
 
-            ++m_scanner.candidateIdx;
-            if ((m_scanner.candidateIdx & 255) == 0 && (GetTickCount64() - startTick) >= 64ULL) {
+            if ((GetTickCount64() - startTick) >= 64ULL) {
                 return;
             }
         }

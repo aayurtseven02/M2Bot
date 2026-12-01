@@ -1170,8 +1170,11 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     }
                 });
 
-            m_ptrScanner.regionOffset += chunkLen;
-            m_ptrScanner.bytesScanned += chunkLen;
+            const size_t overlapBytes =
+                (ptrSize == 8u && m_ptrScanner.regionOffset + chunkLen < reg.size && chunkLen > 4u) ? 4u : 0u;
+            const size_t stepAdvance = chunkLen - overlapBytes;
+            m_ptrScanner.regionOffset += stepAdvance;
+            m_ptrScanner.bytesScanned += stepAdvance;
             if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
                 return;
             }
@@ -1382,8 +1385,11 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     }
                 });
 
-            m_ptrScanner.regionOffset += chunkLen;
-            m_ptrScanner.bytesScanned += chunkLen;
+            const size_t overlapBytes =
+                (ptrSize == 8u && m_ptrScanner.regionOffset + chunkLen < reg.size && chunkLen > 4u) ? 4u : 0u;
+            const size_t stepAdvance = chunkLen - overlapBytes;
+            m_ptrScanner.regionOffset += stepAdvance;
+            m_ptrScanner.bytesScanned += stepAdvance;
             if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
                 return;
             }
@@ -1470,8 +1476,11 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     }
                 });
 
-            m_ptrScanner.regionOffset += chunkLen;
-            m_ptrScanner.bytesScanned += chunkLen;
+            const size_t overlapBytes =
+                (ptrSize == 8u && m_ptrScanner.regionOffset + chunkLen < reg.size && chunkLen > 4u) ? 4u : 0u;
+            const size_t stepAdvance = chunkLen - overlapBytes;
+            m_ptrScanner.regionOffset += stepAdvance;
+            m_ptrScanner.bytesScanned += stepAdvance;
             if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
                 return;
             }
@@ -1563,8 +1572,11 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                     }
                 });
 
-            m_ptrScanner.regionOffset += chunkLen;
-            m_ptrScanner.bytesScanned += chunkLen;
+            const size_t overlapBytes =
+                (ptrSize == 8u && m_ptrScanner.regionOffset + chunkLen < reg.size && chunkLen > 4u) ? 4u : 0u;
+            const size_t stepAdvance = chunkLen - overlapBytes;
+            m_ptrScanner.regionOffset += stepAdvance;
+            m_ptrScanner.bytesScanned += stepAdvance;
             if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
                 return;
             }
@@ -1641,8 +1653,11 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 m_ptrScanner.results.push_back(std::move(cand));
             });
 
-        m_ptrScanner.regionOffset += chunkLen;
-        m_ptrScanner.bytesScanned += chunkLen;
+        const size_t overlapBytes =
+            (ptrSize == 8u && m_ptrScanner.regionOffset + chunkLen < reg.size && chunkLen > 4u) ? 4u : 0u;
+        const size_t stepAdvance = chunkLen - overlapBytes;
+        m_ptrScanner.regionOffset += stepAdvance;
+        m_ptrScanner.bytesScanned += stepAdvance;
         if ((GetTickCount64() - startTick) >= kFrameBudgetMs) {
             return;
         }
@@ -2116,8 +2131,11 @@ void GameAutomationEngine::StepCoordPairScan(const MemoryManager& memory, uint64
                 }
             }
 
-            m_coordScan.regionOffset += chunkLen;
-            m_coordScan.bytesScanned += chunkLen;
+            const size_t overlapBytes =
+                (m_coordScan.regionOffset + chunkLen < reg.size && chunkLen > 8u) ? 8u : 0u;
+            const size_t stepAdvance = chunkLen - overlapBytes;
+            m_coordScan.regionOffset += stepAdvance;
+            m_coordScan.bytesScanned += stepAdvance;
 
             if (m_coordScan.candidates.size() >= CoordScanState::kMaxCoordCandidates) {
                 break;
@@ -2127,6 +2145,18 @@ void GameAutomationEngine::StepCoordPairScan(const MemoryManager& memory, uint64
             }
         }
 
+        if (m_coordScan.candidates.size() > 1u) {
+            std::sort(m_coordScan.candidates.begin(), m_coordScan.candidates.end(),
+                      [](const M2BotLogic::CoordPairCandidate& a, const M2BotLogic::CoordPairCandidate& b) {
+                          return a.address < b.address;
+                      });
+            m_coordScan.candidates.erase(
+                std::unique(m_coordScan.candidates.begin(), m_coordScan.candidates.end(),
+                            [](const M2BotLogic::CoordPairCandidate& a, const M2BotLogic::CoordPairCandidate& b) {
+                                return a.address == b.address;
+                            }),
+                m_coordScan.candidates.end());
+        }
         m_coordScan.scanning = false;
         m_coordScan.phase = CoordScanState::Phase::Idle;
         m_coordScan.regions.clear();
@@ -2405,11 +2435,16 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
                     break;
                 }
             } else if (checkEntityHp &&
-                       px > 100.0f && py > 100.0f &&
-                       M2BotLogic::IsValidCoordinate(ex, ey) &&
-                       M2BotLogic::Distance2D(px, py, ex, ey) <= 20000.0f) {
-                ++coordNearPlayerCount;
-                lastValidPtr = entPtr;
+                       std::abs(px) > 100.0f && std::abs(py) > 100.0f &&
+                       M2BotLogic::IsValidCoordinate(ex, ey)) {
+                const float d = M2BotLogic::Distance2D(px, py, ex, ey);
+                if (d <= 20000.0f) {
+                    ++coordNearPlayerCount;
+                    lastValidPtr = entPtr;
+                    if (d < minDist) {
+                        minDist = d;
+                    }
+                }
             }
         }
 
@@ -2417,7 +2452,7 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
             outCand.listAddress = listPtr;
             outCand.containsPlayer = foundPlayer;
             outCand.validEntityCount = std::max(validCount, coordNearPlayerCount);
-            outCand.nearestEntityDist = (validCount > 0) ? minDist : 0.0f;
+            outCand.nearestEntityDist = (validCount > 0 || coordNearPlayerCount > 0) ? minDist : 0.0f;
             return true;
         }
         return false;

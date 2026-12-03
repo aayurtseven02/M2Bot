@@ -77,6 +77,7 @@ struct BotSettings {
     bool excludeMetinFromPull = true;
     bool aoeMultiTarget = false;
     bool moveToPriorityTarget = true;
+    bool safeAntiKickMode = true;
     TargetPriority targetPriority = TargetPriority::MetinAndBossFirst;
 
     // Pot bitince guvenli durdurma
@@ -129,6 +130,7 @@ struct BotSettings {
     uint32_t attackCooldownMs = 150;
     uint32_t pickupCooldownMs = 250;
     uint32_t pullIntervalMs = 100;
+    uint32_t approachIntervalMs = 240;
     uint32_t scanIntervalMs = 40;
 
     int potKeyIndex = 0;
@@ -407,6 +409,53 @@ inline bool ComputeApproachStep(float playerX, float playerY,
     outNextX = playerX + (targetX - playerX) * ratio;
     outNextY = playerY + (targetY - playerY) * ratio;
     return IsValidCoordinate(outNextX, outNextY);
+}
+
+inline float EffectiveApproachStep(const BotSettings& s) noexcept {
+    const float raw = std::clamp(s.teleportStepSize, 50.0f, 2000.0f);
+    return s.safeAntiKickMode ? std::min(raw, 140.0f) : raw;
+}
+
+inline uint32_t EffectiveApproachIntervalMs(const BotSettings& s) noexcept {
+    const uint32_t raw = std::clamp<uint32_t>(s.approachIntervalMs, 80u, 2000u);
+    return s.safeAntiKickMode ? std::max<uint32_t>(raw, 240u) : raw;
+}
+
+inline float EffectiveMeleeApproachRange(const BotSettings& s) noexcept {
+    return s.safeAntiKickMode ? std::max(s.meleeApproachRange, 95.0f) : s.meleeApproachRange;
+}
+
+inline float EffectivePullDistance(const BotSettings& s) noexcept {
+    return s.safeAntiKickMode ? std::min(s.pullDistance, 1400.0f) : s.pullDistance;
+}
+
+inline uint32_t EffectivePullIntervalMs(const BotSettings& s) noexcept {
+    return s.safeAntiKickMode ? std::max<uint32_t>(s.pullIntervalMs, 550u) : s.pullIntervalMs;
+}
+
+inline int EffectiveMaxPullPerTick(const BotSettings& s) noexcept {
+    const int raw = std::max(1, s.maxPullPerTick);
+    return s.safeAntiKickMode ? std::min(raw, 8) : raw;
+}
+
+inline float EffectivePullStepSize(const BotSettings& s) noexcept {
+    return s.safeAntiKickMode ? 260.0f : 100000.0f;
+}
+
+inline uint32_t EffectiveAttackCooldownMs(const BotSettings& s) noexcept {
+    const uint32_t base = s.attackSpeedBoost
+        ? std::max<uint32_t>(25u, s.attackCooldownMs / 2u)
+        : s.attackCooldownMs;
+    return s.safeAntiKickMode ? std::max<uint32_t>(base, 110u) : base;
+}
+
+inline float EffectiveSweepRadius(const BotSettings& s) noexcept {
+    const float raw = std::clamp(s.pickupSweepRadius, 250.0f, 2500.0f);
+    return s.safeAntiKickMode ? std::min(raw, 320.0f) : raw;
+}
+
+inline uint64_t EffectiveSweepStepDelayMs(const BotSettings& s) noexcept {
+    return s.safeAntiKickMode ? 240ULL : 75ULL;
 }
 
 inline bool ShouldTriggerAutoPot(const BotSettings& settings, const BotTelemetry& telemetry) noexcept {
@@ -3445,6 +3494,7 @@ inline bool SaveBotSettingsIni(const std::string& filePath,
         << "ExcludeMetinFromPull=" << (settings.excludeMetinFromPull ? 1 : 0) << "\n"
         << "AoeMultiTarget=" << (settings.aoeMultiTarget ? 1 : 0) << "\n"
         << "MoveToPriorityTarget=" << (settings.moveToPriorityTarget ? 1 : 0) << "\n"
+        << "SafeAntiKickMode=" << (settings.safeAntiKickMode ? 1 : 0) << "\n"
         << "TargetPriority=" << static_cast<int>(settings.targetPriority) << "\n"
         << "StopAttackWhenOutOfPots=" << (settings.stopAttackWhenOutOfPots ? 1 : 0) << "\n"
         << "MaxPotRetriesWithoutHeal=" << std::clamp(settings.maxPotRetriesWithoutHeal, 1, 50) << "\n"
@@ -3481,6 +3531,7 @@ inline bool SaveBotSettingsIni(const std::string& filePath,
         << "AttackCooldownMs=" << std::clamp<uint32_t>(settings.attackCooldownMs, 25u, 5000u) << "\n"
         << "PickupCooldownMs=" << std::clamp<uint32_t>(settings.pickupCooldownMs, 50u, 5000u) << "\n"
         << "PullIntervalMs=" << std::clamp<uint32_t>(settings.pullIntervalMs, 20u, 5000u) << "\n"
+        << "ApproachIntervalMs=" << std::clamp<uint32_t>(settings.approachIntervalMs, 80u, 2000u) << "\n"
         << "PotKeyIndex=" << std::clamp(settings.potKeyIndex, 0, 7) << "\n"
         << "ManaPotKeyIndex=" << std::clamp(settings.manaPotKeyIndex, 0, 7) << "\n"
         << "AttackKeyIndex=" << std::clamp(settings.attackKeyIndex, 0, 4) << "\n"
@@ -3583,6 +3634,7 @@ inline bool LoadBotSettingsIni(const std::string& filePath,
         else if (key == "ExcludeMetinFromPull") { loaded.excludeMetinFromPull = parseBool(val); }
         else if (key == "AoeMultiTarget") { loaded.aoeMultiTarget = parseBool(val); }
         else if (key == "MoveToPriorityTarget") { loaded.moveToPriorityTarget = parseBool(val); }
+        else if (key == "SafeAntiKickMode") { loaded.safeAntiKickMode = parseBool(val); }
         else if (key == "TargetPriority" && parseInt(val, iv)) { loaded.targetPriority = static_cast<TargetPriority>(std::clamp(iv, 0, 3)); }
         else if (key == "StopAttackWhenOutOfPots") { loaded.stopAttackWhenOutOfPots = parseBool(val); }
         else if (key == "MaxPotRetriesWithoutHeal" && parseInt(val, iv)) { loaded.maxPotRetriesWithoutHeal = std::clamp(iv, 1, 50); }
@@ -3619,6 +3671,7 @@ inline bool LoadBotSettingsIni(const std::string& filePath,
         else if (key == "AttackCooldownMs" && parseInt(val, iv)) { loaded.attackCooldownMs = static_cast<uint32_t>(std::clamp(iv, 25, 5000)); }
         else if (key == "PickupCooldownMs" && parseInt(val, iv)) { loaded.pickupCooldownMs = static_cast<uint32_t>(std::clamp(iv, 50, 5000)); }
         else if (key == "PullIntervalMs" && parseInt(val, iv)) { loaded.pullIntervalMs = static_cast<uint32_t>(std::clamp(iv, 20, 5000)); }
+        else if (key == "ApproachIntervalMs" && parseInt(val, iv)) { loaded.approachIntervalMs = static_cast<uint32_t>(std::clamp(iv, 80, 2000)); }
         else if (key == "PotKeyIndex" && parseInt(val, iv)) { loaded.potKeyIndex = std::clamp(iv, 0, 7); }
         else if (key == "ManaPotKeyIndex" && parseInt(val, iv)) { loaded.manaPotKeyIndex = std::clamp(iv, 0, 7); }
         else if (key == "AttackKeyIndex" && parseInt(val, iv)) { loaded.attackKeyIndex = std::clamp(iv, 0, 4); }

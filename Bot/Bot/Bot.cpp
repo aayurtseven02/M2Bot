@@ -1473,8 +1473,10 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
             const float dx = posX - m_walkBoostPrevX;
             const float dy = posY - m_walkBoostPrevY;
             const float d = std::hypot(dx, dy);
-            if (d >= 12.0f && d <= 180.0f && m_walkBoostTimer.TryConsume(nowMs, 110)) {
-                const float stepDist = std::clamp(m_walkBoostStep, 80.0f, 800.0f);
+            const uint32_t wbDelay = m_settings.safeAntiKickMode ? 220u : 110u;
+            const float wbMaxStep = m_settings.safeAntiKickMode ? 150.0f : 800.0f;
+            if (d >= 12.0f && d <= 180.0f && m_walkBoostTimer.TryConsume(nowMs, wbDelay)) {
+                const float stepDist = std::clamp(m_walkBoostStep, 80.0f, wbMaxStep);
                 const float nx = posX + (dx / d) * stepDist;
                 const float ny = posY + (dy / d) * stepDist;
                 if (M2BotLogic::IsValidCoordinate(nx, ny) &&
@@ -1787,17 +1789,18 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
             m_currentTargetSinceMs = 0;
         }
 
-        // Hedefe hizli isinlanma adimiyla yaklas
+        // Hedefe hizli isinlanma adimiyla yaklas (Anti-Kick guvenli adim ve zamanlama destekli)
+        const uint32_t approachCd = M2BotLogic::EffectiveApproachIntervalMs(m_settings);
         if (m_settings.autoFarm && (m_settings.moveToPriorityTarget || !m_settings.mobPull) &&
             !m_telemetry.combatPaused && !m_telemetry.isDead && !m_telemetry.outOfPots &&
-            memory.HasWriteAccess() && m_approachTimer.TryConsume(nowMs, 120)) {
+            memory.HasWriteAccess() && m_approachTimer.TryConsume(nowMs, approachCd)) {
             float nextX = 0.0f;
             float nextY = 0.0f;
             if (M2BotLogic::ComputeApproachStep(
                     m_telemetry.posX, m_telemetry.posY,
                     primary.posX, primary.posY,
-                    m_settings.meleeApproachRange,
-                    m_settings.teleportStepSize,
+                    M2BotLogic::EffectiveMeleeApproachRange(m_settings),
+                    M2BotLogic::EffectiveApproachStep(m_settings),
                     nextX, nextY)) {
                 if (memory.WriteMemory<float>(selfEntityBase + m_offsets.offPosX, nextX) &&
                     memory.WriteMemory<float>(selfEntityBase + m_offsets.offPosY, nextY)) {
@@ -1808,20 +1811,23 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
         }
     }
 
-    // Toplu Cekme / Demet Yap (Alan icine toplama)
+    // Toplu Cekme / Demet Yap (Alan icine toplama - Anti-Kick kademeli cekim ve mesafe korumali)
+    const uint32_t pullCd = M2BotLogic::EffectivePullIntervalMs(m_settings);
     if (!m_telemetry.nearbyEntities.empty() &&
         m_settings.mobPull && !m_telemetry.combatPaused && !m_telemetry.isDead && !m_telemetry.outOfPots &&
-        memory.HasWriteAccess() && m_pullTimer.TryConsume(nowMs, m_settings.pullIntervalMs)) {
+        memory.HasWriteAccess() && m_pullTimer.TryConsume(nowMs, pullCd)) {
         float targetX = 0.0f;
         float targetY = 0.0f;
         M2BotLogic::ComputeMagnetTarget(
             m_telemetry.posX, m_telemetry.posY, m_settings.pullOffsetX, m_settings.pullOffsetY, targetX, targetY);
 
         if (M2BotLogic::IsValidCoordinate(targetX, targetY)) {
-            const int pullLimit = std::max(1, m_settings.maxPullPerTick);
+            const float effPullDist = M2BotLogic::EffectivePullDistance(m_settings);
+            const int pullLimit = M2BotLogic::EffectiveMaxPullPerTick(m_settings);
+            const float pullStep = M2BotLogic::EffectivePullStepSize(m_settings);
             for (size_t i = 0; i < m_telemetry.nearbyEntities.size() && m_telemetry.pulledCount < pullLimit; ++i) {
                 auto& ent = m_telemetry.nearbyEntities[i];
-                if (ent.distance > m_settings.pullDistance) {
+                if (ent.distance > effPullDist) {
                     continue;
                 }
                 if (!M2BotLogic::IsEntityCategoryEnabled(m_settings, ent.category)) {
@@ -1830,8 +1836,19 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
                 if (m_settings.excludeMetinFromPull && ent.category == M2BotLogic::EntityCategory::Metin) {
                     continue;
                 }
-                if (memory.WriteMemory<float>(ent.address + m_offsets.EffectiveEntityOffPosX(), targetX) &&
-                    memory.WriteMemory<float>(ent.address + m_offsets.EffectiveEntityOffPosY(), targetY)) {
+                const float distToDemet = M2BotLogic::Distance2D(ent.posX, ent.posY, targetX, targetY);
+                if (distToDemet <= 90.0f) {
+                    continue;
+                }
+                float writeX = targetX;
+                float writeY = targetY;
+                if (m_settings.safeAntiKickMode && distToDemet > pullStep) {
+                    if (!M2BotLogic::ComputeApproachStep(ent.posX, ent.posY, targetX, targetY, 20.0f, pullStep, writeX, writeY)) {
+                        continue;
+                    }
+                }
+                if (memory.WriteMemory<float>(ent.address + m_offsets.EffectiveEntityOffPosX(), writeX) &&
+                    memory.WriteMemory<float>(ent.address + m_offsets.EffectiveEntityOffPosY(), writeY)) {
                     ent.pulledThisTick = true;
                     ++m_telemetry.pulledCount;
                 }
@@ -2161,9 +2178,7 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
     }
 
     // 3. Oto Saldiri & Alan Ici Coklu Hedef Vurusu (AoE Sweep)
-    const uint32_t effectiveAttackCd = m_settings.attackSpeedBoost
-        ? std::max<uint32_t>(25u, m_settings.attackCooldownMs / 2u)
-        : m_settings.attackCooldownMs;
+    const uint32_t effectiveAttackCd = M2BotLogic::EffectiveAttackCooldownMs(m_settings);
 
     if (M2BotLogic::ShouldTriggerAutoAttack(m_settings, m_telemetry) &&
         m_attackTimer.Ready(nowMs, effectiveAttackCd)) {
@@ -2229,7 +2244,7 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
                     ? (m_pickupAltToggle ? static_cast<uint16_t>(VK_OEM_3) : static_cast<uint16_t>('Z'))
                     : rawPickupVk;
                 if (m_pickupSweep.stepIdx < 8) {
-                    const float r = std::clamp(m_settings.pickupSweepRadius, 250.0f, 2500.0f);
+                    const float r = M2BotLogic::EffectiveSweepRadius(m_settings);
                     const float angle = static_cast<float>(m_pickupSweep.stepIdx) * 0.78539816f;
                     const float tx = m_pickupSweep.homeX + std::cos(angle) * r;
                     const float ty = m_pickupSweep.homeY + std::sin(angle) * r;
@@ -2242,7 +2257,7 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
                         m_pickupAltToggle = !m_pickupAltToggle;
                     }
                     ++m_pickupSweep.stepIdx;
-                    m_pickupSweep.nextStepAtMs = nowMs + 75ULL;
+                    m_pickupSweep.nextStepAtMs = nowMs + M2BotLogic::EffectiveSweepStepDelayMs(m_settings);
                 } else {
                     if (M2BotLogic::IsValidCoordinate(m_pickupSweep.homeX, m_pickupSweep.homeY)) {
                         memory.WriteMemory<float>(coordBase + m_offsets.offPosX, m_pickupSweep.homeX);
@@ -3490,19 +3505,31 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
                 m_settings.targetMetins = true;
                 m_settings.targetBosses = true;
                 m_settings.attackWithoutTarget = false;
-                m_settings.meleeApproachRange = 25.0f;
-                if (m_settings.teleportStepSize < 500.0f) {
-                    m_settings.teleportStepSize = 600.0f;
-                }
-                // Oyundan atma (anti-cheat) korumasi: guvenli cekme limitleri
-                if (m_settings.pullIntervalMs < 350u) {
-                    m_settings.pullIntervalMs = 350u;
-                }
-                if (m_settings.maxPullPerTick > 16) {
-                    m_settings.maxPullPerTick = 16;
-                }
-                if (m_settings.pullDistance > 3500.0f) {
-                    m_settings.pullDistance = 3500.0f;
+                if (m_settings.safeAntiKickMode) {
+                    // Anti-Kick guvenli kasma profili: sunucu hiz/senkron limitlerini asmaz
+                    m_settings.meleeApproachRange = 110.0f;
+                    m_settings.teleportStepSize = 135.0f;
+                    m_settings.approachIntervalMs = 250u;
+                    m_settings.pullIntervalMs = 550u;
+                    m_settings.maxPullPerTick = 8;
+                    m_settings.pullDistance = 1350.0f;
+                } else {
+                    m_settings.meleeApproachRange = 60.0f;
+                    if (m_settings.teleportStepSize < 400.0f) {
+                        m_settings.teleportStepSize = 500.0f;
+                    }
+                    if (m_settings.approachIntervalMs < 120u) {
+                        m_settings.approachIntervalMs = 120u;
+                    }
+                    if (m_settings.pullIntervalMs < 350u) {
+                        m_settings.pullIntervalMs = 350u;
+                    }
+                    if (m_settings.maxPullPerTick > 16) {
+                        m_settings.maxPullPerTick = 16;
+                    }
+                    if (m_settings.pullDistance > 3500.0f) {
+                        m_settings.pullDistance = 3500.0f;
+                    }
                 }
             };
 
@@ -3598,6 +3625,15 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
                 }
                 ImGui::PopStyleColor(2);
             }
+            if (ImGui::Checkbox("Güvenli Mod (Anti-Kick / Atma Koruması)##SafeAntiKick", &m_settings.safeAntiKickMode)) {
+                AddLog(m_settings.safeAntiKickMode
+                           ? "[Anti-Kick] Güvenli Mod aktif (Adım<=140 / 240ms, Kademeli Çekme<=8 mob / 550ms)."
+                           : "[Anti-Kick] Güvenli Mod kapatıldı (Turbo mod — hızlı sunucular için).");
+            }
+            if (m_settings.safeAntiKickMode) {
+                ImGui::TextColored(ImVec4(0.38f, 0.90f, 0.58f, 1.0f),
+                                   "Limitler: Adım<=140/240ms | Çekme<=1400m, 8 mob/550ms");
+            }
             if (ImGui::Checkbox("Hızlı Gezme (Yürürken Kısa Işınlanma)##WalkBoostChk", &m_walkBoostEnabled)) {
                 m_walkBoostHasPrev = false;
                 AddLog(m_walkBoostEnabled ? "[Hızlı Gezme] Aktif — yürürken ileri doğru kısa ışınlanma yapar."
@@ -3653,7 +3689,11 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
             if (m_settings.moveToPriorityTarget) {
                 ImGui::Indent();
                 ImGui::SliderFloat("Durma Mesafesi", &m_settings.meleeApproachRange, 80.0f, 400.0f, "%.0f");
-                ImGui::SliderFloat("Adım Boyu", &m_settings.teleportStepSize, 100.0f, 1000.0f, "%.0f");
+                ImGui::SliderFloat("Adım Boyu", &m_settings.teleportStepSize, 80.0f, 1000.0f, "%.0f");
+                int appMs = static_cast<int>(m_settings.approachIntervalMs);
+                if (ImGui::SliderInt("Adım Aralığı (ms)", &appMs, 80, 1000)) {
+                    m_settings.approachIntervalMs = static_cast<uint32_t>(appMs);
+                }
                 ImGui::Unindent();
             }
 

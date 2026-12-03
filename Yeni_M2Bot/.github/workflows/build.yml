@@ -9,15 +9,6 @@ permissions:
   contents: write
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run C++20 logic unit tests
-        run: |
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I Bot/Bot tests/test_bot_logic.cpp -o /tmp/test_bot_logic
-          /tmp/test_bot_logic
-
   build:
     runs-on: windows-2022
     strategy:
@@ -26,6 +17,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
+      - name: Run unit tests (x64)
+        if: matrix.platform == 'x64'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VS_PATH=%%i
+          call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++20 /EHsc /W3 /utf-8 /I Bot\Bot tests\test_bot_logic.cpp /Fe:tests\test_bot_logic.exe /Fo:tests\test_bot_logic.obj
+          tests\test_bot_logic.exe
       - name: Build Bot.exe (${{ matrix.platform }})
         run: msbuild Bot\Bot\Bot.vcxproj /p:Configuration=Release /p:Platform=${{ matrix.platform }} /p:PlatformToolset=v143
       - uses: actions/upload-artifact@v4
@@ -34,7 +33,7 @@ jobs:
           path: Bot/Bot/bin/${{ matrix.platform }}/Release/Bot.exe
 
   package:
-    needs: [build, test]
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +47,7 @@ jobs:
         with:
           name: M2Bot-x64
           path: _artifacts/x64
-      - name: Create full M2Bot.zip and update main
+      - name: Create full M2Bot.zip package
         run: |
           mkdir -p /tmp/pkg/M2Bot
           git archive --format=tar HEAD | tar -x -C /tmp/pkg/M2Bot
@@ -60,13 +59,6 @@ jobs:
           cp Bot/Bot/offsets.example.ini /tmp/pkg/M2Bot/bin/x64/
           rm -rf _artifacts
           (cd /tmp/pkg && zip -r -9 "$GITHUB_WORKSPACE/M2Bot.zip" M2Bot)
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add M2Bot.zip
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update M2Bot.zip with x86 & x64 Bot.exe [skip ci]"
-            git push
-          fi
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

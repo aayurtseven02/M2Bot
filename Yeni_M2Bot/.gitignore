@@ -40,5 +40,6 @@ Win32/
 # Runtime generated files
 imgui.ini
 offsets.ini
+settings.ini
 profiles/
 test_bot_logic

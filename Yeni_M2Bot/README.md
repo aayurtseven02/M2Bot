@@ -1,9 +1,34 @@
 # M2Bot — Kapsamlı External C++20 Otomasyon, Bellek Tarayıcı ve DirectX 11 Overlay
 
+![Version](https://img.shields.io/badge/Version-v2.6.0-cyan)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20(x86%20%2F%20x64)-blue)
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20-orange)
 ![Graphics](https://img.shields.io/badge/Overlay-DirectX%2011%20%2B%20ImGui%201.93-green)
 ![Architecture](https://img.shields.io/badge/Mode-External%20Memory-red)
+
+> **v2.6.0 Güncellemesi:** **Bölgesel Alan Toplama (Çevre Süpürme)** eklendi — toplu çekme sırasında belirlenen yarıçaptaki (`250–2500`) 8 noktayı dolaşıp uzakta kalan tüm yang ve itemleri toplar ve merkeze geri döner.
+>
+> **v2.5.1 Güncellemesi:** `Harita & Işınlan` sekmesine 20 bölge profili ve 18 gerçek Metin2 harita görseli (1./2. Köyler, Ork Vadisi, Çöl, Sohan, Doyyumhwan, Hwang Tapınağı, Yılan Vadisi, Devler Diyarı, Jungrang, Hayalet/Kızıl Orman, Sürgün 1-2) entegre edildi.
+>
+> **v2.5.0 Güncellemesi:** Adım 4 (`[LP-Flat]`) için 2 seviyeli kalıcı pointer çözümleyici (`rva=0x0` canlı varlık listeleri için) ve `Harita & Işınlan` sekmesine gerçek harita görseli (`maps\<harita>.png` / `.jpg`, DirectX 11 + WIC) yükleme desteği eklendi.
+>
+> **v2.4.1 Güncellemesi:** Radar tarama havuzu genişletildi (`65536` slot / `4096` aday), radar tablosu `200` varlığa çıkarıldı, canlı `Canavar / Metin / Boss` sayaçları ile `OffType` uyarısı eklendi ve `/W4` sıfır uyarıya geri getirildi.
+>
+> **v2.4.0 Güncellemesi:** Işınlanma `Radar` sekmesinden ayrılıp ayrı **`Harita & Işınlan`** sekmesine taşındı — 15 Metin2 harita profili, tam harita koordinat ızgarası, canlı karakter/varlık işareti ve harita üzerinde tıklanan noktaya anında ışınlanma eklendi.
+>
+> **v2.3.2 Güncellemesi:** Oto Kasma hedefe yaklaşma ve menzil içi saldırı düzeltmesi — artık `Oto Kasma` açıldığında radardaki hedefe otomatik adım adım gidiyor ve hedef yakın menzile girmeden boşa saldırı yapmıyor.
+>
+> **v2.3.1 Güncellemesi:** A'dan Z'ye kod denetimi düzeltmeleri — `/W4` sıfır uyarı temizliği, hız/wallhack kaydı sonrası kalıcı yeşil bildirim şeridi, Adım 3 (X/Y) tablo üstü hızlı onay & kaydet çubuğu, hedef kopmasında bellek anlık görüntüsü temizliği ve güncel `offsets.example.ini`.
+>
+> **v2.3.0 Güncellemesi:** Tek tuşla Hareket Hızı (`F8` aç/kapat, `Num*` / `Num/` artır/azalt, `Float32`/`UInt32`/`UInt16` desteği + 2 adımlı hızlı ofset bulucu) eklendi.
+>
+> **v2.2.0 Güncellemesi:** Tek tuşla Vuruş Hızı (`F6`, hız artır/azalt `Num+`/`Num-`, `Float32`/`UInt32`/`UInt16` desteği + 2 adımlı hızlı ofset bulucu) ve tek tuşla Wallhack (`F7` + hızlı ofset ayarlayıcı) eklendi.
+>
+> **v2.1.2 Güncellemesi:** Adım 3 (Harita Konumu X/Y) aday tablosuna satır içi `Işınla +100` canlı test butonu eklendi.
+>
+> **v2.1.1 Güncellemesi:** Hızlı HP + SP Bulucu `Kaydet & Kapat` akışı, başarıyla kaydedildi bildirimi, arama kutusunun otomatik daraltılması/yeniden açılması ve sihirbaz aşama (`wizardStage`) senkronizasyonu düzeltildi.
+>
+> **v2.1.0 Güncellemesi:** Windows PE sürüm kaynağı (`Version.h` / `Bot.rc`), `MpValueType` ayrı SP veri tipi desteği, doğrudan ASCII HP/SP (`offHP == 0` / `offMP == 0`), otomatik `EntityList` mod/stride/koordinat ofset kilitleme, `Ofsetler & Ayarlar` gelişmiş modül/liste düzenleyicisi, kayıpsız `UnknownNext` geri alma, taşma güvenlikleri ve UTF-8 tanı raporu kaydı eklendi.
 
 **M2Bot**, Metin2 istemcisi (`metin2client.bin` veya özel süreç adı) için **DLL enjeksiyonu olmadan (External)** geliştirilmiş C++20 tabanlı bir otomasyon, dahili bellek tarayıcı ve DirectX 11 + Dear ImGui kontrol paneli / şeffaf oyun içi overlay uygulamasıdır.
 
@@ -50,15 +75,10 @@ M2Bot/
 │   └── test_bot_logic.cpp      # Saf C++20 otomasyon, scanner, profil ve INI birim testleri
 └── Bot/Bot/
     ├── Bot.slnx                # Visual Studio çözümü (Win32 x86 & x64)
-    ├── Bot.vcxproj             # MSBuild ayarları (C++20, /utf-8, NOMINMAX, Win32 /LARGEADDRESSAWARE)
-    ├── Main.cpp                # Win32/DX11 döngüsü, Cyberpunk Neon 3D tema/arka plan, Panel/Overlay modu, INSERT/F10
-    ├── Bot.h / BotInternal.h   # Motor sınıfı, tarayıcı durumları ve modüller arası ortak yardımcılar
-    ├── BotEngine.cpp           # Otomasyon döngüsü, telemetri, bellek modları, tuş kuyruğu, settings.ini/offsets.ini
-    ├── BotScanner.cpp          # Değer, Bilinmeyen İlk (768 MB x86 / 1536 MB x64), Canlı İzleme ve Oto HP/SP tarama
-    ├── BotPointerAndEntity.cpp # 1–5 seviye Pointer Zinciri tarayıcı, Ayrı X/Y, EntityList bulucu, Yapı İnceleyici
-    ├── BotUiMain.cpp           # Kontrol, 3D Hologram Radar, Ofsetler & Ayarlar ve Günlük sekmeleri
-    ├── BotUiScanner.cpp        # Kolay Sihirbaz (4 adım + tak-çıkar rehberi), Gelişmiş Tarayıcı & Yapı İnceleyici UI
-    ├── BotLogic.h              # Windows bağımsız saf C++20 mantık, durum makineleri, 3D radar matematiği ve settings.ini
+    ├── Bot.vcxproj             # MSBuild ayarları (C++20, /utf-8, NOMINMAX, bin/ ve obj/ yolları)
+    ├── Main.cpp                # Win32/DX11 döngüsü, Panel/Overlay modu, INSERT/F10 kısayolları
+    ├── Bot.h / Bot.cpp         # Otomasyon motoru, 5 sekmeli ImGui arayüzü, Scanner & Makrolar
+    ├── BotLogic.h              # Windows bağımsız saf C++20 mantık, durum makineleri ve matematik
     ├── Memory.h                # External RPM/WPM, x86/x64 algılama, PE parmak izi, VirtualQueryEx
     ├── Offsets.h               # OffsetConfig, hex/zincir ayrıştırıcı, UTF-8 INI ve profil yolları
     ├── offsets.example.ini     # Bot.exe yanına "offsets.ini" olarak kopyalanacak örnek şablon
@@ -76,7 +96,7 @@ M2Bot/
   * `profiles/<surec>_<timestamp>_<size>.ini` dosyası mevcutsa bağlantı anında ofsetleri **otomatik yükler**.
 * **Sıfır Bilgiyle Adım Adım Ofset Bulma Aracı (`Tarayıcı` Sekmesi):**
   * **Kolay Sihirbaz (`Kolay Sihirbaz` alt sekmesi):** Hiç bellek veya tersine mühendislik bilgisi olmayan kullanıcılar için 4 adımlı rehberli akış: *(1)* Varsayılan **Oto (Hepsi)** (`UInt16` / `UInt32` / `Float32` / `Float64`, hizasız 1-bayt adımlı tarama) + tek tık **"Otomatik HP + LocalPlayer Bul"** (`HpValueType` otomatik kaydedilir), yanlış filtreleme sonrası anında geri dönmek için **`Geri Al`** ve şifreli/ölçekli sunucu canı için **`Bilinmeyen İlk → Değişti`** akışı → *(2)* **3-seviyeli otomatik Pointer Zinciri Tarayıcı** (`[+XY]` / `[+Max]` doğrulama etiketleriyle statik `LocalPlayer + PlayerChain + OffHP` bulur) → *(3)* **Snapshot / Hareket Yakalayıcı (`4096 B`)** ve konum ayrı bir yapıdaysa **`Ayrı X/Y Tara (Yürüyerek Konum Bul)`** (`CoordBase` + `CoordChain`) → *(4)* **`EntityListBase` Otomatik Bulucu** (ayrı `CoordBase` desteği ve kaydetmeden önce canlı okuma uyarısı dahil).
-  * **Gelişmiş Tarayıcı (`Gelişmiş Tarayıcı` alt sekmesi):** `2.000.000` aday kapasiteli **`UInt32` / `Float32` / `Oto (Hepsi+2B)` / `UInt16` / `Float64`** tarayıcı, RAM sınırlı (`x86: 96 MB`, `x64: 256 MB`, en fazla 6 adım) **`Geri Al`** adımı, **"Bilinmeyen İlk" (Unknown Initial Value)** anlık görüntü (`x86: 768 MB` + `/LARGEADDRESSAWARE`, `x64: 1536 MB`, `bad_alloc` korumalı) taraması ve bağımsız `1–5` seviyeli statik pointer zinciri bulucu (`LocalPlayer` / `TargetVID` / `Coord` / `Mana` atamalı).
+  * **Gelişmiş Tarayıcı (`Gelişmiş Tarayıcı` alt sekmesi):** `2.000.000` aday kapasiteli **`UInt32` / `Float32` / `Oto (Hepsi)` / `UInt16` / `Float64`** tarayıcı, `Geri Al` adımı, **"Bilinmeyen İlk" (Unknown Initial Value)** anlık görüntü (x86'da 768 MB / x64'te 1536 MB'a kadar) taraması ve bağımsız `1–5` seviyeli statik pointer zinciri bulucu (`LocalPlayer` / `TargetVID` / `Coord` / `ManaBase` atamalı).
   * **Yapı İnceleyici (`Yapı İnceleyici` alt sekmesi):** `512 / 1024 / 2048 / 4096 B` yapı inceleme, **Snapshot Al + Değişim / X-Y Adayı / HP Adayı / Hız (~1.0)** filtreleri (kilitli liste dondurma destekli) ve `[+]` menüsüyle tüm ofsetlere (`OffMP`, `OffMaxMP`, `OffType`, `OffIsDead`, `OffAttackSpeed`, `OffWallhack`) tek tıkla atama.
 * **Bağımsız HP/Konum Telemetrisi & Canlı Teşhis (`BotLogic.h` + `Bot.cpp`):**
   * HP (`HpValueType` ile `UInt32`/`Float32`/`UInt16`/`Float64`) ve Konum (`LocalPlayer` veya ayrı `CoordBase`) birbirinden **bağımsız** okunur; yalnızca biri yanlışsa diğerini gizlemez ve `Kontrol` / Adım 3–4 üzerinde tam olarak hangi alanın eksik ya da geçersiz olduğunu (`Teşhis: ...`) açıklar.
@@ -191,14 +211,12 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 * **Bölüm 4 — Oto Mesaj (Sohbet Makrosu):**
   * Mesaj metni ve saniye aralığı belirleyip otomatik veya `Şimdi Mesaj Gönder` ile tek seferlik gönderim yapabilirsiniz.
 
-### 2. `Radar` Sekmesi (3D Holografik Neon Radar & Teleport)
+### 2. `Radar` Sekmesi (Etkileşimli Harita & Teleport)
 
 <img src="docs/images/tab_radar.png" alt="Radar ve Harita Teleport Sekmesi" width="380" />
 
-* **3D Hologram & 2D Klasik Mod:** Varsayılan **3D Hologram** modunda sağ fare tuşunu sürükleyerek radar açısını (`yaw`/`pitch`) döndürebilir, **`Açıyı Sıfırla`** ile varsayılan görünüme dönebilir veya klasik 2D düz görünüme geçebilirsiniz.
-* **Bağımsız Radar Menzili:** Radar artık `Çekim Mesafesi` (`pullDistance`) ile sınırlı değildir; `Yarıçap` (`mapRadarRange`, `500–15000`) içindeki tüm varlıkları gösterir. `Toplu Çekme` ise yalnızca `pullDistance` ve aktif hedef kategori filtrelerine (`Canavar/Metin/Boss`) uyan varlıkları çeker.
 * **Renk Kodları:** Yeşil = Karakter, Sarı = Seçili Öncelikli Hedef, Mavi = Metin Taşı, Mor = Boss, Kırmızı = Canavar, Turkuaz `+` = Son Teleport Noktası.
-* **Tıklayarak Teleport:** İmleci radar üzerinde gezdirince dünya `(X, Y)` koordinatı görünür. **`Tıklayınca Işınlan`** işaretliyken 3D veya 2D harita üzerinde tıkladığınız noktaya (ters projeksiyonla tam hedef koordinata) ya da sağ taraftaki **`Koordinata Işınlan`** ile ışınlanılır.
+* **Tıklayarak Teleport:** İmleci radar üzerinde gezdirince dünya `(X, Y)` koordinatı görünür. **`Tıklayınca Işınlan`** işaretliyken harita üzerinde tıkladığınız yere (veya sağ taraftaki `X` / `Y` kutularından **`Koordinata Işınlan`** butonuyla) karakter ışınlanır.
 * **Canlı Varlık Tablosu:** Yakındaki hedeflerin `VID`, `HP`, `Mesafe` ve `Kategori` (`Canavar`, `Metin`, `Boss`) bilgilerini listeler.
 
 ### 3. `Tarayıcı` Sekmesi (Kolay Sihirbaz, Gelişmiş Tarayıcı & Yapı İnceleyici)
@@ -210,7 +228,7 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 </p>
 
 * **`Kolay Sihirbaz`:** Hiç ofset bilgisi olmadan 4 adımda (`HP Bul` → `LocalPlayer Pointer Zinciri` → `Hareket Yakalayıcı ile MaxHP/X/Y/VID` → `EntityListBase Otomatik Bul & Kaydet`) botu tamamen hazırlar.
-* **`Gelişmiş Tarayıcı`:** `2.000.000` sonuç kapasiteli **`UInt32` / `Float32` / `Oto (Int + Float)`** tarayıcı, **"Bilinmeyen İlk"** anlık bellek yakalama ve `1–3` seviyeli bağımsız **Pointer Zinciri Tarayıcı** (`TargetVIDOffset` / `LocalPlayer`) sunar.
+* **`Gelişmiş Tarayıcı`:** `2.000.000` sonuç kapasiteli **`UInt32` / `Float32` / `Oto (Int + Float)`** tarayıcı, **"Bilinmeyen İlk"** anlık bellek yakalama ve `1–5` seviyeli bağımsız **Pointer Zinciri Tarayıcı** (`TargetVIDOffset` / `LocalPlayer` / `CoordBase` / `ManaBase`) sunar.
 * **`Yapı İnceleyici`:** `512 / 1024 / 2048 B` yapı alanlarını canlı okur; **Snapshot Al**, **Değişenler**, **X/Y Adayı**, **HP/Max Adayı**, **Hız (≈1.0)** filtreleri ve `[+]` menüsüyle tüm ofsetleri (`OffMP`, `OffMaxMP`, `OffType`, `OffIsDead`, `OffAttackSpeed`, `OffWallhack`) atar.
 
 ### 4. `Ofsetler & Ayarlar` Sekmesi
@@ -218,7 +236,8 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 <img src="docs/images/tab_ofsetler.png" alt="Ofsetler ve Ayarlar Sekmesi" width="380" />
 
 * Üstte bağlı istemcinin **İstemci Kimliği (`TimeDateStamp_SizeOfImage`)** ve profil durumu görünür.
-* `Tuş Yöntemi` (`Arka Plan PostMessage` / `Ön Plan SendInput`), `Şeffaf Overlay Modu`, `Her Zaman Üstte`, `Tarama Aralığı`, **`settings.ini` kaydetme/yükleme** (açılışta otomatik yüklenir, kapanışta otomatik kaydedilir) ve tüm hex ofsetler buradan düzenlenir.
+* `Tuş Yöntemi` (`Arka Plan PostMessage` / `Ön Plan SendInput`), `Şeffaf Overlay Modu`, `Her Zaman Üstte`, `Tarama Aralığı` ve tüm hex ofsetler buradan düzenlenir.
+* Otomasyon eşikleri, tuş atamaları, yetenek slotları ve pencere tercihleri **`settings.ini`** dosyasına kaydedilir (program kapanışında otomatik kaydedilir, açılışta yüklenir). Güç/saldırı/hack anahtarları (`Oto Kasma`, `Çekme`, `Wallhack`, `Vuruş Hızı`) güvenlik gereği açılışta kapalı başlar.
 
 ### 5. `Günlük` Sekmesi
 * Bağlantı, profil yükleme, ölüm/kalkma, pot bitişi, teleport ve ofset değişikliklerini zaman damgasıyla gösterir.
@@ -230,15 +249,18 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 | Anahtar | Bölüm | Açıklama |
 | :--- | :--- | :--- |
 | `ProcessName` | `[Target]` | Hedef oyun süreci (ör. `metin2client.bin`) |
-| `LocalPlayer` / `PlayerChain` | `[Addresses]` | Oyuncu taban RVA'sı ve opsiyonel pointer zinciri (`0x10, 0x4`) |
-| `CoordBase` / `CoordChain` | `[Addresses]` | *(Opsiyonel)* Konum (`X`/`Y`) ayrı bir yapıdaysa konum tabanı RVA'sı ve zinciri (`0x0` = `LocalPlayer` ile ortak) |
-| `EntityListBase` / `EntityListChain` | `[Addresses]` | Varlık listesi işaretçisinin modül RVA'sı ve opsiyonel yönetici zinciri (`0x18`) |
-| `TargetVIDOffset` / `TargetVIDChain` | `[Addresses]` | Seçili hedef VID adresi ve opsiyonel pointer zinciri |
-| `HpValueType` | `[EntityOffsets]` | HP/MaxHP bellek veri tipi (`0=UInt32`, `1=Float32`, `2=UInt16`, `3=Float64`) |
+| `LocalPlayer` / `LocalPlayerModule` / `PlayerChain` | `[Addresses]` | Oyuncu taban RVA'sı, opsiyonel DLL adı ve pointer zinciri (`0x10, 0x4`) |
+| `CoordBase` / `CoordBaseModule` / `CoordChain` | `[Addresses]` | *(Opsiyonel)* Konum (`X`/`Y`) ayrı bir yapıdaysa konum tabanı RVA'sı, DLL'i ve zinciri |
+| `ManaBase` / `ManaBaseModule` / `ManaChain` | `[Addresses]` | *(Opsiyonel)* SP/Mana ayrı bir yapıdaysa taban RVA'sı, DLL'i ve zinciri |
+| `EntityListBase` / `EntityListModule` / `EntityListChain` | `[Addresses]` | Varlık listesi işaretçisinin modül RVA'sı, opsiyonel DLL'i ve yönetici zinciri (`0x18`) |
+| `EntityListMode` / `EntityListStride` / `EntityListSlotOffset` | `[Addresses]` | Liste tipi (`0=Array`, `1=MSVC std::map`, `2=MSVC std::unordered_map`), strided tablo adımı ve pointer yuvası |
+| `TargetVIDOffset` / `TargetVIDModule` / `TargetVIDChain` | `[Addresses]` | Seçili hedef VID adresi, opsiyonel DLL'i ve pointer zinciri |
+| `HpValueType` / `MpValueType` | `[EntityOffsets]` | HP ve opsiyonel ayrı SP bellek veri tipi (`0=UInt32`, `1=Float32`, `2=UInt16`, `3=Float64`, `4=ASCII Metin`, `MpValueType=-1` → HP ile aynı) |
 | `OffHP` / `OffMaxHP` | `[EntityOffsets]` | Can ve maksimum can ofseti |
 | `OffMP` / `OffMaxMP` | `[EntityOffsets]` | Mana (SP) ve maksimum mana ofseti (opsiyonel) |
 | `OffVID` | `[EntityOffsets]` | Varlık benzersiz kimlik (VID) ofseti |
-| `OffPosX` / `OffPosY` | `[EntityOffsets]` | Dünya X ve Y koordinat ofsetleri (`float`) |
+| `OffPosX` / `OffPosY` | `[EntityOffsets]` | Oyuncu dünya X ve Y koordinat ofsetleri (`float`) |
+| `EntityOffPosX` / `EntityOffPosY` | `[EntityOffsets]` | *(Opsiyonel)* Varlık yapısındaki X/Y ofseti oyuncununkinden farklıysa kullanılır (`0` = `OffPosX/Y`) |
 | `OffType` / `OffIsDead` | `[EntityOffsets]` | Varlık tipi (`uint32`) ve ölüm bayrağı (`uint8`) |
 | `OffAttackSpeed` / `OffWallhack` | `[EntityOffsets]` | Vuruş hızı (`float`) ve wallhack baytı (`uint8`) ofsetleri |
 | `EntityCount` | `[Scan]` | Taranacak maksimum varlık slotu (`1`–`4096`) |
@@ -286,10 +308,9 @@ Cheat Engine veya tersine mühendislik bilmeden tüm ofsetleri bulmak için **`T
 Platformdan bağımsız tüm mantık (`Offsets.h`, `BotLogic.h`) Windows SDK gerektirmeden herhangi bir C++20 derleyicisiyle doğrudan test edilebilir:
 
 ```bash
-g++ -std=c++20 -Wall -Wextra -Werror -O2 -I Bot/Bot tests/test_bot_logic.cpp -o test_bot_logic
+g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 tests/test_bot_logic.cpp -o test_bot_logic
 ./test_bot_logic
 ```
-*(Bu birim test adımı `.github/workflows/build.yml` içinde her `main` derlemesinden önce CI üzerinde de otomatik çalıştırılır.)*
 
 **Test Kapsamı:**
 * Hex ve pointer zinciri ayrıştırma / biçimlendirme (`Offsets.h`, `EntityListChain` dahil)

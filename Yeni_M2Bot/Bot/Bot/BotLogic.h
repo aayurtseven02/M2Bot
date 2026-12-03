@@ -4,11 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -55,6 +52,7 @@ struct EntityInfo {
     float posY = 0.0f;
     float distance = 0.0f;
     bool pulledThisTick = false;
+    std::string name;
 };
 
 struct BotSettings {
@@ -64,6 +62,9 @@ struct BotSettings {
     bool autoManaPot = false;
     bool autoAttack = false;
     bool autoPickup = false;
+    bool areaPickupSweep = false;
+    float pickupSweepRadius = 600.0f;
+    uint32_t pickupSweepIntervalMs = 2500;
     bool autoSkill = false;
     bool mobPull = false;
     bool attackWithoutTarget = false;
@@ -75,7 +76,7 @@ struct BotSettings {
     bool targetBosses = true;
     bool excludeMetinFromPull = true;
     bool aoeMultiTarget = false;
-    bool moveToPriorityTarget = false;
+    bool moveToPriorityTarget = true;
     TargetPriority targetPriority = TargetPriority::MetinAndBossFirst;
 
     // Pot bitince guvenli durdurma
@@ -85,14 +86,22 @@ struct BotSettings {
     // Olunce yeniden kalkma & HP dolunca devam etme
     bool autoRespawn = false;
     int respawnKeyIndex = 0;
+    bool respawnUseMouseClick = false;
+    int respawnClickX = 0;
+    int respawnClickY = 0;
     uint32_t respawnDelayMs = 2000;
     uint32_t respawnRetryMs = 2500;
+    uint32_t autoBindMaxHp = 0;
+    uint32_t autoBindMaxSp = 0;
     float resumeAttackHpThreshold = 85.0f;
 
     // Vurus hizi arttirma & Wallhack (Ofset tabanli)
     bool attackSpeedBoost = false;
     float attackSpeedValue = 2.0f;
     float attackSpeedBaseline = 1.0f;
+    bool moveSpeedBoost = false;
+    float moveSpeedValue = 1.5f;
+    float moveSpeedBaseline = 1.0f;
     bool wallhack = false;
 
     // Harita uzerinde tiklanan yere teleport
@@ -307,19 +316,6 @@ inline bool IsEntityCategoryEnabled(const BotSettings& settings, EntityCategory 
     }
 }
 
-inline bool ShouldPullEntity(const BotSettings& settings, const EntityInfo& ent) noexcept {
-    if (ent.distance > settings.pullDistance) {
-        return false;
-    }
-    if (!IsEntityCategoryEnabled(settings, ent.category)) {
-        return false;
-    }
-    if (settings.excludeMetinFromPull && ent.category == EntityCategory::Metin) {
-        return false;
-    }
-    return true;
-}
-
 inline int GetCategoryPriorityRank(TargetPriority priority, EntityCategory cat) noexcept {
     switch (priority) {
     case TargetPriority::MetinFirst:
@@ -347,7 +343,7 @@ inline int SelectPrimaryTargetIndex(const std::vector<EntityInfo>& entities,
 
     for (size_t i = 0; i < entities.size(); ++i) {
         const auto& ent = entities[i];
-        if (!IsEntityCategoryEnabled(settings, ent.category)) {
+        if (!IsEntityCategoryEnabled(settings, ent.category) || !std::isfinite(ent.distance)) {
             continue;
         }
         const int rank = GetCategoryPriorityRank(settings.targetPriority, ent.category);
@@ -367,7 +363,7 @@ inline int SelectNextAoeTargetIndex(const std::vector<EntityInfo>& entities,
     aoeIndices.reserve(entities.size());
     for (size_t i = 0; i < entities.size(); ++i) {
         const auto& ent = entities[i];
-        if (!IsEntityCategoryEnabled(settings, ent.category)) {
+        if (!IsEntityCategoryEnabled(settings, ent.category) || !std::isfinite(ent.distance)) {
             continue;
         }
         if (ent.distance <= std::max(50.0f, settings.aoeAttackRadius)) {
@@ -396,68 +392,17 @@ inline void RadarPixelToWorld(float mouseX, float mouseY,
     outWorldY = playerY + relY * safeRange;
 }
 
-inline void RadarProject3D(float relX, float relY,
-                           float centerX, float centerY,
-                           float radarRadius,
-                           float yawRad, float pitchRad,
-                           float& outScreenX, float& outScreenY,
-                           float& outDepthScale) noexcept {
-    const float cosY = std::cos(yawRad);
-    const float sinY = std::sin(yawRad);
-    const float x1 = relX * cosY - relY * sinY;
-    const float y1 = relX * sinY + relY * cosY;
-
-    const float pClamped = std::clamp(pitchRad, 0.25f, 1.25f);
-    const float pSin = std::sin(pClamped);
-    const float pCos = std::cos(pClamped);
-    const float k = 0.36f * pSin;
-    const float denom = std::max(0.35f, 1.0f + y1 * k);
-    const float scale = 0.96f * std::max(1.0f, radarRadius);
-
-    outScreenX = centerX + (x1 / denom) * scale;
-    outScreenY = centerY - ((y1 * pCos) / denom) * scale;
-    outDepthScale = 1.0f / denom;
-}
-
-inline void RadarUnproject3DToWorld(float mouseX, float mouseY,
-                                    float centerX, float centerY,
-                                    float radarRadius,
-                                    float yawRad, float pitchRad,
-                                    float playerX, float playerY,
-                                    float radarRange,
-                                    float& outWorldX, float& outWorldY) noexcept {
-    const float scale = 0.96f * std::max(1.0f, radarRadius);
-    const float safeRange = std::max(100.0f, radarRange);
-    const float nx = (mouseX - centerX) / scale;
-    const float ny = -(mouseY - centerY) / scale;
-
-    const float pClamped = std::clamp(pitchRad, 0.25f, 1.25f);
-    const float pSin = std::sin(pClamped);
-    const float pCos = std::cos(pClamped);
-    const float k = 0.36f * pSin;
-
-    const float y1 = ny / std::max(0.15f, pCos - ny * k);
-    const float denom = std::max(0.35f, 1.0f + y1 * k);
-    const float x1 = nx * denom;
-
-    const float cosY = std::cos(yawRad);
-    const float sinY = std::sin(yawRad);
-    const float relX = std::clamp(x1 * cosY + y1 * sinY, -1.0f, 1.0f);
-    const float relY = std::clamp(-x1 * sinY + y1 * cosY, -1.0f, 1.0f);
-
-    outWorldX = playerX + relX * safeRange;
-    outWorldY = playerY + relY * safeRange;
-}
-
 inline bool ComputeApproachStep(float playerX, float playerY,
                                 float targetX, float targetY,
                                 float stopDistance, float maxStep,
                                 float& outNextX, float& outNextY) noexcept {
     const float dist = Distance2D(playerX, playerY, targetX, targetY);
-    if (!std::isfinite(dist) || dist <= std::max(10.0f, stopDistance)) {
+    const float safeStop = std::isfinite(stopDistance) ? std::max(10.0f, stopDistance) : 10.0f;
+    const float safeMaxStep = std::isfinite(maxStep) ? std::max(10.0f, maxStep) : 10.0f;
+    if (!std::isfinite(dist) || dist <= safeStop) {
         return false;
     }
-    const float step = std::min(std::max(10.0f, maxStep), dist - stopDistance);
+    const float step = std::min(safeMaxStep, dist - safeStop);
     const float ratio = step / dist;
     outNextX = playerX + (targetX - playerX) * ratio;
     outNextY = playerY + (targetY - playerY) * ratio;
@@ -465,7 +410,7 @@ inline bool ComputeApproachStep(float playerX, float playerY,
 }
 
 inline bool ShouldTriggerAutoPot(const BotSettings& settings, const BotTelemetry& telemetry) noexcept {
-    if (!telemetry.hpValid) {
+    if (!telemetry.hpValid && !telemetry.playerValid) {
         return false;
     }
     if (telemetry.maxHP == 0 || telemetry.currentHP == 0 || telemetry.isDead) {
@@ -484,7 +429,8 @@ inline bool ShouldTriggerAutoManaPot(const BotSettings& settings, const BotTelem
     if (!settings.autoManaPot || !telemetry.manaValid) {
         return false;
     }
-    if (telemetry.maxMP == 0 || telemetry.isDead || (telemetry.hpValid && telemetry.currentHP == 0)) {
+    if (telemetry.maxMP == 0 || telemetry.isDead ||
+        ((telemetry.hpValid || telemetry.playerValid) && telemetry.currentHP == 0)) {
         return false;
     }
     return telemetry.mpPercent < settings.manaThreshold;
@@ -497,7 +443,20 @@ inline bool ShouldTriggerAutoAttack(const BotSettings& settings, const BotTeleme
     if (telemetry.isDead || telemetry.combatPaused || telemetry.outOfPots) {
         return false;
     }
-    return telemetry.nearestVID != 0 || settings.attackWithoutTarget;
+    if (settings.attackWithoutTarget) {
+        return true;
+    }
+    const bool hasTarget = (telemetry.nearestVID != 0 || !telemetry.nearbyEntities.empty());
+    if (!hasTarget) {
+        return false;
+    }
+    if (telemetry.nearestDistance > 0.0f) {
+        const float attackReach = std::max(settings.meleeApproachRange + 140.0f, 320.0f);
+        if (telemetry.nearestDistance > attackReach) {
+            return false;
+        }
+    }
+    return true;
 }
 
 inline void OnPotionAttempted(uint32_t currentHP,
@@ -524,7 +483,7 @@ inline void OnPotionAttempted(uint32_t currentHP,
 inline void SyncPotionTrackerWithTelemetry(const BotSettings& settings,
                                            const BotTelemetry& telemetry,
                                            PotionDepletionTracker& tracker) noexcept {
-    if (!telemetry.hpValid || telemetry.currentHP == 0 || telemetry.isDead) {
+    if ((!telemetry.hpValid && !telemetry.playerValid) || telemetry.currentHP == 0 || telemetry.isDead) {
         tracker.tracking = false;
         tracker.consecutiveNoHeal = 0;
         return;
@@ -627,7 +586,7 @@ inline bool ShouldIncludeEntity(const Metin2::OffsetConfig& cfg,
     if (entityPtr == 0 || entityPtr == playerBase) {
         return false;
     }
-    if (vid == 0) {
+    if (cfg.offVID != 0 && vid == 0) {
         return false;
     }
     if (cfg.coordBase == 0 && hp == 0) {
@@ -671,13 +630,14 @@ struct EntitySliceLayout {
         uint64_t maxEnd = 0;
 
         auto includeField = [&](uint64_t offset, size_t size) {
-            if (offset == 0) {
+            if (offset == 0 ||
+                offset > (std::numeric_limits<uint64_t>::max)() - static_cast<uint64_t>(size)) {
                 return;
             }
             if (offset < minOff) {
                 minOff = offset;
             }
-            const uint64_t end = offset + size;
+            const uint64_t end = offset + static_cast<uint64_t>(size);
             if (end > maxEnd) {
                 maxEnd = end;
             }
@@ -689,8 +649,8 @@ struct EntitySliceLayout {
             includeField(cfg.offMaxHP, hpBytes);
         }
         includeField(cfg.offVID, sizeof(uint32_t));
-        includeField(cfg.offPosX, sizeof(float));
-        includeField(cfg.offPosY, sizeof(float));
+        includeField(cfg.EffectiveEntityOffPosX(), sizeof(float));
+        includeField(cfg.EffectiveEntityOffPosY(), sizeof(float));
         includeField(cfg.offType, sizeof(uint32_t));
         includeField(cfg.offIsDead, sizeof(uint8_t));
 
@@ -713,7 +673,7 @@ struct EntitySliceLayout {
             return false;
         }
         const uint64_t rel = fieldOffset - minOffset;
-        if (rel + sizeof(T) > buffer.size()) {
+        if (rel > buffer.size() || sizeof(T) > buffer.size() - static_cast<size_t>(rel)) {
             return false;
         }
         std::memcpy(&outValue, buffer.data() + static_cast<size_t>(rel), sizeof(T));
@@ -729,7 +689,7 @@ struct EntitySliceLayout {
         }
         const size_t byteLen = HpEncodingByteSize(hpValueType);
         const uint64_t rel = fieldOffset - minOffset;
-        if (rel + byteLen > buffer.size()) {
+        if (rel > buffer.size() || byteLen > buffer.size() - static_cast<size_t>(rel)) {
             return false;
         }
         return DecodeHpFromBytes(buffer.data() + static_cast<size_t>(rel), byteLen, hpValueType, outValue);
@@ -742,36 +702,62 @@ enum class ScanValueType {
     AutoIntAndFloat = 2,
     UInt16 = 3,
     Float64 = 4,
-    AutoAll = 5,
-    AsciiText = 6
+    AutoAll = 5
 };
 
 inline int ScanValueTypeToHpEncoding(ScanValueType t) noexcept {
     switch (t) {
-    case ScanValueType::Float32:   return 1;
-    case ScanValueType::UInt16:    return 2;
-    case ScanValueType::Float64:   return 3;
-    case ScanValueType::AsciiText: return 4;
+    case ScanValueType::Float32: return 1;
+    case ScanValueType::UInt16:  return 2;
+    case ScanValueType::Float64: return 3;
     case ScanValueType::UInt32:
-    default:                       return 0;
+    default:                     return 0;
     }
 }
 
+inline constexpr size_t kMaxHpEncodingBytes = 16u;
+
 inline size_t HpEncodingByteSize(int hpEncoding) noexcept {
-    switch (hpEncoding) {
-    case 2: return 2u;   // UInt16
-    case 3: return 8u;   // Float64
-    case 4: return 16u;  // ASCII metin ("3258")
-    case 0:              // UInt32
-    case 1:              // Float32
-    default: return 4u;
-    }
+    if (hpEncoding == 4) return kMaxHpEncodingBytes;
+    return (hpEncoding == 3) ? 8u : ((hpEncoding == 2) ? 2u : 4u);
 }
 
 inline bool DecodeHpFromBytes(const uint8_t* data, size_t size, int hpEncoding, uint32_t& outHp) noexcept {
     outHp = 0;
     if (!data) {
         return false;
+    }
+    if (hpEncoding == 4) {
+        if (size < 1) return false;
+        size_t i = 0;
+        while (i < size && (data[i] == ' ' || data[i] == '\t')) {
+            ++i;
+        }
+        uint64_t val = 0;
+        size_t digits = 0;
+        while (i < size && data[i] >= '0' && data[i] <= '9') {
+            val = val * 10ULL + static_cast<uint64_t>(data[i] - '0');
+            if (val > 200000000ULL) {
+                return false;
+            }
+            ++digits;
+            ++i;
+        }
+        if (digits == 0) {
+            return false;
+        }
+        if (i < size) {
+            const uint8_t sep = data[i];
+            const bool cleanSep =
+                sep == '\0' || sep == ' ' || sep == '\t' || sep == '/' || sep == '|' ||
+                sep == '%' || sep == ')' || sep == ']' || sep == ',' || sep == '.' ||
+                sep == '\r' || sep == '\n';
+            if (!cleanSep) {
+                return false;
+            }
+        }
+        outHp = static_cast<uint32_t>(val);
+        return true;
     }
     if (hpEncoding == 1) {
         if (size < 4) return false;
@@ -796,38 +782,94 @@ inline bool DecodeHpFromBytes(const uint8_t* data, size_t size, int hpEncoding, 
         outHp = static_cast<uint32_t>(std::llround(d));
         return true;
     }
-    if (hpEncoding == 4) {
-        if (size == 0) return false;
-        size_t pos = 0;
-        while (pos < size && pos < 2u && data[pos] == ' ') {
-            ++pos;
-        }
-        if (pos >= size || data[pos] < '0' || data[pos] > '9') {
-            return false;
-        }
-        uint64_t val = 0;
-        while (pos < size && data[pos] >= '0' && data[pos] <= '9') {
-            val = val * 10ULL + static_cast<uint64_t>(data[pos] - '0');
-            if (val > 200000000ULL) {
-                return false;
-            }
-            ++pos;
-        }
-        if (pos < size) {
-            const uint8_t term = data[pos];
-            const bool validTerm =
-                (term == 0u || term == ' ' || term == '/' || term == '\r' ||
-                 term == '\n' || term == '\t' || term == '%' || term == '.');
-            if (!validTerm) {
-                return false;
-            }
-        }
-        outHp = static_cast<uint32_t>(val);
-        return true;
-    }
     if (size < 4) return false;
     std::memcpy(&outHp, data, sizeof(outHp));
     return true;
+}
+
+inline bool DecodeAsciiMaxHpFromBytes(const uint8_t* data, size_t size, uint32_t& outMaxHp) noexcept {
+    outMaxHp = 0;
+    if (!data || size < 3) {
+        return false;
+    }
+    size_t i = 0;
+    while (i < size && (data[i] == ' ' || data[i] == '\t')) {
+        ++i;
+    }
+    size_t d1 = 0;
+    while (i < size && data[i] >= '0' && data[i] <= '9') {
+        ++d1;
+        ++i;
+    }
+    if (d1 == 0) {
+        return false;
+    }
+    while (i < size && (data[i] == ' ' || data[i] == '\t')) {
+        ++i;
+    }
+    if (i >= size || data[i] != '/') {
+        return false;
+    }
+    ++i;
+    while (i < size && (data[i] == ' ' || data[i] == '\t')) {
+        ++i;
+    }
+    uint64_t maxVal = 0;
+    size_t d2 = 0;
+    while (i < size && data[i] >= '0' && data[i] <= '9') {
+        maxVal = maxVal * 10ULL + static_cast<uint64_t>(data[i] - '0');
+        if (maxVal > 200000000ULL) {
+            return false;
+        }
+        ++d2;
+        ++i;
+    }
+    if (d2 == 0 || maxVal == 0) {
+        return false;
+    }
+    if (i < size) {
+        const uint8_t sep = data[i];
+        const bool cleanSep =
+            sep == '\0' || sep == ' ' || sep == '\t' || sep == '|' ||
+            sep == '%' || sep == ')' || sep == ']' || sep == ',' ||
+            sep == '.' || sep == '\r' || sep == '\n';
+        if (!cleanSep) {
+            return false;
+        }
+    }
+    outMaxHp = static_cast<uint32_t>(maxVal);
+    return true;
+}
+
+inline bool IsLikelyAsciiHpQuad(uint32_t rawU32, char (&outPreview)[5]) noexcept {
+    outPreview[0] = '\0';
+    if (rawU32 <= 10000000u) {
+        return false;
+    }
+    int digitCount = 0;
+    int prevLen = 0;
+    bool sawNull = false;
+    for (int i = 0; i < 4; ++i) {
+        const uint8_t b = static_cast<uint8_t>((rawU32 >> (i * 8)) & 0xFFu);
+        if (b == '\0') {
+            sawNull = true;
+            continue;
+        }
+        if (sawNull) {
+            return false;
+        }
+        const bool isDigit = (b >= '0' && b <= '9');
+        const bool isAllowedPunct = (b == ' ' || b == '/');
+        if (!isDigit && !isAllowedPunct) {
+            return false;
+        }
+        if (isDigit) {
+            ++digitCount;
+        }
+        outPreview[prevLen++] = static_cast<char>(b);
+    }
+    outPreview[prevLen] = '\0';
+    return digitCount >= 2;
 }
 
 enum class ScanCompareMode {
@@ -836,7 +878,8 @@ enum class ScanCompareMode {
     Unchanged = 2,
     Increased = 3,
     Decreased = 4,
-    BelowTarget = 5
+    BelowTarget = 5,
+    EqualToInitial = 6
 };
 
 struct ScanCandidate {
@@ -847,6 +890,10 @@ struct ScanCandidate {
     bool isModuleStatic = false;
     uint64_t moduleRva = 0;
     ScanValueType detectedType = ScanValueType::UInt32;
+    uint32_t initialUInt32 = 0;
+    float initialFloat = 0.0f;
+    double initialDouble = 0.0;
+    bool hasInitialValue = false;
 };
 
 struct StructInspectRow {
@@ -942,6 +989,11 @@ struct EntityListCandidate {
     bool containsPlayer = false;
     int validEntityCount = 0;
     float nearestEntityDist = 0.0f;
+    int listMode = 0; // 0 = Duz Dizi (Array), 1 = MSVC std::map (RB-Tree), 2 = MSVC std::unordered_map (List)
+    uint64_t discoveredOffPosX = 0;
+    uint64_t discoveredOffPosY = 0;
+    size_t entryStride = 0;
+    size_t entrySlotOffset = 0;
 };
 
 inline bool IsInsideModule(uint64_t address, uint64_t moduleBase, uint32_t moduleSize) noexcept {
@@ -962,9 +1014,9 @@ inline bool MatchesExactScanValue(ScanValueType type,
                                   uint16_t u16Val = 0,
                                   bool allowUInt16Auto = false,
                                   bool targetHasInt = true) noexcept {
-    if (type == ScanValueType::UInt32 || type == ScanValueType::AsciiText) {
+    if (type == ScanValueType::UInt32) {
         if (targetHasInt && u32Val == targetU32) {
-            if (outMatchedType) *outMatchedType = type;
+            if (outMatchedType) *outMatchedType = ScanValueType::UInt32;
             return true;
         }
         return false;
@@ -1040,13 +1092,14 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
             nullptr, newF64, static_cast<uint16_t>(newU32 & 0xFFFFu), true, targetHasInt);
     }
 
-    if (effectiveType == ScanValueType::UInt32 || effectiveType == ScanValueType::AsciiText) {
+    if (effectiveType == ScanValueType::UInt32) {
         switch (mode) {
-        case ScanCompareMode::Changed:     return newU32 != prev.rawUInt32;
-        case ScanCompareMode::Unchanged:   return newU32 == prev.rawUInt32;
-        case ScanCompareMode::Increased:   return newU32 > prev.rawUInt32;
-        case ScanCompareMode::Decreased:   return newU32 < prev.rawUInt32;
-        case ScanCompareMode::BelowTarget: return targetHasInt && newU32 > 0u && newU32 < targetU32;
+        case ScanCompareMode::Changed:        return newU32 != prev.rawUInt32;
+        case ScanCompareMode::Unchanged:      return newU32 == prev.rawUInt32;
+        case ScanCompareMode::Increased:      return newU32 > prev.rawUInt32;
+        case ScanCompareMode::Decreased:      return newU32 < prev.rawUInt32;
+        case ScanCompareMode::BelowTarget:    return targetHasInt && newU32 > 0u && newU32 < targetU32;
+        case ScanCompareMode::EqualToInitial: return prev.hasInitialValue && newU32 == prev.initialUInt32 && newU32 != prev.rawUInt32;
         default: return false;
         }
     }
@@ -1054,12 +1107,14 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
     if (effectiveType == ScanValueType::UInt16) {
         const uint16_t prev16 = static_cast<uint16_t>(prev.rawUInt32 & 0xFFFFu);
         const uint16_t new16 = static_cast<uint16_t>(newU32 & 0xFFFFu);
+        const uint16_t init16 = static_cast<uint16_t>(prev.initialUInt32 & 0xFFFFu);
         switch (mode) {
-        case ScanCompareMode::Changed:     return new16 != prev16;
-        case ScanCompareMode::Unchanged:   return new16 == prev16;
-        case ScanCompareMode::Increased:   return new16 > prev16;
-        case ScanCompareMode::Decreased:   return new16 < prev16;
-        case ScanCompareMode::BelowTarget: return targetHasInt && new16 > 0u && new16 < static_cast<uint16_t>(std::min<uint32_t>(targetU32, 65535u));
+        case ScanCompareMode::Changed:        return new16 != prev16;
+        case ScanCompareMode::Unchanged:      return new16 == prev16;
+        case ScanCompareMode::Increased:      return new16 > prev16;
+        case ScanCompareMode::Decreased:      return new16 < prev16;
+        case ScanCompareMode::BelowTarget:    return targetHasInt && new16 > 0u && new16 < static_cast<uint16_t>(std::min<uint32_t>(targetU32, 65535u));
+        case ScanCompareMode::EqualToInitial: return prev.hasInitialValue && new16 == init16 && new16 != prev16;
         default: return false;
         }
     }
@@ -1076,12 +1131,21 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
         case ScanCompareMode::Decreased:   return newF64 < (prev.rawDouble - kEpsilon64);
         case ScanCompareMode::BelowTarget: {
             const double targetD = static_cast<double>(targetF32);
-            if (!std::isfinite(targetF32) || newF64 <= 0.5 || newF64 >= (targetD - 0.05)) {
+            const bool isNorm = (targetD > 0.0 && targetD <= 1.05);
+            const double minFloor = isNorm ? 0.001 : 0.5;
+            const double maxGap = isNorm ? 0.001 : 0.05;
+            if (!std::isfinite(targetF32) || newF64 <= minFloor || newF64 >= (targetD - maxGap)) {
                 return false;
             }
-            const double margin = std::max(0.05, std::min(0.5, targetD * 0.1));
+            const double margin = isNorm
+                ? std::max(0.005, targetD * 0.1)
+                : std::max(0.05, std::min(0.5, targetD * 0.1));
             return (newF64 < (prev.rawDouble - kEpsilon64)) || (prev.rawDouble < (targetD - margin));
         }
+        case ScanCompareMode::EqualToInitial:
+            return prev.hasInitialValue && std::isfinite(prev.initialDouble) &&
+                   std::abs(newF64 - prev.initialDouble) <= kEpsilon64 &&
+                   std::abs(newF64 - prev.rawDouble) > kEpsilon64;
         default: return false;
         }
     }
@@ -1096,12 +1160,21 @@ inline bool EvaluateScanCandidate(const ScanCandidate& prev,
     case ScanCompareMode::Increased:   return newF32 > (prev.rawFloat + kEpsilon);
     case ScanCompareMode::Decreased:   return newF32 < (prev.rawFloat - kEpsilon);
     case ScanCompareMode::BelowTarget: {
-        if (!std::isfinite(targetF32) || newF32 <= 0.5f || newF32 >= (targetF32 - 0.05f)) {
+        const bool isNorm = (targetF32 > 0.0f && targetF32 <= 1.05f);
+        const float minFloor = isNorm ? 0.001f : 0.5f;
+        const float maxGap = isNorm ? 0.001f : 0.05f;
+        if (!std::isfinite(targetF32) || newF32 <= minFloor || newF32 >= (targetF32 - maxGap)) {
             return false;
         }
-        const float margin = std::max(0.05f, std::min(0.5f, targetF32 * 0.1f));
+        const float margin = isNorm
+            ? std::max(0.005f, targetF32 * 0.1f)
+            : std::max(0.05f, std::min(0.5f, targetF32 * 0.1f));
         return (newF32 < (prev.rawFloat - kEpsilon)) || (prev.rawFloat < (targetF32 - margin));
     }
+    case ScanCompareMode::EqualToInitial:
+        return prev.hasInitialValue && std::isfinite(prev.initialFloat) &&
+               std::abs(newF32 - prev.initialFloat) <= kEpsilon &&
+               std::abs(newF32 - prev.rawFloat) > kEpsilon;
     default: return false;
     }
 }
@@ -1117,17 +1190,17 @@ inline float ComputeExactScanFloatTolerance(ScanValueType valType,
         (valType == ScanValueType::AutoIntAndFloat ||
          valType == ScanValueType::AutoAll);
     if (targetHasInt) {
-        if (valType == ScanValueType::AutoAll && !strictWizardMode) {
-            return std::min(baseTol, 0.55f);
-        }
-        if (isAutoComposite) {
-            return std::min(baseTol, 0.01f);
-        }
         if (targetU32 == 0u) {
             return std::min(baseTol, 0.05f);
         }
         if (autoHpWatchMode) {
             return std::min(baseTol, 0.99f);
+        }
+        if (valType == ScanValueType::AutoAll && !strictWizardMode) {
+            return std::min(baseTol, 0.55f);
+        }
+        if (isAutoComposite) {
+            return std::min(baseTol, 0.01f);
         }
         return baseTol;
     }
@@ -1205,7 +1278,6 @@ inline ScanValueType ComboIndexToScanValueType(int idx) noexcept {
     case 3: return ScanValueType::UInt16;
     case 4: return ScanValueType::Float64;
     case 5: return ScanValueType::AutoIntAndFloat;
-    case 6: return ScanValueType::AsciiText;
     case 2:
     default: return ScanValueType::AutoAll;
     }
@@ -1224,68 +1296,7 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
                                     std::vector<ScanCandidate>& outCandidates,
                                     bool targetHasInt = true,
                                     bool alignedAutoOnly = false) {
-    if (type == ScanValueType::AsciiText) {
-        if (!data || !targetHasInt || outCandidates.size() >= maxCandidates) {
-            return;
-        }
-        char targetStr[16]{};
-        size_t targetLen = 0;
-        {
-            uint32_t v = targetU32;
-            char rev[16]{};
-            size_t rLen = 0;
-            do {
-                rev[rLen++] = static_cast<char>('0' + (v % 10u));
-                v /= 10u;
-            } while (v > 0u && rLen < sizeof(rev));
-            while (rLen > 0) {
-                targetStr[targetLen++] = rev[--rLen];
-            }
-        }
-        if (targetLen == 0 || size < targetLen) {
-            return;
-        }
-        const size_t limit = size - targetLen + 1u;
-        const char firstCh = targetStr[0];
-        for (size_t off = 0; off < limit; ++off) {
-            if (static_cast<char>(data[off]) != firstCh) {
-                continue;
-            }
-            if (off > 0 && data[off - 1] >= '0' && data[off - 1] <= '9') {
-                continue;
-            }
-            if (targetLen > 1u && std::memcmp(data + off, targetStr, targetLen) != 0) {
-                continue;
-            }
-            const size_t after = off + targetLen;
-            if (after < size) {
-                const uint8_t term = data[after];
-                const bool validTerm =
-                    (term == 0u || term == ' ' || term == '/' || term == '\r' ||
-                     term == '\n' || term == '\t' || term == '%' || term == '.');
-                if (!validTerm) {
-                    continue;
-                }
-            }
-            const uint64_t addr = bufferBaseAddress + off;
-            const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
-            ScanCandidate cand{};
-            cand.address = addr;
-            cand.rawUInt32 = targetU32;
-            cand.rawFloat = static_cast<float>(targetU32);
-            cand.isModuleStatic = isStatic;
-            cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
-            cand.detectedType = ScanValueType::AsciiText;
-            outCandidates.push_back(cand);
-            if (outCandidates.size() >= maxCandidates) {
-                break;
-            }
-        }
-        return;
-    }
-
-    const size_t minRequired = (type == ScanValueType::Float64) ? 8u : ((type == ScanValueType::UInt16) ? 2u : 4u);
-    if (!data || size < minRequired || outCandidates.size() >= maxCandidates) {
+    if (!data || size < 2 || outCandidates.size() >= maxCandidates) {
         return;
     }
 
@@ -1294,9 +1305,8 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
         : ((type == ScanValueType::AutoIntAndFloat)
             ? (alignedAutoOnly ? 4u : 1u)
             : ((type == ScanValueType::UInt16) ? 2u : 4u));
-    const size_t minTail = (type == ScanValueType::Float64)
-        ? 7u
-        : ((type == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
+    const size_t minTail = (type == ScanValueType::Float64) ? 7u
+        : ((type == ScanValueType::UInt16) ? 1u : 3u);
     if (size <= minTail) {
         return;
     }
@@ -1304,19 +1314,17 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
     const size_t limit = size - minTail;
     for (size_t off = startOff; off < limit; off += step) {
         const uint64_t addr = bufferBaseAddress + off;
-        const bool canRead4 = (off + 4u <= size);
-        if (type == ScanValueType::UInt16 ||
-            !canRead4 ||
-            (alignedAutoOnly && type == ScanValueType::AutoAll && ((addr & 0x3ULL) != 0ULL))) {
-            if (type == ScanValueType::UInt16 ||
-                (type == ScanValueType::AutoAll && targetHasInt && targetU32 >= 20u && targetU32 <= 65535u)) {
+        if (alignedAutoOnly && type == ScanValueType::AutoAll && ((addr & 0x3ULL) != 0ULL)) {
+            if (targetHasInt && targetU32 >= 20u && targetU32 <= 65535u) {
                 uint16_t u16 = 0;
                 std::memcpy(&u16, data + off, sizeof(u16));
-                if (targetHasInt && u16 == static_cast<uint16_t>(targetU32)) {
+                if (u16 == static_cast<uint16_t>(targetU32)) {
                     const bool isStatic = IsInsideModule(addr, moduleBase, moduleSize);
                     ScanCandidate cand{};
                     cand.address = addr;
                     cand.rawUInt32 = static_cast<uint32_t>(u16);
+                    cand.initialUInt32 = cand.rawUInt32;
+                    cand.hasInitialValue = true;
                     cand.isModuleStatic = isStatic;
                     cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
                     cand.detectedType = ScanValueType::UInt16;
@@ -1332,9 +1340,13 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
         uint16_t u16 = 0;
         float f32 = 0.0f;
         double f64 = 0.0;
-        std::memcpy(&u32, data + off, sizeof(u32));
         std::memcpy(&u16, data + off, sizeof(u16));
-        std::memcpy(&f32, data + off, sizeof(f32));
+        if (type == ScanValueType::UInt16) {
+            u32 = static_cast<uint32_t>(u16);
+        } else {
+            std::memcpy(&u32, data + off, sizeof(u32));
+            std::memcpy(&f32, data + off, sizeof(f32));
+        }
         const bool hasF64 = (type == ScanValueType::Float64 || type == ScanValueType::AutoAll) && (off + 8 <= size);
         if (hasF64) {
             std::memcpy(&f64, data + off, sizeof(f64));
@@ -1363,6 +1375,10 @@ inline void ScanBufferForCandidates(uint64_t bufferBaseAddress,
         cand.rawUInt32 = (matchedType == ScanValueType::UInt16) ? static_cast<uint32_t>(u16) : u32;
         cand.rawFloat = f32;
         cand.rawDouble = hasF64 ? f64 : 0.0;
+        cand.initialUInt32 = cand.rawUInt32;
+        cand.initialFloat = cand.rawFloat;
+        cand.initialDouble = cand.rawDouble;
+        cand.hasInitialValue = true;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
         cand.detectedType = matchedType;
@@ -1389,22 +1405,18 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
                                   std::vector<ScanCandidate>& outCandidates,
                                   const uint8_t* stableMask = nullptr,
                                   size_t blockBaseOff = 0) {
-    if (type == ScanValueType::AsciiText) {
+    if (!prevData || !currData || size < 2 || outCandidates.size() >= maxCandidates) {
         return;
     }
+
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
             : type;
-    const size_t minRequired = (diffType == ScanValueType::Float64) ? 8u : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
-    if (!prevData || !currData || size < minRequired || outCandidates.size() >= maxCandidates) {
-        return;
-    }
 
     const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (diffType == ScanValueType::Float64)
-        ? 7u
-        : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
+    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u
+        : ((diffType == ScanValueType::UInt16) ? 1u : 3u);
     if (size <= minTail) {
         return;
     }
@@ -1423,9 +1435,8 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         double prevF64 = 0.0;
         double currF64 = 0.0;
         bool autoAllPure16 = false;
-        const bool canRead4 = (off + 4u <= size);
-        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && ((off & 3u) != 0u || !canRead4))) {
-            if (type == ScanValueType::AutoAll && (off & 3u) != 0u && off >= 2u && canRead4) {
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
+            if (type == ScanValueType::AutoAll && off >= 2u) {
                 uint32_t baseP32 = 0, baseC32 = 0;
                 std::memcpy(&baseP32, prevData + off - 2u, sizeof(baseP32));
                 std::memcpy(&baseC32, currData + off - 2u, sizeof(baseC32));
@@ -1449,6 +1460,7 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
                 std::memcpy(&prevF64, prevData + off, sizeof(prevF64));
                 std::memcpy(&currF64, currData + off, sizeof(currF64));
             } else if (type == ScanValueType::AutoAll &&
+                       (prevU32 >> 16) > 305u &&
                        (prevU32 >> 16) == (currU32 >> 16) && (prevU32 & 0xFFFFu) != (currU32 & 0xFFFFu) &&
                        !(prevU32 >= 0x3C23D70Au && prevU32 <= 0x4B189680u &&
                          currU32 >= 0x3C23D70Au && currU32 <= 0x4B189680u)) {
@@ -1468,6 +1480,29 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
             prevF32 >= 0.01f && prevF32 <= 10000000.0f &&
             currF32 >= 0.01f && currF32 <= 10000000.0f) {
             candType = ScanValueType::Float32;
+        }
+        if (candType == ScanValueType::UInt32 &&
+            (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+            !autoAllPure16 && (off & 3u) == 0u && (off + 8u) <= size) {
+            uint32_t prevHi = 0, currHi = 0;
+            std::memcpy(&prevHi, prevData + off + 4u, sizeof(prevHi));
+            std::memcpy(&currHi, currData + off + 4u, sizeof(currHi));
+            if (prevHi >= 0x3F847AE1u && prevHi <= 0x416312D0u &&
+                currHi >= 0x3F847AE1u && currHi <= 0x416312D0u &&
+                (prevU32 == 0u || prevU32 > 20000000u ||
+                 currU32 == 0u || currU32 > 20000000u ||
+                 prevHi != currHi)) {
+                double f64P = 0.0, f64C = 0.0;
+                std::memcpy(&f64P, prevData + off, sizeof(f64P));
+                std::memcpy(&f64C, currData + off, sizeof(f64C));
+                if (std::isfinite(f64P) && std::isfinite(f64C) &&
+                    f64P >= 0.01 && f64P <= 10000000.0 &&
+                    f64C >= 0.01 && f64C <= 10000000.0) {
+                    prevF64 = f64P;
+                    currF64 = f64C;
+                    candType = ScanValueType::Float64;
+                }
+            }
         }
         if (candType == ScanValueType::UInt16) {
             prevU32 &= 0xFFFFu;
@@ -1518,6 +1553,10 @@ inline void ScanBufferUnknownDiff(uint64_t bufferBaseAddress,
         cand.rawUInt32 = currU32;
         cand.rawFloat = currF32;
         cand.rawDouble = currF64;
+        cand.initialUInt32 = prevU32;
+        cand.initialFloat = prevF32;
+        cand.initialDouble = prevF64;
+        cand.hasInitialValue = true;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
         cand.detectedType = candType;
@@ -1535,17 +1574,12 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
                                      ScanValueType type,
                                      uint8_t* stableMask,
                                      size_t blockBaseOff) noexcept {
-    if (type == ScanValueType::AsciiText) {
-        return 0;
-    }
-    const size_t minRequired = (type == ScanValueType::Float64) ? 8u : ((type == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
-    if (!prevData || !currData || !stableMask || size < minRequired) {
+    if (!prevData || !currData || !stableMask || size < 2) {
         return 0;
     }
     const size_t step = (type == ScanValueType::AutoAll || type == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (type == ScanValueType::Float64)
-        ? 7u
-        : ((type == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
+    const size_t minTail = (type == ScanValueType::Float64) ? 7u
+        : ((type == ScanValueType::UInt16) ? 1u : 3u);
     if (size <= minTail) {
         return 0;
     }
@@ -1559,17 +1593,23 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
             continue;
         }
         bool same = false;
-        if (type == ScanValueType::Float64) {
+        if (type == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
+            uint16_t p16 = 0, c16 = 0;
+            std::memcpy(&p16, prevData + off, sizeof(p16));
+            std::memcpy(&c16, currData + off, sizeof(c16));
+            same = (p16 == c16);
+        } else if (type == ScanValueType::Float64) {
             uint64_t p64 = 0, c64 = 0;
             std::memcpy(&p64, prevData + off, sizeof(p64));
             std::memcpy(&c64, currData + off, sizeof(c64));
             same = (p64 == c64);
-        } else if (type == ScanValueType::AutoAll && (off & 3u) == 0u && (off + 4u) <= size) {
+        } else {
             uint32_t p32 = 0, c32 = 0;
             std::memcpy(&p32, prevData + off, sizeof(p32));
             std::memcpy(&c32, currData + off, sizeof(c32));
             same = (p32 == c32);
-            if (same && (off + 8u) <= size && (p32 == 0u || p32 > 10000000u)) {
+            if (same && (type == ScanValueType::AutoAll || type == ScanValueType::AutoIntAndFloat) &&
+                (off & 3u) == 0u && (off + 8u) <= size) {
                 uint32_t pHi = 0, cHi = 0;
                 std::memcpy(&pHi, prevData + off + 4u, sizeof(pHi));
                 std::memcpy(&cHi, currData + off + 4u, sizeof(cHi));
@@ -1578,16 +1618,6 @@ inline size_t PruneUnknownStableMask(const uint8_t* prevData,
                     same = (pHi == cHi);
                 }
             }
-        } else if (step == 2u) {
-            uint16_t p16 = 0, c16 = 0;
-            std::memcpy(&p16, prevData + off, sizeof(p16));
-            std::memcpy(&c16, currData + off, sizeof(c16));
-            same = (p16 == c16);
-        } else {
-            uint32_t p32 = 0, c32 = 0;
-            std::memcpy(&p32, prevData + off, sizeof(p32));
-            std::memcpy(&c32, currData + off, sizeof(c32));
-            same = (p32 == c32);
         }
         if (same) {
             ++kept;
@@ -1608,21 +1638,16 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
                                    float floatTolerance,
                                    uint8_t* stableMask,
                                    size_t blockBaseOff) noexcept {
-    if (type == ScanValueType::AsciiText) {
+    if (!prevData || !currData || !stableMask || size < 2) {
         return 0;
     }
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
             : type;
-    const size_t minRequired = (diffType == ScanValueType::Float64) ? 8u : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
-    if (!prevData || !currData || !stableMask || size < minRequired) {
-        return 0;
-    }
     const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (diffType == ScanValueType::Float64)
-        ? 7u
-        : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
+    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u
+        : ((diffType == ScanValueType::UInt16) ? 1u : 3u);
     if (size <= minTail) {
         return 0;
     }
@@ -1639,9 +1664,8 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
         float prevF32 = 0.0f, currF32 = 0.0f;
         double prevF64 = 0.0, currF64 = 0.0;
         bool autoAllPure16 = false;
-        const bool canRead4 = (off + 4u <= size);
-        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && ((off & 3u) != 0u || !canRead4))) {
-            if (type == ScanValueType::AutoAll && (off & 3u) != 0u && off >= 2u && canRead4) {
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
+            if (type == ScanValueType::AutoAll && off >= 2u) {
                 uint32_t baseP32 = 0, baseC32 = 0;
                 std::memcpy(&baseP32, prevData + off - 2u, sizeof(baseP32));
                 std::memcpy(&baseC32, currData + off - 2u, sizeof(baseC32));
@@ -1666,6 +1690,7 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
                 std::memcpy(&prevF64, prevData + off, sizeof(prevF64));
                 std::memcpy(&currF64, currData + off, sizeof(currF64));
             } else if (type == ScanValueType::AutoAll &&
+                       (prevU32 >> 16) > 305u &&
                        (prevU32 >> 16) == (currU32 >> 16) && (prevU32 & 0xFFFFu) != (currU32 & 0xFFFFu) &&
                        !(prevU32 >= 0x3C23D70Au && prevU32 <= 0x4B189680u &&
                          currU32 >= 0x3C23D70Au && currU32 <= 0x4B189680u)) {
@@ -1684,6 +1709,29 @@ inline size_t PruneUnknownDiffMask(const uint8_t* prevData,
             prevF32 >= 0.01f && prevF32 <= 10000000.0f &&
             currF32 >= 0.01f && currF32 <= 10000000.0f) {
             candType = ScanValueType::Float32;
+        }
+        if (candType == ScanValueType::UInt32 &&
+            (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll) &&
+            !autoAllPure16 && (off & 3u) == 0u && (off + 8u) <= size) {
+            uint32_t prevHi = 0, currHi = 0;
+            std::memcpy(&prevHi, prevData + off + 4u, sizeof(prevHi));
+            std::memcpy(&currHi, currData + off + 4u, sizeof(currHi));
+            if (prevHi >= 0x3F847AE1u && prevHi <= 0x416312D0u &&
+                currHi >= 0x3F847AE1u && currHi <= 0x416312D0u &&
+                (prevU32 == 0u || prevU32 > 20000000u ||
+                 currU32 == 0u || currU32 > 20000000u ||
+                 prevHi != currHi)) {
+                double f64P = 0.0, f64C = 0.0;
+                std::memcpy(&f64P, prevData + off, sizeof(f64P));
+                std::memcpy(&f64C, currData + off, sizeof(f64C));
+                if (std::isfinite(f64P) && std::isfinite(f64C) &&
+                    f64P >= 0.01 && f64P <= 10000000.0 &&
+                    f64C >= 0.01 && f64C <= 10000000.0) {
+                    prevF64 = f64P;
+                    currF64 = f64C;
+                    candType = ScanValueType::Float64;
+                }
+            }
         }
         if (candType == ScanValueType::UInt16) {
             prevU32 &= 0xFFFFu;
@@ -1734,27 +1782,35 @@ inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
                                             uint64_t moduleBase,
                                             uint32_t moduleSize,
                                             size_t maxCandidates,
-                                            std::vector<ScanCandidate>& outCandidates) {
-    if (type == ScanValueType::AsciiText) {
+                                            std::vector<ScanCandidate>& outCandidates,
+                                            size_t startOffset = 0,
+                                            size_t* outNextOffset = nullptr) {
+    if (outNextOffset) {
+        *outNextOffset = startOffset;
+    }
+    if (!data || !stableMask || size < 2 || outCandidates.size() >= maxCandidates) {
+        if (outNextOffset) {
+            *outNextOffset = size;
+        }
         return;
     }
     const ScanValueType diffType =
         (type == ScanValueType::AutoIntAndFloat || type == ScanValueType::AutoAll)
             ? ScanValueType::UInt32
             : type;
-    const size_t minRequired = (diffType == ScanValueType::Float64) ? 8u : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 2u : 4u);
-    if (!data || !stableMask || size < minRequired || outCandidates.size() >= maxCandidates) {
-        return;
-    }
     const size_t step = (type == ScanValueType::AutoAll || diffType == ScanValueType::UInt16) ? 2u : 4u;
-    const size_t minTail = (diffType == ScanValueType::Float64)
-        ? 7u
-        : ((diffType == ScanValueType::UInt16 || type == ScanValueType::AutoAll) ? 1u : 3u);
+    const size_t minTail = (diffType == ScanValueType::Float64) ? 7u
+        : ((diffType == ScanValueType::UInt16) ? 1u : 3u);
     if (size <= minTail) {
+        if (outNextOffset) {
+            *outNextOffset = size;
+        }
         return;
     }
     const size_t limit = size - minTail;
-    for (size_t off = 0; off < limit; off += step) {
+    size_t alignedStart = (startOffset + step - 1u) & ~(step - 1u);
+    size_t off = alignedStart;
+    for (; off < limit; off += step) {
         const size_t slotIdx = off >> 1;
         if ((stableMask[slotIdx >> 3] & (1u << (slotIdx & 7u))) == 0u) {
             continue;
@@ -1763,8 +1819,7 @@ inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
         float f32 = 0.0f;
         double f64 = 0.0;
         ScanValueType candType = diffType;
-        const bool canRead4 = (off + 4u <= size);
-        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && ((off & 3u) != 0u || !canRead4))) {
+        if (diffType == ScanValueType::UInt16 || (type == ScanValueType::AutoAll && (off & 3u) != 0u)) {
             uint16_t u16 = 0;
             std::memcpy(&u16, data + off, sizeof(u16));
             u32 = u16;
@@ -1798,13 +1853,21 @@ inline void ExtractCandidatesFromStableMask(uint64_t bufferBaseAddress,
         cand.rawUInt32 = u32;
         cand.rawFloat = f32;
         cand.rawDouble = f64;
+        cand.initialUInt32 = u32;
+        cand.initialFloat = f32;
+        cand.initialDouble = f64;
+        cand.hasInitialValue = true;
         cand.isModuleStatic = isStatic;
         cand.moduleRva = isStatic ? (addr - moduleBase) : 0;
         cand.detectedType = candType;
         outCandidates.push_back(cand);
         if (outCandidates.size() >= maxCandidates) {
+            off += step;
             break;
         }
+    }
+    if (outNextOffset) {
+        *outNextOffset = (off >= limit) ? size : off;
     }
 }
 
@@ -1896,7 +1959,7 @@ inline uint64_t ComputePointerChainComplexityScore(const PointerChainCandidate& 
     if (!cand.moduleName.empty()) {
         score += 2500000ULL;
     }
-    if (cand.structOffset > 0 && cand.valueType != 2 && cand.valueType != 4 && (cand.structOffset & 3ULL) != 0ULL) {
+    if (cand.structOffset > 0 && cand.valueType != 2 && (cand.structOffset & 3ULL) != 0ULL) {
         score += 30000000ULL;
     }
     if (cand.structOffset > 0 && !cand.hasVtable) {
@@ -2067,7 +2130,7 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
 
     if (bufData && bufSize >= 4 && candidateAddr >= bufBase && candidateAddr < (bufBase + bufSize)) {
         const size_t valBytes = HpEncodingByteSize(hpValueType);
-        const size_t stepBytes = (hpValueType == 4) ? 1u : ((hpValueType == 2) ? 2u : 4u);
+        const size_t stepBytes = (hpValueType == 2) ? 2u : 4u;
         const size_t selfOff = static_cast<size_t>(candidateAddr - bufBase);
 
         // 1. ±128 bayt icinde MaxHP / SP eslesmesi ara
@@ -2077,10 +2140,7 @@ inline CandidateAnalyticalProfile ScoreValueCandidateNeighborhood(
         uint64_t bestMaxDist = 9999u;
         uint64_t bestSpDist = 9999u;
         for (size_t off = nearStart; off + valBytes <= nearEnd; off += stepBytes) {
-            if (hpValueType == 4) {
-                if (off == selfOff) continue;
-                if (off > 0 && bufData[off - 1] >= '0' && bufData[off - 1] <= '9') continue;
-            } else if (off + valBytes > selfOff && off < selfOff + valBytes) {
+            if (off + valBytes > selfOff && off < selfOff + valBytes) {
                 continue;
             }
             uint32_t sib = 0;
@@ -2203,7 +2263,7 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
     }
 
     // 2. OffMaxHP (knownOffHp +/- 0x80 icinde - yalnizca gecerli HP ve cakismayan hizali ofset)
-    const size_t alignReq = (hpValueType == 4) ? 1u : ((hpValueType == 2) ? 2u : 4u);
+    const size_t alignReq = (hpValueType == 2) ? 2u : 4u;
     if (knownOffHp < size &&
         (knownOffHp % alignReq) == 0 &&
         knownHpVal >= 20u &&
@@ -2219,11 +2279,7 @@ inline PlayerStructSuggestion DetectAutoStructHintsInBuffer(
             : std::min<uint32_t>(knownHpVal + std::max<uint32_t>(knownHpVal / 2u, 300u), 5000000u);
         int bestMaxSc = -1;
         for (size_t off = lo; off + valBytes <= hi; off += stepBytes) {
-            if (hpValueType == 4) {
-                if (off == hpOff) continue;
-                if (off > 0 && data[off - 1] >= '0' && data[off - 1] <= '9') continue;
-                if (out.foundXY && (off == out.offPosX || off == out.offPosY)) continue;
-            } else if ((off + valBytes > hpOff && off < hpOff + valBytes) ||
+            if ((off + valBytes > hpOff && off < hpOff + valBytes) ||
                 (out.foundXY && (off == out.offPosX || off == out.offPosY))) {
                 continue;
             }
@@ -2485,7 +2541,9 @@ inline void DetectPlayerSpFields(const std::vector<StructInspectRow>& rows,
         uint64_t bestSibDist = 0x24ULL;
         for (const auto& sib : rows) {
             if (sib.offset == r.offset || sib.offset == knownOffHp || sib.offset == knownOffMaxHp ||
-                sib.offset == knownOffPosX || sib.offset == knownOffPosY || sib.offset == knownOffVID) {
+                sib.offset == knownOffPosX || sib.offset == knownOffPosY || sib.offset == knownOffVID ||
+                (inOut.foundXY && (sib.offset == inOut.offPosX || sib.offset == inOut.offPosY)) ||
+                (inOut.foundMaxHp && sib.offset == inOut.offMaxHP)) {
                 continue;
             }
             if (sib.hasSnapshot && sib.changedFromSnapshot) {
@@ -2990,13 +3048,7 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
             }
         }
         score += std::min<int>(t.decreaseCount, 4) * 40;
-        if (allowAnyChange) {
-            if (t.decreaseCount >= 2u && t.decreaseCount <= 8u) {
-                score += 350;
-            } else if (t.decreaseCount >= 15u) {
-                score -= 500;
-            }
-        } else {
+        if (!allowAnyChange) {
             if (t.decreaseCount > 0 && t.increaseCount > 0) {
                 score += 300;
                 if (cappedAtInitial) {
@@ -3078,39 +3130,26 @@ inline std::vector<AutoHpScoredCandidate> RankAutoHpTracks(const std::vector<Aut
 }
 
 inline bool IsSignificantAutoHpDrop(const AutoHpTrack& track) noexcept {
-    const bool isIntType =
-        (track.detectedType == ScanValueType::UInt32 || track.detectedType == ScanValueType::UInt16);
-    const bool isF64Type = (track.detectedType == ScanValueType::Float64);
-    if (isIntType) {
-        if (track.initialU32 == 0u) {
-            return true;
+    if (track.detectedType == ScanValueType::UInt32 || track.detectedType == ScanValueType::UInt16) {
+        if (track.initialU32 <= track.minU32) return false;
+        const uint32_t drop = track.initialU32 - track.minU32;
+        if (track.initialU32 < 200u) {
+            return drop >= std::max<uint32_t>(1u, track.initialU32 / 25u);
         }
-        if (track.initialU32 <= track.minU32) {
-            return false;
-        }
-        const uint32_t diff = track.initialU32 - track.minU32;
-        const uint32_t minDrop = (track.initialU32 < 200u)
-            ? std::max<uint32_t>(1u, track.initialU32 / 25u)
-            : std::min<uint32_t>(std::max<uint32_t>(track.initialU32 / 1000u, 8u), 12u);
-        return diff >= minDrop;
+        return drop >= std::min<uint32_t>(std::max<uint32_t>(track.initialU32 / 1000u, 8u), 12u);
     }
-
-    const double initV = isF64Type ? track.initialF64 : static_cast<double>(track.initialF32);
-    const double minV  = isF64Type ? track.minF64     : static_cast<double>(track.minF32);
-    if (initV <= 0.0) {
-        return true;
+    if (track.detectedType == ScanValueType::Float64) {
+        if (track.initialF64 <= track.minF64) return false;
+        const double drop = track.initialF64 - track.minF64;
+        if (track.initialF64 <= 2.0) return drop >= 0.005;
+        if (track.initialF64 < 200.0) return drop >= std::max(1.0, track.initialF64 / 25.0);
+        return drop >= std::min(std::max(track.initialF64 * 0.001, 8.0), 12.0);
     }
-    if (initV <= minV) {
-        return false;
-    }
-    const double diff = initV - minV;
-    if (initV <= 2.0) {
-        return diff >= 0.005;
-    }
-    if (initV < 200.0) {
-        return diff >= std::max(0.5, initV / 25.0);
-    }
-    return diff >= std::min(std::max(initV * 0.001, 8.0), 12.0);
+    if (track.initialF32 <= track.minF32) return false;
+    const float drop = track.initialF32 - track.minF32;
+    if (track.initialF32 <= 2.0f) return drop >= 0.005f;
+    if (track.initialF32 < 200.0f) return drop >= std::max(1.0f, track.initialF32 / 25.0f);
+    return drop >= std::min(std::max(track.initialF32 * 0.001f, 8.0f), 12.0f);
 }
 
 inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcept {
@@ -3139,7 +3178,10 @@ inline bool ShouldAutoLockHpCandidate(const AutoHpScoredCandidate& item) noexcep
         : (isF64Type
             ? (item.track.maxF64 > item.track.initialF64 + std::max(item.track.initialF64 * 0.10, 50.0))
             : (item.track.maxF32 > item.track.initialF32 + std::max(item.track.initialF32 * 0.10f, 50.0f)));
-    const bool droppedSignificant = IsSignificantAutoHpDrop(item.track);
+    const bool hasInitialBaseline = isIntType
+        ? (item.track.initialU32 > 0u)
+        : (isF64Type ? (item.track.initialF64 > 0.001) : (item.track.initialF32 > 0.001f));
+    const bool droppedSignificant = !hasInitialBaseline || IsSignificantAutoHpDrop(item.track);
     // Kardeş MaxHP yoksa tek basina asagi sayan sayaclara (decreaseCount>=2, increaseCount==0) asla erken kilitlenme;
     // gercek HP'de ya kardes MaxHP, ya yenilenme (increaseCount>0), ya da XY/MaxHP komsuluk kaniti (+820 skor) bulunur
     const bool enoughDrops = (item.siblingMaxHpAddress != 0)
@@ -3268,6 +3310,10 @@ inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector
         c.rawUInt32 = item.track.lastU32;
         c.rawFloat = item.track.lastF32;
         c.rawDouble = item.track.lastF64;
+        c.initialUInt32 = item.track.initialU32;
+        c.initialFloat = item.track.initialF32;
+        c.initialDouble = item.track.initialF64;
+        c.hasInitialValue = true;
         c.isModuleStatic = item.track.isModuleStatic;
         c.moduleRva = item.track.moduleRva;
         c.detectedType = item.track.detectedType;
@@ -3279,121 +3325,155 @@ inline std::vector<ScanCandidate> FilterAndRankStepWatchTracks(const std::vector
     return out;
 }
 
-inline bool SaveSettingsIni(const std::string& filePath, const BotSettings& settings) {
-    std::ofstream out(Metin2::PathFromUtf8(filePath), std::ios::out | std::ios::trunc);
+inline bool SaveBotSettingsIni(const std::string& filePath,
+                               const BotSettings& settings,
+                               bool overlayMode,
+                               bool alwaysOnTop,
+                               int overlayOpacityPercent) {
+    const std::filesystem::path fsPath = Metin2::PathFromUtf8(filePath);
+    if (fsPath.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(fsPath.parent_path(), ec);
+    }
+
+    std::ofstream out(fsPath, std::ios::out | std::ios::trunc);
     if (!out.is_open()) {
         return false;
     }
 
-    auto b = [](bool v) { return v ? 1 : 0; };
-    out << "# M2Bot Kullanici Ayarlari (Otomatik Kayit)\n\n"
+    std::string safeChat = settings.chatMessage;
+    for (char& ch : safeChat) {
+        if (ch == '\r' || ch == '\n') {
+            ch = ' ';
+        }
+    }
+
+    out << "# M2Bot Otomasyon ve Pencere Ayarlari\n\n"
+        << "[Window]\n"
+        << "OverlayMode=" << (overlayMode ? 1 : 0) << "\n"
+        << "AlwaysOnTop=" << (alwaysOnTop ? 1 : 0) << "\n"
+        << "OverlayOpacityPercent=" << std::clamp(overlayOpacityPercent, 45, 100) << "\n"
+        << "InputMethod=" << static_cast<int>(settings.inputMethod) << "\n"
+        << "ScanIntervalMs=" << std::clamp<uint32_t>(settings.scanIntervalMs, 20u, 250u) << "\n\n"
         << "[Automation]\n"
-        << "AutoFarm=" << b(settings.autoFarm) << "\n"
-        << "AutoPot=" << b(settings.autoPot) << "\n"
-        << "AutoManaPot=" << b(settings.autoManaPot) << "\n"
-        << "AutoAttack=" << b(settings.autoAttack) << "\n"
-        << "AutoPickup=" << b(settings.autoPickup) << "\n"
-        << "AutoSkill=" << b(settings.autoSkill) << "\n"
-        << "MobPull=" << b(settings.mobPull) << "\n"
-        << "AttackWithoutTarget=" << b(settings.attackWithoutTarget) << "\n"
-        << "LockTargetVID=" << b(settings.lockTargetVID) << "\n"
-        << "InputMethod=" << static_cast<int>(settings.inputMethod) << "\n\n"
-        << "[Targets]\n"
-        << "TargetMonsters=" << b(settings.targetMonsters) << "\n"
-        << "TargetMetins=" << b(settings.targetMetins) << "\n"
-        << "TargetBosses=" << b(settings.targetBosses) << "\n"
-        << "ExcludeMetinFromPull=" << b(settings.excludeMetinFromPull) << "\n"
-        << "AoeMultiTarget=" << b(settings.aoeMultiTarget) << "\n"
-        << "MoveToPriorityTarget=" << b(settings.moveToPriorityTarget) << "\n"
-        << "TargetPriority=" << static_cast<int>(settings.targetPriority) << "\n\n"
-        << "[PotionsAndRecovery]\n"
-        << "PotThreshold=" << settings.potThreshold << "\n"
-        << "ManaThreshold=" << settings.manaThreshold << "\n"
-        << "StopAttackWhenOutOfPots=" << b(settings.stopAttackWhenOutOfPots) << "\n"
-        << "MaxPotRetriesWithoutHeal=" << settings.maxPotRetriesWithoutHeal << "\n"
-        << "AutoRespawn=" << b(settings.autoRespawn) << "\n"
-        << "RespawnKeyIndex=" << settings.respawnKeyIndex << "\n"
-        << "RespawnDelayMs=" << settings.respawnDelayMs << "\n"
-        << "RespawnRetryMs=" << settings.respawnRetryMs << "\n"
-        << "ResumeAttackHpThreshold=" << settings.resumeAttackHpThreshold << "\n\n"
-        << "[MovementAndRadar]\n"
-        << "AttackSpeedBoost=" << b(settings.attackSpeedBoost) << "\n"
-        << "AttackSpeedValue=" << settings.attackSpeedValue << "\n"
-        << "AttackSpeedBaseline=" << settings.attackSpeedBaseline << "\n"
-        << "Wallhack=" << b(settings.wallhack) << "\n"
-        << "ClickMapToTeleport=" << b(settings.clickMapToTeleport) << "\n"
-        << "MapRadarRange=" << settings.mapRadarRange << "\n"
-        << "PullDistance=" << settings.pullDistance << "\n"
-        << "PullOffsetX=" << settings.pullOffsetX << "\n"
-        << "PullOffsetY=" << settings.pullOffsetY << "\n"
-        << "AoeAttackRadius=" << settings.aoeAttackRadius << "\n"
-        << "MeleeApproachRange=" << settings.meleeApproachRange << "\n"
-        << "TeleportStepSize=" << settings.teleportStepSize << "\n"
-        << "MaxPullPerTick=" << settings.maxPullPerTick << "\n\n"
-        << "[TimersAndKeys]\n"
-        << "PotCooldownMs=" << settings.potCooldownMs << "\n"
-        << "ManaPotCooldownMs=" << settings.manaPotCooldownMs << "\n"
-        << "AttackCooldownMs=" << settings.attackCooldownMs << "\n"
-        << "PickupCooldownMs=" << settings.pickupCooldownMs << "\n"
-        << "PullIntervalMs=" << settings.pullIntervalMs << "\n"
-        << "ScanIntervalMs=" << settings.scanIntervalMs << "\n"
-        << "PotKeyIndex=" << settings.potKeyIndex << "\n"
-        << "ManaPotKeyIndex=" << settings.manaPotKeyIndex << "\n"
-        << "AttackKeyIndex=" << settings.attackKeyIndex << "\n"
-        << "PickupKeyIndex=" << settings.pickupKeyIndex << "\n\n"
+        << "AutoPot=" << (settings.autoPot ? 1 : 0) << "\n"
+        << "AutoManaPot=" << (settings.autoManaPot ? 1 : 0) << "\n"
+        << "AutoPickup=" << (settings.autoPickup ? 1 : 0) << "\n"
+        << "AreaPickupSweep=" << (settings.areaPickupSweep ? 1 : 0) << "\n"
+        << "PickupSweepRadius=" << std::clamp(settings.pickupSweepRadius, 250.0f, 2500.0f) << "\n"
+        << "PickupSweepIntervalMs=" << std::clamp<uint32_t>(settings.pickupSweepIntervalMs, 1000u, 15000u) << "\n"
+        << "AutoSkill=" << (settings.autoSkill ? 1 : 0) << "\n"
+        << "AttackWithoutTarget=" << (settings.attackWithoutTarget ? 1 : 0) << "\n"
+        << "LockTargetVID=" << (settings.lockTargetVID ? 1 : 0) << "\n"
+        << "TargetMonsters=" << (settings.targetMonsters ? 1 : 0) << "\n"
+        << "TargetMetins=" << (settings.targetMetins ? 1 : 0) << "\n"
+        << "TargetBosses=" << (settings.targetBosses ? 1 : 0) << "\n"
+        << "ExcludeMetinFromPull=" << (settings.excludeMetinFromPull ? 1 : 0) << "\n"
+        << "AoeMultiTarget=" << (settings.aoeMultiTarget ? 1 : 0) << "\n"
+        << "MoveToPriorityTarget=" << (settings.moveToPriorityTarget ? 1 : 0) << "\n"
+        << "TargetPriority=" << static_cast<int>(settings.targetPriority) << "\n"
+        << "StopAttackWhenOutOfPots=" << (settings.stopAttackWhenOutOfPots ? 1 : 0) << "\n"
+        << "MaxPotRetriesWithoutHeal=" << std::clamp(settings.maxPotRetriesWithoutHeal, 1, 50) << "\n"
+        << "AutoRespawn=" << (settings.autoRespawn ? 1 : 0) << "\n"
+        << "RespawnKeyIndex=" << std::clamp(settings.respawnKeyIndex, 0, 3) << "\n"
+        << "RespawnUseMouseClick=" << (settings.respawnUseMouseClick ? 1 : 0) << "\n"
+        << "RespawnClickX=" << settings.respawnClickX << "\n"
+        << "RespawnClickY=" << settings.respawnClickY << "\n"
+        << "RespawnDelayMs=" << std::clamp<uint32_t>(settings.respawnDelayMs, 0u, 60000u) << "\n"
+        << "RespawnRetryMs=" << std::clamp<uint32_t>(settings.respawnRetryMs, 250u, 60000u) << "\n"
+        << "ResumeAttackHpThreshold=" << std::clamp(settings.resumeAttackHpThreshold, 10.0f, 100.0f) << "\n"
+        << "AutoBindMaxHp=" << std::min<uint32_t>(settings.autoBindMaxHp, 200000000u) << "\n"
+        << "AutoBindMaxSp=" << std::min<uint32_t>(settings.autoBindMaxSp, 200000000u) << "\n"
+        << "AttackSpeedBoost=" << (settings.attackSpeedBoost ? 1 : 0) << "\n"
+        << "AttackSpeedValue=" << std::clamp(settings.attackSpeedValue, 0.5f, 10.0f) << "\n"
+        << "AttackSpeedBaseline=" << std::clamp(settings.attackSpeedBaseline, 0.1f, 5.0f) << "\n"
+        << "MoveSpeedBoost=" << (settings.moveSpeedBoost ? 1 : 0) << "\n"
+        << "MoveSpeedValue=" << std::clamp(settings.moveSpeedValue, 0.5f, 10.0f) << "\n"
+        << "MoveSpeedBaseline=" << std::clamp(settings.moveSpeedBaseline, 0.1f, 5.0f) << "\n"
+        << "Wallhack=" << (settings.wallhack ? 1 : 0) << "\n"
+        << "ClickMapToTeleport=" << (settings.clickMapToTeleport ? 1 : 0) << "\n"
+        << "MapRadarRange=" << std::clamp(settings.mapRadarRange, 1000.0f, 25000.0f) << "\n"
+        << "PotThreshold=" << std::clamp(settings.potThreshold, 10.0f, 95.0f) << "\n"
+        << "ManaThreshold=" << std::clamp(settings.manaThreshold, 5.0f, 95.0f) << "\n"
+        << "PullDistance=" << std::clamp(settings.pullDistance, 100.0f, 15000.0f) << "\n"
+        << "PullOffsetX=" << std::clamp(settings.pullOffsetX, -1000.0f, 1000.0f) << "\n"
+        << "PullOffsetY=" << std::clamp(settings.pullOffsetY, -1000.0f, 1000.0f) << "\n"
+        << "AoeAttackRadius=" << std::clamp(settings.aoeAttackRadius, 50.0f, 2000.0f) << "\n"
+        << "MeleeApproachRange=" << std::clamp(settings.meleeApproachRange, 50.0f, 1000.0f) << "\n"
+        << "TeleportStepSize=" << std::clamp(settings.teleportStepSize, 50.0f, 2000.0f) << "\n"
+        << "MaxPullPerTick=" << std::clamp(settings.maxPullPerTick, 1, 512) << "\n"
+        << "PotCooldownMs=" << std::clamp<uint32_t>(settings.potCooldownMs, 50u, 10000u) << "\n"
+        << "ManaPotCooldownMs=" << std::clamp<uint32_t>(settings.manaPotCooldownMs, 50u, 10000u) << "\n"
+        << "AttackCooldownMs=" << std::clamp<uint32_t>(settings.attackCooldownMs, 25u, 5000u) << "\n"
+        << "PickupCooldownMs=" << std::clamp<uint32_t>(settings.pickupCooldownMs, 50u, 5000u) << "\n"
+        << "PullIntervalMs=" << std::clamp<uint32_t>(settings.pullIntervalMs, 20u, 5000u) << "\n"
+        << "PotKeyIndex=" << std::clamp(settings.potKeyIndex, 0, 7) << "\n"
+        << "ManaPotKeyIndex=" << std::clamp(settings.manaPotKeyIndex, 0, 7) << "\n"
+        << "AttackKeyIndex=" << std::clamp(settings.attackKeyIndex, 0, 4) << "\n"
+        << "PickupKeyIndex=" << std::clamp(settings.pickupKeyIndex, 0, 4) << "\n"
+        << "ChatIntervalMs=" << std::clamp<uint32_t>(settings.chatIntervalMs, 2000u, 600000u) << "\n"
+        << "ChatMessage=" << safeChat << "\n\n"
         << "[Skills]\n";
 
     for (size_t i = 0; i < settings.skillSlots.size(); ++i) {
-        const auto& sl = settings.skillSlots[i];
-        out << "Skill" << (i + 1) << "Enabled=" << b(sl.enabled) << "\n"
-            << "Skill" << (i + 1) << "KeyIndex=" << sl.keyIndex << "\n"
-            << "Skill" << (i + 1) << "CooldownMs=" << sl.cooldownMs << "\n";
+        const auto& s = settings.skillSlots[i];
+        out << "Skill" << (i + 1) << "Enabled=" << (s.enabled ? 1 : 0) << "\n"
+            << "Skill" << (i + 1) << "KeyIndex=" << std::clamp(s.keyIndex, 0, 7) << "\n"
+            << "Skill" << (i + 1) << "CooldownMs=" << std::clamp<uint32_t>(s.cooldownMs, 200u, 300000u) << "\n";
     }
-
-    std::string sanitizedMsg = settings.chatMessage;
-    std::replace(sanitizedMsg.begin(), sanitizedMsg.end(), '\r', ' ');
-    std::replace(sanitizedMsg.begin(), sanitizedMsg.end(), '\n', ' ');
-    out << "\n[ChatMacro]\n"
-        << "AutoChat=" << b(settings.autoChat) << "\n"
-        << "ChatIntervalMs=" << settings.chatIntervalMs << "\n"
-        << "ChatMessage=" << sanitizedMsg << "\n";
 
     return out.good();
 }
 
-inline bool LoadSettingsIni(const std::string& filePath, BotSettings& settings, std::string* outError = nullptr) {
+inline bool LoadBotSettingsIni(const std::string& filePath,
+                               BotSettings& settings,
+                               bool& overlayMode,
+                               bool& alwaysOnTop,
+                               int& overlayOpacityPercent,
+                               std::string* outError = nullptr) {
     std::ifstream in(Metin2::PathFromUtf8(filePath), std::ios::in);
     if (!in.is_open()) {
         if (outError) *outError = "Ayar dosyasi acilamadi: " + filePath;
         return false;
     }
 
-    BotSettings loaded{};
-    std::string line;
-    auto parseBool = [](const std::string& v) {
-        return (v == "1" || v == "true" || v == "TRUE" || v == "True");
+    BotSettings loaded = settings;
+    // Guvenlik: program acilisinda aktif saldiri / hile yazma modlari kapali baslar
+    loaded.autoFarm = false;
+    loaded.autoAttack = false;
+    loaded.mobPull = false;
+    loaded.wallhack = false;
+    loaded.attackSpeedBoost = false;
+    loaded.moveSpeedBoost = false;
+    loaded.autoChat = false;
+
+    bool loadedOverlay = overlayMode;
+    bool loadedTop = alwaysOnTop;
+    int loadedOpacity = overlayOpacityPercent;
+
+    auto parseBool = [](std::string_view v) noexcept -> bool {
+        return v == "1" || v == "true" || v == "TRUE";
     };
-    auto parseFloat = [](const std::string& v, float& dst, float minV, float maxV) {
+    auto parseInt = [](const std::string& v, int& outVal) noexcept -> bool {
+        if (v.empty()) return false;
+        int parsed = 0;
+        const char* b = v.data();
+        const char* e = v.data() + v.size();
+        auto [ptr, ec] = std::from_chars(b, e, parsed, 10);
+        if (ec != std::errc{} || ptr != e) return false;
+        outVal = parsed;
+        return true;
+    };
+    auto parseFloat = [](const std::string& v, float& outVal) noexcept -> bool {
+        if (v.empty()) return false;
         char* endPtr = nullptr;
         const float parsed = std::strtof(v.c_str(), &endPtr);
-        if (endPtr != v.c_str() && std::isfinite(parsed)) {
-            dst = std::clamp(parsed, minV, maxV);
-        }
-    };
-    auto parseInt = [](const std::string& v, int& dst, int minV, int maxV) {
-        char* endPtr = nullptr;
-        const long parsed = std::strtol(v.c_str(), &endPtr, 10);
-        if (endPtr != v.c_str()) {
-            dst = std::clamp(static_cast<int>(parsed), minV, maxV);
-        }
-    };
-    auto parseU32 = [](const std::string& v, uint32_t& dst, uint32_t minV, uint32_t maxV) {
-        size_t parsed = 0;
-        if (Metin2::ParseDecSize(v, parsed)) {
-            dst = static_cast<uint32_t>(std::clamp<size_t>(parsed, minV, maxV));
-        }
+        if (endPtr == v.c_str() || *endPtr != '\0' || !std::isfinite(parsed)) return false;
+        outVal = parsed;
+        return true;
     };
 
+    std::string line;
     while (std::getline(in, line)) {
         std::string trimmed = Metin2::TrimCopy(line);
         if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';' || trimmed[0] == '[') {
@@ -3406,78 +3486,85 @@ inline bool LoadSettingsIni(const std::string& filePath, BotSettings& settings, 
         const std::string key = Metin2::TrimCopy(std::string_view(trimmed).substr(0, eqPos));
         const std::string val = Metin2::TrimCopy(std::string_view(trimmed).substr(eqPos + 1));
 
-        if (key == "AutoFarm") loaded.autoFarm = parseBool(val);
-        else if (key == "AutoPot") loaded.autoPot = parseBool(val);
-        else if (key == "AutoManaPot") loaded.autoManaPot = parseBool(val);
-        else if (key == "AutoAttack") loaded.autoAttack = parseBool(val);
-        else if (key == "AutoPickup") loaded.autoPickup = parseBool(val);
-        else if (key == "AutoSkill") loaded.autoSkill = parseBool(val);
-        else if (key == "MobPull") loaded.mobPull = parseBool(val);
-        else if (key == "AttackWithoutTarget") loaded.attackWithoutTarget = parseBool(val);
-        else if (key == "LockTargetVID") loaded.lockTargetVID = parseBool(val);
-        else if (key == "InputMethod") {
-            int im = 0;
-            parseInt(val, im, 0, 1);
-            loaded.inputMethod = static_cast<InputMethod>(im);
-        } else if (key == "TargetMonsters") loaded.targetMonsters = parseBool(val);
-        else if (key == "TargetMetins") loaded.targetMetins = parseBool(val);
-        else if (key == "TargetBosses") loaded.targetBosses = parseBool(val);
-        else if (key == "ExcludeMetinFromPull") loaded.excludeMetinFromPull = parseBool(val);
-        else if (key == "AoeMultiTarget") loaded.aoeMultiTarget = parseBool(val);
-        else if (key == "MoveToPriorityTarget") loaded.moveToPriorityTarget = parseBool(val);
-        else if (key == "TargetPriority") {
-            int tp = 0;
-            parseInt(val, tp, 0, 3);
-            loaded.targetPriority = static_cast<TargetPriority>(tp);
-        } else if (key == "PotThreshold") parseFloat(val, loaded.potThreshold, 1.0f, 99.0f);
-        else if (key == "ManaThreshold") parseFloat(val, loaded.manaThreshold, 1.0f, 99.0f);
-        else if (key == "StopAttackWhenOutOfPots") loaded.stopAttackWhenOutOfPots = parseBool(val);
-        else if (key == "MaxPotRetriesWithoutHeal") parseInt(val, loaded.maxPotRetriesWithoutHeal, 1, 20);
-        else if (key == "AutoRespawn") loaded.autoRespawn = parseBool(val);
-        else if (key == "RespawnKeyIndex") parseInt(val, loaded.respawnKeyIndex, 0, 32);
-        else if (key == "RespawnDelayMs") parseU32(val, loaded.respawnDelayMs, 200u, 30000u);
-        else if (key == "RespawnRetryMs") parseU32(val, loaded.respawnRetryMs, 500u, 30000u);
-        else if (key == "ResumeAttackHpThreshold") parseFloat(val, loaded.resumeAttackHpThreshold, 5.0f, 99.0f);
-        else if (key == "AttackSpeedBoost") loaded.attackSpeedBoost = parseBool(val);
-        else if (key == "AttackSpeedValue") parseFloat(val, loaded.attackSpeedValue, 0.5f, 10.0f);
-        else if (key == "AttackSpeedBaseline") parseFloat(val, loaded.attackSpeedBaseline, 0.2f, 5.0f);
-        else if (key == "Wallhack") loaded.wallhack = parseBool(val);
-        else if (key == "ClickMapToTeleport") loaded.clickMapToTeleport = parseBool(val);
-        else if (key == "MapRadarRange") parseFloat(val, loaded.mapRadarRange, 500.0f, 20000.0f);
-        else if (key == "PullDistance") parseFloat(val, loaded.pullDistance, 100.0f, 15000.0f);
-        else if (key == "PullOffsetX") parseFloat(val, loaded.pullOffsetX, -500.0f, 500.0f);
-        else if (key == "PullOffsetY") parseFloat(val, loaded.pullOffsetY, -500.0f, 500.0f);
-        else if (key == "AoeAttackRadius") parseFloat(val, loaded.aoeAttackRadius, 50.0f, 3000.0f);
-        else if (key == "MeleeApproachRange") parseFloat(val, loaded.meleeApproachRange, 30.0f, 1500.0f);
-        else if (key == "TeleportStepSize") parseFloat(val, loaded.teleportStepSize, 50.0f, 2500.0f);
-        else if (key == "MaxPullPerTick") parseInt(val, loaded.maxPullPerTick, 1, 256);
-        else if (key == "PotCooldownMs") parseU32(val, loaded.potCooldownMs, 50u, 60000u);
-        else if (key == "ManaPotCooldownMs") parseU32(val, loaded.manaPotCooldownMs, 50u, 60000u);
-        else if (key == "AttackCooldownMs") parseU32(val, loaded.attackCooldownMs, 20u, 10000u);
-        else if (key == "PickupCooldownMs") parseU32(val, loaded.pickupCooldownMs, 20u, 10000u);
-        else if (key == "PullIntervalMs") parseU32(val, loaded.pullIntervalMs, 20u, 10000u);
-        else if (key == "ScanIntervalMs") parseU32(val, loaded.scanIntervalMs, 10u, 2000u);
-        else if (key == "PotKeyIndex") parseInt(val, loaded.potKeyIndex, 0, 32);
-        else if (key == "ManaPotKeyIndex") parseInt(val, loaded.manaPotKeyIndex, 0, 32);
-        else if (key == "AttackKeyIndex") parseInt(val, loaded.attackKeyIndex, 0, 32);
-        else if (key == "PickupKeyIndex") parseInt(val, loaded.pickupKeyIndex, 0, 32);
-        else if (key == "AutoChat") loaded.autoChat = parseBool(val);
-        else if (key == "ChatIntervalMs") parseU32(val, loaded.chatIntervalMs, 1000u, 600000u);
-        else if (key == "ChatMessage") {
-            if (!val.empty()) {
-                loaded.chatMessage = val;
-            }
-        } else {
+        int iv = 0;
+        float fv = 0.0f;
+
+        if (key == "OverlayMode") { loadedOverlay = parseBool(val); }
+        else if (key == "AlwaysOnTop") { loadedTop = parseBool(val); }
+        else if (key == "OverlayOpacityPercent" && parseInt(val, iv)) { loadedOpacity = std::clamp(iv, 45, 100); }
+        else if (key == "InputMethod" && parseInt(val, iv)) { loaded.inputMethod = (iv == 1) ? InputMethod::ForegroundSendInput : InputMethod::BackgroundPostMessage; }
+        else if (key == "ScanIntervalMs" && parseInt(val, iv)) { loaded.scanIntervalMs = static_cast<uint32_t>(std::clamp(iv, 20, 250)); }
+        else if (key == "AutoPot") { loaded.autoPot = parseBool(val); }
+        else if (key == "AutoManaPot") { loaded.autoManaPot = parseBool(val); }
+        else if (key == "AutoPickup") { loaded.autoPickup = parseBool(val); }
+        else if (key == "AreaPickupSweep") { loaded.areaPickupSweep = parseBool(val); }
+        else if (key == "PickupSweepRadius" && parseFloat(val, fv)) { loaded.pickupSweepRadius = std::clamp(fv, 250.0f, 2500.0f); }
+        else if (key == "PickupSweepIntervalMs" && parseInt(val, iv)) { loaded.pickupSweepIntervalMs = static_cast<uint32_t>(std::clamp(iv, 1000, 15000)); }
+        else if (key == "AutoSkill") { loaded.autoSkill = parseBool(val); }
+        else if (key == "AttackWithoutTarget") { loaded.attackWithoutTarget = parseBool(val); }
+        else if (key == "LockTargetVID") { loaded.lockTargetVID = parseBool(val); }
+        else if (key == "TargetMonsters") { loaded.targetMonsters = parseBool(val); }
+        else if (key == "TargetMetins") { loaded.targetMetins = parseBool(val); }
+        else if (key == "TargetBosses") { loaded.targetBosses = parseBool(val); }
+        else if (key == "ExcludeMetinFromPull") { loaded.excludeMetinFromPull = parseBool(val); }
+        else if (key == "AoeMultiTarget") { loaded.aoeMultiTarget = parseBool(val); }
+        else if (key == "MoveToPriorityTarget") { loaded.moveToPriorityTarget = parseBool(val); }
+        else if (key == "TargetPriority" && parseInt(val, iv)) { loaded.targetPriority = static_cast<TargetPriority>(std::clamp(iv, 0, 3)); }
+        else if (key == "StopAttackWhenOutOfPots") { loaded.stopAttackWhenOutOfPots = parseBool(val); }
+        else if (key == "MaxPotRetriesWithoutHeal" && parseInt(val, iv)) { loaded.maxPotRetriesWithoutHeal = std::clamp(iv, 1, 50); }
+        else if (key == "AutoRespawn") { loaded.autoRespawn = parseBool(val); }
+        else if (key == "RespawnKeyIndex" && parseInt(val, iv)) { loaded.respawnKeyIndex = std::clamp(iv, 0, 3); }
+        else if (key == "RespawnUseMouseClick") { loaded.respawnUseMouseClick = parseBool(val); }
+        else if (key == "RespawnClickX" && parseInt(val, iv)) { loaded.respawnClickX = iv; }
+        else if (key == "RespawnClickY" && parseInt(val, iv)) { loaded.respawnClickY = iv; }
+        else if (key == "RespawnDelayMs" && parseInt(val, iv)) { loaded.respawnDelayMs = static_cast<uint32_t>(std::clamp(iv, 0, 60000)); }
+        else if (key == "RespawnRetryMs" && parseInt(val, iv)) { loaded.respawnRetryMs = static_cast<uint32_t>(std::clamp(iv, 250, 60000)); }
+        else if (key == "ResumeAttackHpThreshold" && parseFloat(val, fv)) { loaded.resumeAttackHpThreshold = std::clamp(fv, 10.0f, 100.0f); }
+        else if (key == "AutoBindMaxHp" && parseInt(val, iv)) { loaded.autoBindMaxHp = static_cast<uint32_t>(std::clamp(iv, 0, 200000000)); }
+        else if (key == "AutoBindMaxSp" && parseInt(val, iv)) { loaded.autoBindMaxSp = static_cast<uint32_t>(std::clamp(iv, 0, 200000000)); }
+        else if (key == "AttackSpeedBoost") { loaded.attackSpeedBoost = parseBool(val); }
+        else if (key == "AttackSpeedValue" && parseFloat(val, fv)) { loaded.attackSpeedValue = std::clamp(fv, 0.5f, 10.0f); }
+        else if (key == "AttackSpeedBaseline" && parseFloat(val, fv)) { loaded.attackSpeedBaseline = std::clamp(fv, 0.1f, 5.0f); }
+        else if (key == "MoveSpeedBoost") { loaded.moveSpeedBoost = parseBool(val); }
+        else if (key == "MoveSpeedValue" && parseFloat(val, fv)) { loaded.moveSpeedValue = std::clamp(fv, 0.5f, 10.0f); }
+        else if (key == "MoveSpeedBaseline" && parseFloat(val, fv)) { loaded.moveSpeedBaseline = std::clamp(fv, 0.1f, 5.0f); }
+        else if (key == "Wallhack") { loaded.wallhack = parseBool(val); }
+        else if (key == "ClickMapToTeleport") { loaded.clickMapToTeleport = parseBool(val); }
+        else if (key == "MapRadarRange" && parseFloat(val, fv)) { loaded.mapRadarRange = std::clamp(fv, 1000.0f, 25000.0f); }
+        else if (key == "PotThreshold" && parseFloat(val, fv)) { loaded.potThreshold = std::clamp(fv, 10.0f, 95.0f); }
+        else if (key == "ManaThreshold" && parseFloat(val, fv)) { loaded.manaThreshold = std::clamp(fv, 5.0f, 95.0f); }
+        else if (key == "PullDistance" && parseFloat(val, fv)) { loaded.pullDistance = std::clamp(fv, 100.0f, 15000.0f); }
+        else if (key == "PullOffsetX" && parseFloat(val, fv)) { loaded.pullOffsetX = std::clamp(fv, -1000.0f, 1000.0f); }
+        else if (key == "PullOffsetY" && parseFloat(val, fv)) { loaded.pullOffsetY = std::clamp(fv, -1000.0f, 1000.0f); }
+        else if (key == "AoeAttackRadius" && parseFloat(val, fv)) { loaded.aoeAttackRadius = std::clamp(fv, 50.0f, 2000.0f); }
+        else if (key == "MeleeApproachRange" && parseFloat(val, fv)) { loaded.meleeApproachRange = std::clamp(fv, 50.0f, 1000.0f); }
+        else if (key == "TeleportStepSize" && parseFloat(val, fv)) { loaded.teleportStepSize = std::clamp(fv, 50.0f, 2000.0f); }
+        else if (key == "MaxPullPerTick" && parseInt(val, iv)) { loaded.maxPullPerTick = std::clamp(iv, 1, 512); }
+        else if (key == "PotCooldownMs" && parseInt(val, iv)) { loaded.potCooldownMs = static_cast<uint32_t>(std::clamp(iv, 50, 10000)); }
+        else if (key == "ManaPotCooldownMs" && parseInt(val, iv)) { loaded.manaPotCooldownMs = static_cast<uint32_t>(std::clamp(iv, 50, 10000)); }
+        else if (key == "AttackCooldownMs" && parseInt(val, iv)) { loaded.attackCooldownMs = static_cast<uint32_t>(std::clamp(iv, 25, 5000)); }
+        else if (key == "PickupCooldownMs" && parseInt(val, iv)) { loaded.pickupCooldownMs = static_cast<uint32_t>(std::clamp(iv, 50, 5000)); }
+        else if (key == "PullIntervalMs" && parseInt(val, iv)) { loaded.pullIntervalMs = static_cast<uint32_t>(std::clamp(iv, 20, 5000)); }
+        else if (key == "PotKeyIndex" && parseInt(val, iv)) { loaded.potKeyIndex = std::clamp(iv, 0, 7); }
+        else if (key == "ManaPotKeyIndex" && parseInt(val, iv)) { loaded.manaPotKeyIndex = std::clamp(iv, 0, 7); }
+        else if (key == "AttackKeyIndex" && parseInt(val, iv)) { loaded.attackKeyIndex = std::clamp(iv, 0, 4); }
+        else if (key == "PickupKeyIndex" && parseInt(val, iv)) { loaded.pickupKeyIndex = std::clamp(iv, 0, 4); }
+        else if (key == "ChatIntervalMs" && parseInt(val, iv)) { loaded.chatIntervalMs = static_cast<uint32_t>(std::clamp(iv, 2000, 600000)); }
+        else if (key == "ChatMessage") { loaded.chatMessage = val; }
+        else {
             for (size_t i = 0; i < loaded.skillSlots.size(); ++i) {
                 const std::string pfx = "Skill" + std::to_string(i + 1);
-                if (key == pfx + "Enabled") loaded.skillSlots[i].enabled = parseBool(val);
-                else if (key == pfx + "KeyIndex") parseInt(val, loaded.skillSlots[i].keyIndex, 0, 32);
-                else if (key == pfx + "CooldownMs") parseU32(val, loaded.skillSlots[i].cooldownMs, 100u, 600000u);
+                if (key == pfx + "Enabled") { loaded.skillSlots[i].enabled = parseBool(val); break; }
+                if (key == pfx + "KeyIndex" && parseInt(val, iv)) { loaded.skillSlots[i].keyIndex = std::clamp(iv, 0, 7); break; }
+                if (key == pfx + "CooldownMs" && parseInt(val, iv)) { loaded.skillSlots[i].cooldownMs = static_cast<uint32_t>(std::clamp(iv, 200, 300000)); break; }
             }
         }
     }
 
     settings = std::move(loaded);
+    overlayMode = loadedOverlay;
+    alwaysOnTop = loadedTop;
+    overlayOpacityPercent = loadedOpacity;
     return true;
 }
 

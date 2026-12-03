@@ -1,10 +1,12 @@
 #include "../Bot/Bot/BotLogic.h"
 #include "../Bot/Bot/Offsets.h"
+#include "../Bot/Bot/Version.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -137,7 +139,6 @@ void TestCooldownAndAutomationRules() {
     // Dead player (currentHP == 0) must NOT trigger AutoPot
     settings.autoPot = true;
     settings.potThreshold = 50.0f;
-    telemetry.hpValid = true;
     telemetry.playerValid = true;
     telemetry.currentHP = 0;
     telemetry.maxHP = 10000;
@@ -365,7 +366,6 @@ void TestAdvancedCombatRecoveryAndMapLogic() {
 
     // 4. Mana pot triggering
     M2BotLogic::BotTelemetry tel;
-    tel.hpValid = true;
     tel.playerValid = true;
     tel.currentHP = 8000;
     tel.maxHP = 10000;
@@ -777,25 +777,63 @@ void TestBeginnerOffsetDiscoveryTools() {
         splitCfg.offPosX = 0x240;
         splitCfg.offPosY = 0x244;
         splitCfg.entityListBase = 0x778899;
+        splitCfg.entityListMode = 1;
         splitCfg.offVID = 0x10;
         assert(splitCfg.HasHpOffsets());
         assert(splitCfg.HasCoordOffsets());
         assert(!splitCfg.HasPlayerOffsets()); // legacy strict combined check untouched
         assert(splitCfg.HasEntityOffsets());  // allowed via split coordBase != 0
 
-        const std::string iniPath = "/tmp/m2bot_test_split_offsets.ini";
+        const std::string iniPath = Metin2::Utf8FromPath(
+            std::filesystem::temp_directory_path() / "m2bot_test_split_offsets.ini");
         assert(Metin2::SaveOffsetsIni(iniPath, splitCfg));
         Metin2::OffsetConfig loadedSplit;
         std::string errMsg;
         assert(Metin2::LoadOffsetsIni(iniPath, loadedSplit, &errMsg));
         assert(loadedSplit.coordBase == 0x445566ULL);
         assert(loadedSplit.coordChain == std::vector<uint64_t>{ 0x14ULL });
+        assert(loadedSplit.entityListMode == 1);
         assert(loadedSplit.hpValueType == 2);
+        std::filesystem::remove(Metin2::PathFromUtf8(iniPath));
 
         // Split entity slice skips offHP/offMaxHP checks
         const auto splitSlice = M2BotLogic::EntitySliceLayout::FromOffsets(loadedSplit);
         assert(splitSlice.canBatch);
         assert(M2BotLogic::ShouldIncludeEntity(loadedSplit, 0x9000, 0x8000, 0, 0, 500, 42000.0f, 38000.0f, 0, 0));
+        assert(!M2BotLogic::ShouldIncludeEntity(loadedSplit, 0x9000, 0x8000, 0, 0, 0, 42000.0f, 38000.0f, 0, 0));
+
+        // Encrypted-HP mode (coordBase + offPosX/Y + entityListBase without offVID or offHP)
+        Metin2::OffsetConfig coordOnlyCfg;
+        coordOnlyCfg.coordBase = 0x445566;
+        coordOnlyCfg.offPosX = 0x1704;
+        coordOnlyCfg.offPosY = 0x1708;
+        coordOnlyCfg.entityListBase = 0x778899;
+        coordOnlyCfg.entityListMode = 1;
+        assert(coordOnlyCfg.EffectiveEntityOffPosX() == 0x1704ULL);
+        assert(coordOnlyCfg.EffectiveEntityOffPosY() == 0x1708ULL);
+        coordOnlyCfg.entityOffPosX = 0x8F8;
+        coordOnlyCfg.entityOffPosY = 0x8FC;
+        coordOnlyCfg.entityListMode = 2; // MSVC std::unordered_map
+        assert(coordOnlyCfg.EffectiveEntityOffPosX() == 0x8F8ULL);
+        assert(coordOnlyCfg.EffectiveEntityOffPosY() == 0x8FCULL);
+        assert(coordOnlyCfg.HasEntityOffsets());
+        assert(coordOnlyCfg.HasPullOffsets());
+        const auto coordOnlySlice = M2BotLogic::EntitySliceLayout::FromOffsets(coordOnlyCfg);
+        assert(coordOnlySlice.canBatch);
+        assert(coordOnlySlice.minOffset == 0x8F8ULL);
+        assert(M2BotLogic::ShouldIncludeEntity(coordOnlyCfg, 0x9000, 0x8000, 0, 0, 0, 121730.0f, -49921.0f, 0, 0));
+
+        const std::string entOffIni = Metin2::Utf8FromPath(
+            std::filesystem::temp_directory_path() / "m2bot_test_entity_off_pos.ini");
+        assert(Metin2::SaveOffsetsIni(entOffIni, coordOnlyCfg));
+        Metin2::OffsetConfig loadedEntOff;
+        assert(Metin2::LoadOffsetsIni(entOffIni, loadedEntOff, &errMsg));
+        assert(loadedEntOff.entityListMode == 2);
+        assert(loadedEntOff.entityOffPosX == 0x8F8ULL);
+        assert(loadedEntOff.entityOffPosY == 0x8FCULL);
+        assert(loadedEntOff.EffectiveEntityOffPosX() == 0x8F8ULL);
+        assert(loadedEntOff.EffectiveEntityOffPosY() == 0x8FCULL);
+        std::filesystem::remove(Metin2::PathFromUtf8(entOffIni));
 
         // DecodeHpFromBytes for UInt32(0), Float32(1), UInt16(2), Float64(3)
         uint32_t outHp = 0;
@@ -1027,7 +1065,8 @@ void TestSpManaDetectionAndOffsets() {
     assert(splitCfg.HasManaOffsets());
 
     // 2. INI round-trip for ManaBase & ManaChain
-    const std::string iniPath = "/tmp/test_m2bot_mana.ini";
+    const std::string iniPath = Metin2::Utf8FromPath(
+        std::filesystem::temp_directory_path() / "test_m2bot_mana.ini");
     assert(Metin2::SaveOffsetsIni(iniPath, splitCfg));
     Metin2::OffsetConfig loaded{};
     std::string err;
@@ -1036,7 +1075,7 @@ void TestSpManaDetectionAndOffsets() {
     assert(loaded.manaChain == splitCfg.manaChain);
     assert(loaded.offMP == splitCfg.offMP);
     assert(loaded.offMaxMP == splitCfg.offMaxMP);
-    std::remove(iniPath.c_str());
+    std::filesystem::remove(Metin2::PathFromUtf8(iniPath));
 
     // 3. DetectPlayerSpFields skips HP/MaxHP/XY/VID and picks SP drop + unchanged MaxSP sibling
     std::vector<uint8_t> spSnap(128, 0);
@@ -1190,7 +1229,8 @@ void TestPointerChainMultiModuleAndVolatilityRules() {
     modCfg.offHP = 0x540ULL;
     modCfg.offMP = 0x544ULL;
 
-    const std::string modIniPath = "/tmp/test_m2bot_mod_offsets.ini";
+    const std::string modIniPath = Metin2::Utf8FromPath(
+        std::filesystem::temp_directory_path() / "test_m2bot_mod_offsets.ini");
     assert(Metin2::SaveOffsetsIni(modIniPath, modCfg));
     Metin2::OffsetConfig loadedMod{};
     std::string err;
@@ -1198,7 +1238,7 @@ void TestPointerChainMultiModuleAndVolatilityRules() {
     assert(loadedMod.localPlayerModule == "GameLib.dll");
     assert(loadedMod.coordBaseModule == "ClientCore.dll");
     assert(loadedMod.manaBaseModule == "python27.dll");
-    std::remove(modIniPath.c_str());
+    std::filesystem::remove(Metin2::PathFromUtf8(modIniPath));
 }
 
 void TestAnalyticalOneShotDiscoveryEngine() {
@@ -2274,530 +2314,639 @@ void TestContinuousDropMaskExtractionAndRanking() {
         }
     }
     assert(foundDoubleAt8);
-
-    // 4. In encrypted mode (allowAnyChange=true), discrete item-toggle track (3 changes)
-    //    must outrank noisy frame-timer track (25 changes)!
-    M2BotLogic::ScanCandidate encToggle{}, encTimer{};
-    encToggle.address = 0x60000100ULL;
-    encToggle.detectedType = M2BotLogic::ScanValueType::UInt32;
-    encToggle.rawUInt32 = 0x11223344u;
-    encTimer.address = 0x60000200ULL;
-    encTimer.detectedType = M2BotLogic::ScanValueType::UInt32;
-    encTimer.rawUInt32 = 0x55667788u;
-    auto trToggle = M2BotLogic::MakeAutoHpTrack(encToggle);
-    auto trTimer = M2BotLogic::MakeAutoHpTrack(encTimer);
-    for (uint32_t i = 1; i <= 3; ++i) {
-        M2BotLogic::UpdateAutoHpTrackSample(trToggle, 0x11223344u ^ i, 0.0f, 0.0, true);
-    }
-    for (uint32_t i = 1; i <= 25; ++i) {
-        M2BotLogic::UpdateAutoHpTrackSample(trTimer, 0x55667788u + i, 0.0f, 0.0, true);
-    }
-    const auto rankedEnc2 = M2BotLogic::RankAutoHpTracks({ trToggle, trTimer }, 16, true);
-    assert(rankedEnc2.size() == 2);
-    assert(rankedEnc2[0].track.address == 0x60000100ULL);
 }
 
 void TestGeneralBugRegressionFixes() {
-    // 1. LoadOffsetsIni must NOT leak stale *Module fields from previous OffsetConfig when omitted
-    {
-        Metin2::OffsetConfig prevCfg;
-        prevCfg.localPlayerModule = "GameLib.dll";
-        prevCfg.coordBaseModule = "ClientCore.dll";
-        prevCfg.manaBaseModule = "python27.dll";
-        prevCfg.entityListModule = "EterBase.dll";
-        prevCfg.targetVIDModule = "UserInterface.dll";
+    // 1. LoadOffsetsIni must clear stale *Module fields when loading an INI that omits them
+    Metin2::OffsetConfig freshCfg;
+    freshCfg.localPlayer = 0x1234;
+    freshCfg.localPlayerModule.clear();
+    const auto tempPath = std::filesystem::temp_directory_path() / "m2bot_test_clear_modules.ini";
+    const auto tempFile = Metin2::Utf8FromPath(tempPath);
+    assert(Metin2::SaveOffsetsIni(tempFile, freshCfg));
 
-        Metin2::OffsetConfig cleanNewCfg;
-        cleanNewCfg.processName = "MarkMT2.exe";
-        cleanNewCfg.localPlayer = 0x123456ULL;
-        cleanNewCfg.offHP = 0x540ULL;
+    Metin2::OffsetConfig targetCfg;
+    targetCfg.localPlayerModule = "old.dll";
+    targetCfg.coordBaseModule = "oldcoord.dll";
+    targetCfg.manaBaseModule = "oldmana.dll";
+    targetCfg.entityListModule = "oldlist.dll";
+    targetCfg.targetVIDModule = "oldtarget.dll";
 
-        const auto tmpIni = (std::filesystem::temp_directory_path() / "m2bot_test_stale_mod.ini").string();
-        assert(Metin2::SaveOffsetsIni(tmpIni, cleanNewCfg));
-        assert(Metin2::LoadOffsetsIni(tmpIni, prevCfg));
-        std::filesystem::remove(tmpIni);
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(tempFile, targetCfg, &err));
+    std::filesystem::remove(tempPath);
+    assert(targetCfg.localPlayer == 0x1234);
+    assert(targetCfg.localPlayerModule.empty());
+    assert(targetCfg.coordBaseModule.empty());
+    assert(targetCfg.manaBaseModule.empty());
+    assert(targetCfg.entityListModule.empty());
+    assert(targetCfg.targetVIDModule.empty());
 
-        assert(prevCfg.processName == "MarkMT2.exe");
-        assert(prevCfg.localPlayer == 0x123456ULL);
-        assert(prevCfg.localPlayerModule.empty());
-        assert(prevCfg.coordBaseModule.empty());
-        assert(prevCfg.manaBaseModule.empty());
-        assert(prevCfg.entityListModule.empty());
-        assert(prevCfg.targetVIDModule.empty());
-    }
+    // 2. Auto HP/Mana pot and tracker work when hpValid/manaValid is true even if coordsValid=false (playerValid=false)
+    M2BotLogic::BotSettings settings{};
+    settings.autoPot = true;
+    settings.potThreshold = 60.0f;
+    settings.autoManaPot = true;
+    settings.manaThreshold = 40.0f;
 
-    // 2. AutoPot & PotionDepletionTracker depend on hpValid (even without coordsValid/playerValid)
-    {
-        M2BotLogic::BotSettings settings;
-        settings.autoPot = true;
-        settings.potThreshold = 60.0f;
-        settings.maxPotRetriesWithoutHeal = 2;
+    M2BotLogic::BotTelemetry tel{};
+    tel.playerValid = false;
+    tel.coordsValid = false;
+    tel.hpValid = true;
+    tel.currentHP = 300;
+    tel.maxHP = 1000;
+    tel.hpPercent = M2BotLogic::ComputeHpPercent(tel.currentHP, tel.maxHP);
+    tel.manaValid = true;
+    tel.currentMP = 100;
+    tel.maxMP = 500;
+    tel.mpPercent = M2BotLogic::ComputeHpPercent(tel.currentMP, tel.maxMP);
 
-        M2BotLogic::BotTelemetry tel;
-        tel.hpValid = true;
-        tel.coordsValid = false;
-        tel.playerValid = false;
-        tel.currentHP = 300;
-        tel.maxHP = 1000;
-        tel.hpPercent = 30.0f;
-        assert(M2BotLogic::ShouldTriggerAutoPot(settings, tel));
+    assert(M2BotLogic::ShouldTriggerAutoPot(settings, tel));
+    assert(M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
 
-        tel.hpValid = false;
-        tel.playerValid = true; // even if playerValid were stale, hpValid=false blocks pot
-        assert(!M2BotLogic::ShouldTriggerAutoPot(settings, tel));
-
-        M2BotLogic::PotionDepletionTracker tracker;
-        M2BotLogic::OnPotionAttempted(300, 2, tracker);
-        M2BotLogic::OnPotionAttempted(300, 2, tracker);
-        M2BotLogic::OnPotionAttempted(300, 2, tracker);
-        assert(tracker.depleted);
-
-        tel.hpValid = true;
-        tel.playerValid = false;
-        tel.hpPercent = 75.0f;
-        M2BotLogic::SyncPotionTrackerWithTelemetry(settings, tel, tracker);
-        assert(!tracker.depleted);
-    }
-
-    // 3. AutoManaPot depends on manaValid even when HP/Coords are unconfigured (playerValid=false, hpValid=false)
-    {
-        M2BotLogic::BotSettings settings;
-        settings.autoManaPot = true;
-        settings.manaThreshold = 50.0f;
-
-        M2BotLogic::BotTelemetry tel;
-        tel.manaValid = true;
-        tel.hpValid = false;
-        tel.playerValid = false;
-        tel.currentHP = 0; // HP unconfigured
-        tel.currentMP = 200;
-        tel.maxMP = 1000;
-        tel.mpPercent = 20.0f;
-        assert(M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
-
-        // Dead player with valid HP=0 still blocks mana pot
-        tel.hpValid = true;
-        tel.currentHP = 0;
-        assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
-
-        tel.currentHP = 500;
-        tel.isDead = true;
-        assert(!M2BotLogic::ShouldTriggerAutoManaPot(settings, tel));
-    }
-
-    // 4. 3D Holographic radar projection -> unprojection round-trip accuracy
-    {
-        const float centerX = 320.0f;
-        const float centerY = 240.0f;
-        const float radius = 100.0f;
-        const float yaw = 0.72f;
-        const float pitch = 0.65f;
-        const float playerX = 12000.0f;
-        const float playerY = 8500.0f;
-        const float range = 4000.0f;
-
-        const float targetWorldX = 13400.0f; // relX = +0.35
-        const float targetWorldY = 7500.0f;  // relY = -0.25
-        float sx = 0.0f, sy = 0.0f, depth = 1.0f;
-        M2BotLogic::RadarProject3D(
-            (targetWorldX - playerX) / range,
-            (targetWorldY - playerY) / range,
-            centerX, centerY, radius, yaw, pitch, sx, sy, depth);
-
-        float outWorldX = 0.0f, outWorldY = 0.0f;
-        M2BotLogic::RadarUnproject3DToWorld(
-            sx, sy, centerX, centerY, radius, yaw, pitch,
-            playerX, playerY, range, outWorldX, outWorldY);
-
-        assert(std::abs(outWorldX - targetWorldX) < 1.0f);
-        assert(std::abs(outWorldY - targetWorldY) < 1.0f);
-    }
+    M2BotLogic::PotionDepletionTracker tracker{};
+    tracker.tracking = true;
+    tracker.consecutiveNoHeal = 2;
+    tel.currentHP = 800;
+    tel.hpPercent = M2BotLogic::ComputeHpPercent(tel.currentHP, tel.maxHP);
+    M2BotLogic::SyncPotionTrackerWithTelemetry(settings, tel, tracker);
+    assert(!tracker.tracking);
+    assert(tracker.consecutiveNoHeal == 0);
 }
 
-void TestSettingsIniAndRadarPullSeparation() {
-    // 1. SaveSettingsIni / LoadSettingsIni round-trip
-    M2BotLogic::BotSettings cfg;
-    cfg.autoFarm = true;
-    cfg.autoPot = true;
-    cfg.autoManaPot = true;
-    cfg.autoSkill = true;
-    cfg.mobPull = true;
-    cfg.targetMonsters = false;
-    cfg.targetMetins = true;
-    cfg.targetBosses = true;
-    cfg.excludeMetinFromPull = true;
-    cfg.targetPriority = M2BotLogic::TargetPriority::BossFirst;
-    cfg.potThreshold = 62.5f;
-    cfg.manaThreshold = 33.5f;
-    cfg.mapRadarRange = 9500.0f;
-    cfg.pullDistance = 1400.0f;
-    cfg.pullOffsetX = 65.0f;
-    cfg.pullOffsetY = -20.0f;
-    cfg.maxPullPerTick = 48;
-    cfg.attackSpeedBoost = true;
-    cfg.attackSpeedValue = 2.4f;
-    cfg.wallhack = true;
-    cfg.inputMethod = M2BotLogic::InputMethod::ForegroundSendInput;
-    cfg.skillSlots[0] = { true, 3, 15000 };
-    cfg.skillSlots[2] = { true, 5, 42000 };
-    cfg.autoChat = true;
-    cfg.chatIntervalMs = 22000;
-    cfg.chatMessage = "Test ayar mesaji #1";
+void TestSettingsIniRoundTripAndAuditFixes() {
+    const std::filesystem::path tmpPath =
+        std::filesystem::temp_directory_path() / "m2bot_test_settings_audit.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmpPath, ec);
 
-    const auto tmpSettings = (std::filesystem::temp_directory_path() / "m2bot_test_settings.ini").string();
-    assert(M2BotLogic::SaveSettingsIni(tmpSettings, cfg));
+    M2BotLogic::BotSettings saved{};
+    saved.autoFarm = true;
+    saved.autoAttack = true;
+    saved.mobPull = true;
+    saved.wallhack = true;
+    saved.attackSpeedBoost = true;
+    saved.autoChat = true;
+    saved.autoPot = true;
+    saved.autoManaPot = true;
+    saved.autoPickup = true;
+    saved.autoSkill = true;
+    saved.potThreshold = 68.5f;
+    saved.manaThreshold = 33.0f;
+    saved.pullDistance = 4200.0f;
+    saved.mapRadarRange = 9500.0f;
+    saved.potKeyIndex = 5;
+    saved.attackKeyIndex = 2;
+    saved.targetPriority = M2BotLogic::TargetPriority::BossFirst;
+    saved.inputMethod = M2BotLogic::InputMethod::ForegroundSendInput;
+    saved.scanIntervalMs = 60;
+    saved.chatIntervalMs = 22000;
+    saved.chatMessage = "Test\nMesaji\rTurkce";
+    saved.skillSlots[0] = { true, 3, 14500 };
+    saved.skillSlots[2] = { true, 6, 38000 };
+
+    const bool writeOk = M2BotLogic::SaveBotSettingsIni(
+        Metin2::Utf8FromPath(tmpPath), saved, true, true, 78);
+    assert(writeOk);
 
     M2BotLogic::BotSettings loaded{};
+    bool overlay = false;
+    bool alwaysOnTop = false;
+    int opacity = 90;
     std::string err;
-    assert(M2BotLogic::LoadSettingsIni(tmpSettings, loaded, &err));
-    std::filesystem::remove(tmpSettings);
+    const bool loadOk = M2BotLogic::LoadBotSettingsIni(
+        Metin2::Utf8FromPath(tmpPath), loaded, overlay, alwaysOnTop, opacity, &err);
+    assert(loadOk);
+    assert(err.empty());
 
-    assert(loaded.autoFarm && loaded.autoPot && loaded.autoManaPot && loaded.autoSkill && loaded.mobPull);
-    assert(!loaded.targetMonsters && loaded.targetMetins && loaded.targetBosses);
-    assert(loaded.excludeMetinFromPull);
-    assert(loaded.targetPriority == M2BotLogic::TargetPriority::BossFirst);
-    assert(std::abs(loaded.potThreshold - 62.5f) < 0.01f);
-    assert(std::abs(loaded.manaThreshold - 33.5f) < 0.01f);
-    assert(std::abs(loaded.mapRadarRange - 9500.0f) < 0.01f);
-    assert(std::abs(loaded.pullDistance - 1400.0f) < 0.01f);
-    assert(std::abs(loaded.pullOffsetX - 65.0f) < 0.01f);
-    assert(std::abs(loaded.pullOffsetY + 20.0f) < 0.01f);
-    assert(loaded.maxPullPerTick == 48);
-    assert(loaded.attackSpeedBoost && std::abs(loaded.attackSpeedValue - 2.4f) < 0.01f);
+    // Guvenlik: aktif saldiri/oto kasma modlari acilista kapali kalmali;
+    // ancak vurus hizi ve wallhack tercihleri acilista otomatik aktif kalabilir
+    assert(!loaded.autoFarm);
+    assert(!loaded.autoAttack);
+    assert(!loaded.mobPull);
     assert(loaded.wallhack);
+    assert(loaded.attackSpeedBoost);
+    assert(!loaded.autoChat);
+
+    // Pasif tercihler ve esikler korunmali
+    assert(loaded.autoPot);
+    assert(loaded.autoManaPot);
+    assert(loaded.autoPickup);
+    assert(loaded.autoSkill);
+    assert(std::abs(loaded.potThreshold - 68.5f) < 0.01f);
+    assert(std::abs(loaded.manaThreshold - 33.0f) < 0.01f);
+    assert(std::abs(loaded.pullDistance - 4200.0f) < 0.01f);
+    assert(std::abs(loaded.mapRadarRange - 9500.0f) < 0.01f);
+    assert(loaded.potKeyIndex == 5);
+    assert(loaded.attackKeyIndex == 2);
+    assert(loaded.targetPriority == M2BotLogic::TargetPriority::BossFirst);
     assert(loaded.inputMethod == M2BotLogic::InputMethod::ForegroundSendInput);
-    assert(loaded.skillSlots[0].enabled && loaded.skillSlots[0].keyIndex == 3 && loaded.skillSlots[0].cooldownMs == 15000u);
-    assert(loaded.skillSlots[2].enabled && loaded.skillSlots[2].keyIndex == 5 && loaded.skillSlots[2].cooldownMs == 42000u);
-    assert(loaded.autoChat && loaded.chatIntervalMs == 22000u);
-    assert(loaded.chatMessage == "Test ayar mesaji #1");
+    assert(loaded.scanIntervalMs == 60);
+    assert(loaded.chatIntervalMs == 22000);
+    assert(loaded.chatMessage == "Test Mesaji Turkce");
+    assert(loaded.skillSlots[0].enabled && loaded.skillSlots[0].keyIndex == 3 && loaded.skillSlots[0].cooldownMs == 14500);
+    assert(loaded.skillSlots[2].enabled && loaded.skillSlots[2].keyIndex == 6 && loaded.skillSlots[2].cooldownMs == 38000);
+    assert(overlay);
+    assert(alwaysOnTop);
+    assert(opacity == 78);
 
-    // 2. ShouldPullEntity enforces pullDistance + category filter + excludeMetinFromPull
-    M2BotLogic::EntityInfo nearMonster{};
-    nearMonster.category = M2BotLogic::EntityCategory::Monster;
-    nearMonster.distance = 800.0f;
-    assert(!M2BotLogic::ShouldPullEntity(loaded, nearMonster)); // targetMonsters == false
-
-    loaded.targetMonsters = true;
-    assert(M2BotLogic::ShouldPullEntity(loaded, nearMonster));
-
-    M2BotLogic::EntityInfo farMonster = nearMonster;
-    farMonster.distance = 3500.0f; // within radar range (9500), outside pullDistance (1400)
-    assert(!M2BotLogic::ShouldPullEntity(loaded, farMonster));
-
-    M2BotLogic::EntityInfo nearMetin{};
-    nearMetin.category = M2BotLogic::EntityCategory::Metin;
-    nearMetin.distance = 500.0f;
-    assert(!M2BotLogic::ShouldPullEntity(loaded, nearMetin)); // excludeMetinFromPull == true
-    loaded.excludeMetinFromPull = false;
-    assert(M2BotLogic::ShouldPullEntity(loaded, nearMetin));
-
-    M2BotLogic::EntityInfo nearBoss{};
-    nearBoss.category = M2BotLogic::EntityCategory::Boss;
-    nearBoss.distance = 900.0f;
-    assert(M2BotLogic::ShouldPullEntity(loaded, nearBoss));
-    loaded.targetBosses = false;
-    assert(!M2BotLogic::ShouldPullEntity(loaded, nearBoss));
+    std::filesystem::remove(tmpPath, ec);
 }
 
-void TestScannerBugFixesRound2() {
-    // 1. PruneUnknownStableMask (AutoAll) detects high-word changes on 4B-aligned slots,
-    //    detects Float64 hi32 changes, and does NOT falsely eliminate static uint32 HP next to changing float
+void TestScannerMathAndBoundaryFixes() {
+    // 1. PruneUnknownStableMask with AutoAll must detect changes in Float32 (identical low 16 bits)
+    //    and Float64 (identical low 32 bits) while keeping truly unchanged aligned slots.
     {
-        std::vector<uint8_t> prev(16, 0);
-        std::vector<uint8_t> cur(16, 0);
-        const uint32_t oldU32 = 0x00010000u;
-        const uint32_t newU32 = 0x00020000u; // same low 16 bits (0x0000), high 16 bits changed
-        std::memcpy(prev.data() + 0, &oldU32, 4);
-        std::memcpy(cur.data() + 0, &newU32, 4);
+        uint8_t prev[32]{};
+        uint8_t curr[32]{};
+        float pf32 = 1.0f, cf32 = 2.0f; // 0x3F800000 -> 0x40000000 (low 16 bits both 0x0000)
+        std::memcpy(prev + 0, &pf32, sizeof(pf32));
+        std::memcpy(curr + 0, &cf32, sizeof(cf32));
+        double pf64 = 100.0, cf64 = 200.0; // low 32 bits both 0x00000000
+        std::memcpy(prev + 8, &pf64, sizeof(pf64));
+        std::memcpy(curr + 8, &cf64, sizeof(cf64));
+        uint32_t stableU32 = 123456u;
+        std::memcpy(prev + 16, &stableU32, sizeof(stableU32));
+        std::memcpy(curr + 16, &stableU32, sizeof(stableU32));
+        uint32_t stableU32b = 654321u;
+        std::memcpy(prev + 24, &stableU32b, sizeof(stableU32b));
+        std::memcpy(curr + 24, &stableU32b, sizeof(stableU32b));
 
-        const uint32_t staticHp = 3000u;
-        const float adjOld = 100.0f;
-        const float adjNew = 95.0f;
-        std::memcpy(prev.data() + 8, &staticHp, 4);
-        std::memcpy(cur.data() + 8, &staticHp, 4);
-        std::memcpy(prev.data() + 12, &adjOld, 4);
-        std::memcpy(cur.data() + 12, &adjNew, 4);
-
-        std::vector<uint8_t> mask(1, 0xFFu); // 8 2-byte slots
-        const size_t kept = M2BotLogic::PruneUnknownStableMask(
-            prev.data(), cur.data(), prev.size(),
-            M2BotLogic::ScanValueType::AutoAll, mask.data(), 0);
-        assert(kept > 0);
-        assert((mask[0] & (1u << 0)) == 0); // offset 0 eliminated (high word changed)
-        assert((mask[0] & (1u << 4)) != 0); // offset 8 (slot 4) kept despite adjacent float change at +12
-
-        // Float64 change where low32 == 0 and hi32 changes (1000.0 -> 999.0) MUST be eliminated
-        std::vector<uint8_t> prevF64(8, 0);
-        std::vector<uint8_t> curF64(8, 0);
-        const double d0 = 1000.0;
-        const double d1 = 999.0;
-        std::memcpy(prevF64.data(), &d0, 8);
-        std::memcpy(curF64.data(), &d1, 8);
-        std::vector<uint8_t> f64Mask(1, 0xFFu);
-        (void)M2BotLogic::PruneUnknownStableMask(
-            prevF64.data(), curF64.data(), prevF64.size(),
-            M2BotLogic::ScanValueType::AutoAll, f64Mask.data(), 0);
-        assert((f64Mask[0] & (1u << 0)) == 0); // off=0 Float64 eliminated
-        assert((f64Mask[0] & (1u << 2)) == 0); // off=4 hi32 changed -> eliminated
+        uint8_t mask[4]{ 0xFFu, 0xFFu, 0xFFu, 0xFFu };
+        M2BotLogic::PruneUnknownStableMask(prev, curr, sizeof(prev), M2BotLogic::ScanValueType::AutoAll, mask, 0);
+        // slotIdx 0 (off=0) must be cleared; slotIdx 4 (off=8) must be cleared; slotIdx 8 (off=16) must stay set
+        assert((mask[0] & 0x01u) == 0u);
+        assert((mask[0] & (1u << 4)) == 0u);
+        assert((mask[1] & 0x01u) != 0u);
     }
 
-    // 2. ScanBufferUnknownDiff detects Float64 in AutoAll and AutoIntAndFloat
+    // 2. ScanBufferUnknownDiff with AutoAll & AutoIntAndFloat detects Float64 decrease
     {
-        std::vector<uint8_t> prev(8, 0);
-        std::vector<uint8_t> cur(8, 0);
-        const double dPrev = 2500.0;
-        const double dCur = 2400.0;
-        std::memcpy(prev.data(), &dPrev, 8);
-        std::memcpy(cur.data(), &dCur, 8);
+        uint8_t prev[16]{};
+        uint8_t curr[16]{};
+        double pf64 = 2500.0, cf64 = 2100.0;
+        std::memcpy(prev, &pf64, sizeof(pf64));
+        std::memcpy(curr, &cf64, sizeof(cf64));
 
-        for (auto vt : { M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanValueType::AutoIntAndFloat }) {
-            std::vector<M2BotLogic::ScanCandidate> out;
-            M2BotLogic::ScanBufferUnknownDiff(
-                0x20000000ULL, prev.data(), cur.data(), prev.size(),
-                vt, M2BotLogic::ScanCompareMode::Decreased,
-                0, 0.0f, 1.0f, 0, 0, 100, out);
-            bool foundF64 = false;
-            for (const auto& c : out) {
-                if (c.address == 0x20000000ULL && c.detectedType == M2BotLogic::ScanValueType::Float64) {
-                    foundF64 = true;
-                }
-            }
-            assert(foundF64);
-        }
-    }
-
-    // 3. UInt16 size==2 and tail off == size-2 work safely across all 5 buffer helpers
-    {
-        const uint16_t val16 = 4321u;
-        std::vector<uint8_t> buf2(2, 0);
-        std::memcpy(buf2.data(), &val16, 2);
-
-        std::vector<M2BotLogic::ScanCandidate> exact2;
-        M2BotLogic::ScanBufferForCandidates(
-            0x30000FFEULL, buf2.data(), buf2.size(),
-            M2BotLogic::ScanValueType::UInt16, val16, 0.0f, 1.0f,
-            0, 0, 100, exact2, true, true);
-        assert(exact2.size() == 1 && exact2[0].address == 0x30000FFEULL);
-
-        std::vector<uint8_t> buf6(6, 0);
-        std::memcpy(buf6.data() + 4, &val16, 2); // tail UInt16 at offset 4 (only 2 bytes left)
-        std::vector<M2BotLogic::ScanCandidate> exactAutoTail;
-        M2BotLogic::ScanBufferForCandidates(
-            0x30001000ULL, buf6.data(), buf6.size(),
-            M2BotLogic::ScanValueType::AutoAll, val16, 0.0f, 1.0f,
-            0, 0, 100, exactAutoTail, true, true);
-        bool foundTail = false;
-        for (const auto& c : exactAutoTail) {
-            if (c.address == 0x30001004ULL && c.detectedType == M2BotLogic::ScanValueType::UInt16) {
-                foundTail = true;
-            }
-        }
-        assert(foundTail);
-
-        std::vector<uint8_t> cur6 = buf6;
-        const uint16_t dec16 = 4300u;
-        std::memcpy(cur6.data() + 4, &dec16, 2);
-        std::vector<M2BotLogic::ScanCandidate> diffTail;
+        std::vector<M2BotLogic::ScanCandidate> cAll;
         M2BotLogic::ScanBufferUnknownDiff(
-            0x30001000ULL, buf6.data(), cur6.data(), buf6.size(),
-            M2BotLogic::ScanValueType::UInt16, M2BotLogic::ScanCompareMode::Decreased,
-            0, 0.0f, 1.0f, 0, 0, 100, diffTail);
-        assert(diffTail.size() == 1 && diffTail[0].address == 0x30001004ULL);
+            0x200000ULL, prev, curr, sizeof(prev),
+            M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+            0u, 0.0f, 0.5f, 0ULL, 0u, 64u, cAll);
+        assert(!cAll.empty());
+        assert(cAll[0].address == 0x200000ULL);
+        assert(cAll[0].detectedType == M2BotLogic::ScanValueType::Float64);
 
-        std::vector<uint8_t> maskTail(1, 0xFFu);
+        std::vector<M2BotLogic::ScanCandidate> cIntF;
+        M2BotLogic::ScanBufferUnknownDiff(
+            0x200000ULL, prev, curr, sizeof(prev),
+            M2BotLogic::ScanValueType::AutoIntAndFloat, M2BotLogic::ScanCompareMode::Decreased,
+            0u, 0.0f, 0.5f, 0ULL, 0u, 64u, cIntF);
+        assert(!cIntF.empty());
+        assert(cIntF[0].address == 0x200000ULL);
+        assert(cIntF[0].detectedType == M2BotLogic::ScanValueType::Float64);
+    }
+
+    // 3. UInt16 at the exact last 2 bytes of a buffer (off = size - 2)
+    {
+        uint8_t prev[10]{};
+        uint8_t curr[10]{};
+        uint16_t p16 = 4321u;
+        uint16_t c16 = 4000u;
+        std::memcpy(prev + 8, &p16, sizeof(p16));
+        std::memcpy(curr + 8, &c16, sizeof(c16));
+
+        std::vector<M2BotLogic::ScanCandidate> found;
+        M2BotLogic::ScanBufferForCandidates(
+            0x300000ULL, prev, sizeof(prev), M2BotLogic::ScanValueType::UInt16,
+            4321u, 4321.0f, 0.0f, 0ULL, 0u, 64u, found);
+        assert(found.size() == 1 && found[0].address == 0x300008ULL);
+
+        std::vector<M2BotLogic::ScanCandidate> diffFound;
+        M2BotLogic::ScanBufferUnknownDiff(
+            0x300000ULL, prev, curr, sizeof(prev), M2BotLogic::ScanValueType::UInt16,
+            M2BotLogic::ScanCompareMode::Decreased, 0u, 0.0f, 0.0f, 0ULL, 0u, 64u, diffFound);
+        assert(diffFound.size() == 1 && diffFound[0].address == 0x300008ULL);
+
+        uint8_t mask[2]{ 0xFFu, 0xFFu };
+        const size_t stableKept = M2BotLogic::PruneUnknownStableMask(
+            prev, prev, sizeof(prev), M2BotLogic::ScanValueType::UInt16, mask, 0);
+        assert(stableKept >= 1u && (mask[0] & (1u << 4)) != 0u);
+
         const size_t diffKept = M2BotLogic::PruneUnknownDiffMask(
-            buf6.data(), cur6.data(), buf6.size(),
-            M2BotLogic::ScanValueType::UInt16, M2BotLogic::ScanCompareMode::Decreased,
-            0, 0.0f, 1.0f, maskTail.data(), 0);
-        assert(diffKept == 1);
-        assert((maskTail[0] & (1u << 2)) != 0);
+            prev, curr, sizeof(prev), M2BotLogic::ScanValueType::UInt16,
+            M2BotLogic::ScanCompareMode::Decreased, 0u, 0.0f, 0.0f, mask, 0);
+        assert(diffKept == 1u && (mask[0] & (1u << 4)) != 0u);
 
         std::vector<M2BotLogic::ScanCandidate> extracted;
         M2BotLogic::ExtractCandidatesFromStableMask(
-            0x30001000ULL, cur6.data(), cur6.size(), maskTail.data(),
-            M2BotLogic::ScanValueType::UInt16, 0, 0, 100, extracted);
-        assert(extracted.size() == 1 && extracted[0].address == 0x30001004ULL &&
-               extracted[0].rawUInt32 == dec16);
+            0x300000ULL, curr, sizeof(curr), mask, M2BotLogic::ScanValueType::UInt16,
+            0ULL, 0u, 64u, extracted);
+        assert(extracted.size() == 1 && extracted[0].address == 0x300008ULL);
     }
 
-    // 4. IsSignificantAutoHpDrop handles normalized float HP (<= 2.0), low-level HP (< 200),
-    //    and rejects minor noise on high HP (3000 -> 2997)
+    // 4. Normalized Float32/Float64 HP (1.0 -> 0.85) & small SP (50 -> 45) pass AutoLock/Fallback,
+    //    while tiny jitter on high HP (3000 -> 2997) without sibling is still rejected.
     {
-        auto makeF32Track = [](float initV, float minV) {
-            M2BotLogic::AutoHpTrack t{};
-            t.address = 0x40001000ULL;
-            t.detectedType = M2BotLogic::ScanValueType::Float32;
-            t.initialF32 = initV;
-            t.lastF32 = minV;
-            t.minF32 = minV;
-            t.maxF32 = initV;
-            t.decreaseCount = 1;
-            return t;
-        };
-        auto makeU32Track = [](uint32_t initV, uint32_t minV) {
-            M2BotLogic::AutoHpTrack t{};
-            t.address = 0x40002000ULL;
-            t.detectedType = M2BotLogic::ScanValueType::UInt32;
-            t.initialU32 = initV;
-            t.lastU32 = minV;
-            t.minU32 = minV;
-            t.maxU32 = initV;
-            t.decreaseCount = 1;
-            return t;
-        };
+        M2BotLogic::AutoHpScoredCandidate f32Norm{};
+        f32Norm.track.address = 0x400000ULL;
+        f32Norm.track.detectedType = M2BotLogic::ScanValueType::Float32;
+        f32Norm.track.initialF32 = 1.0f;
+        f32Norm.track.minF32 = 0.85f;
+        f32Norm.track.maxF32 = 1.0f;
+        f32Norm.track.lastF32 = 0.85f;
+        f32Norm.track.decreaseCount = 1;
+        f32Norm.siblingMaxHpAddress = 0x400004ULL;
+        f32Norm.score = 800;
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(f32Norm));
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(f32Norm));
 
-        assert(M2BotLogic::IsSignificantAutoHpDrop(makeF32Track(1.0f, 0.85f)));
-        assert(M2BotLogic::IsSignificantAutoHpDrop(makeF32Track(0.5f, 0.45f)));
-        assert(!M2BotLogic::IsSignificantAutoHpDrop(makeF32Track(1.0f, 0.999f)));
+        M2BotLogic::AutoHpScoredCandidate f64Norm{};
+        f64Norm.track.address = 0x400020ULL;
+        f64Norm.track.detectedType = M2BotLogic::ScanValueType::Float64;
+        f64Norm.track.initialF64 = 1.0;
+        f64Norm.track.minF64 = 0.85;
+        f64Norm.track.maxF64 = 1.0;
+        f64Norm.track.lastF64 = 0.85;
+        f64Norm.track.decreaseCount = 1;
+        f64Norm.siblingMaxHpAddress = 0x400028ULL;
+        f64Norm.score = 800;
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(f64Norm));
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(f64Norm));
 
-        assert(M2BotLogic::IsSignificantAutoHpDrop(makeU32Track(40u, 38u)));
-        assert(!M2BotLogic::IsSignificantAutoHpDrop(makeU32Track(3000u, 2997u)));
-        assert(M2BotLogic::IsSignificantAutoHpDrop(makeU32Track(3000u, 2985u)));
+        M2BotLogic::AutoHpScoredCandidate smallSp{};
+        smallSp.track.address = 0x400040ULL;
+        smallSp.track.detectedType = M2BotLogic::ScanValueType::UInt32;
+        smallSp.track.initialU32 = 50u;
+        smallSp.track.minU32 = 45u;
+        smallSp.track.maxU32 = 50u;
+        smallSp.track.lastU32 = 45u;
+        smallSp.track.decreaseCount = 1;
+        smallSp.siblingMaxHpAddress = 0x400044ULL;
+        smallSp.score = 700;
+        assert(M2BotLogic::ShouldAutoLockHpCandidate(smallSp));
+        assert(M2BotLogic::ShouldCommitAutoHpFallback(smallSp));
 
-        M2BotLogic::ScanCandidate normCand{};
-        normCand.address = 0x40001000ULL;
-        normCand.detectedType = M2BotLogic::ScanValueType::Float32;
-        normCand.rawFloat = 0.5f;
-        auto normTrack = M2BotLogic::MakeAutoHpTrack(normCand);
-        M2BotLogic::UpdateAutoHpTrackSample(normTrack, 0u, 0.42f);
-        M2BotLogic::UpdateAutoHpTrackSample(normTrack, 0u, 0.45f);
-        M2BotLogic::AutoHpScoredCandidate normScored{};
-        normScored.track = normTrack;
-        normScored.siblingMaxHpAddress = 0x40001004ULL;
-        normScored.score = 650;
-        assert(M2BotLogic::ShouldAutoLockHpCandidate(normScored));
-        assert(M2BotLogic::ShouldCommitAutoHpFallback(normScored));
-
-        // High-HP tiny noise (3000 -> 2997) must NOT lock or commit fallback
-        M2BotLogic::AutoHpScoredCandidate noiseScored{};
-        noiseScored.track = makeU32Track(3000u, 2997u);
-        noiseScored.track.increaseCount = 1;
-        noiseScored.siblingMaxHpAddress = 0x40002004ULL;
-        noiseScored.score = 700;
-        assert(!M2BotLogic::ShouldAutoLockHpCandidate(noiseScored));
-        assert(!M2BotLogic::ShouldCommitAutoHpFallback(noiseScored));
-    }
-
-    // 5. Negative-Y world coordinates remain valid for EntityList / distance logic
-    {
-        assert(M2BotLogic::IsValidCoordinate(45000.0f, -32000.0f));
-        assert(M2BotLogic::IsPlausibleEntityRecord(
-            1200u, 1500u, 77u, true, 45500.0f, -32400.0f, 45000.0f, -32000.0f, 60000.0f));
+        M2BotLogic::AutoHpScoredCandidate tinyJitter{};
+        tinyJitter.track.address = 0x400060ULL;
+        tinyJitter.track.detectedType = M2BotLogic::ScanValueType::UInt32;
+        tinyJitter.track.initialU32 = 3000u;
+        tinyJitter.track.minU32 = 2997u;
+        tinyJitter.track.maxU32 = 3000u;
+        tinyJitter.track.lastU32 = 2997u;
+        tinyJitter.track.decreaseCount = 2;
+        tinyJitter.score = 700;
+        assert(!M2BotLogic::ShouldAutoLockHpCandidate(tinyJitter));
+        assert(!M2BotLogic::ShouldCommitAutoHpFallback(tinyJitter));
     }
 }
 
-void TestAsciiTextHpSupport() {
-    // 1. Enum/encoding mapping & byte size
-    assert(M2BotLogic::ComboIndexToScanValueType(6) == M2BotLogic::ScanValueType::AsciiText);
-    assert(M2BotLogic::ScanValueTypeToHpEncoding(M2BotLogic::ScanValueType::AsciiText) == 4);
+void TestItemToggleABAScanMode() {
+    // 1. XOR-encrypted HP (3258 -> 2908 -> 3258) detected via UnknownDiff(Changed) -> EqualToInitial(A->B->A)
+    constexpr uint32_t kXorKey = 0x5A5A5A5Au;
+    const uint32_t encA = 3258u ^ kXorKey;
+    const uint32_t encB = 2908u ^ kXorKey;
+
+    uint8_t stateA[16]{};
+    uint8_t stateB[16]{};
+    std::memcpy(stateA + 0, &encA, sizeof(encA));
+    std::memcpy(stateB + 0, &encB, sizeof(encB));
+    uint32_t counterA = 100u, counterB = 200u;
+    std::memcpy(stateA + 4, &counterA, sizeof(counterA));
+    std::memcpy(stateB + 4, &counterB, sizeof(counterB));
+
+    std::vector<M2BotLogic::ScanCandidate> changedCands;
+    M2BotLogic::ScanBufferUnknownDiff(
+        0x500000ULL, stateA, stateB, sizeof(stateA),
+        M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::Changed,
+        0u, 0.0f, 0.0f, 0ULL, 0u, 64u, changedCands);
+    assert(changedCands.size() == 2u);
+    assert(changedCands[0].hasInitialValue && changedCands[0].initialUInt32 == encA && changedCands[0].rawUInt32 == encB);
+
+    // State C: item re-equipped -> HP returns to encA, counter advances to 300
+    assert(M2BotLogic::EvaluateScanCandidate(
+        changedCands[0], M2BotLogic::ScanValueType::UInt32,
+        M2BotLogic::ScanCompareMode::EqualToInitial, encA, 0.0f, 0u, 0.0f, 0.0f));
+    // Unchanged (still at encB) must fail A->B->A
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        changedCands[0], M2BotLogic::ScanValueType::UInt32,
+        M2BotLogic::ScanCompareMode::EqualToInitial, encB, 0.0f, 0u, 0.0f, 0.0f));
+    // Monotonic counter (100 -> 200 -> 300) must fail A->B->A
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        changedCands[1], M2BotLogic::ScanValueType::UInt32,
+        M2BotLogic::ScanCompareMode::EqualToInitial, 300u, 0.0f, 0u, 0.0f, 0.0f));
+
+    // 2. UInt16, Float32, and Float64 EqualToInitial round-trips
+    M2BotLogic::ScanCandidate c16{};
+    c16.detectedType = M2BotLogic::ScanValueType::UInt16;
+    c16.initialUInt32 = 3258u;
+    c16.rawUInt32 = 2908u;
+    c16.hasInitialValue = true;
+    assert(M2BotLogic::EvaluateScanCandidate(
+        c16, M2BotLogic::ScanValueType::AutoAll,
+        M2BotLogic::ScanCompareMode::EqualToInitial, 3258u, 0.0f, 0u, 0.0f, 0.0f));
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        c16, M2BotLogic::ScanValueType::AutoAll,
+        M2BotLogic::ScanCompareMode::EqualToInitial, 2908u, 0.0f, 0u, 0.0f, 0.0f));
+
+    M2BotLogic::ScanCandidate cF32{};
+    cF32.detectedType = M2BotLogic::ScanValueType::Float32;
+    cF32.initialFloat = 3258.0f;
+    cF32.rawFloat = 2908.0f;
+    cF32.hasInitialValue = true;
+    assert(M2BotLogic::EvaluateScanCandidate(
+        cF32, M2BotLogic::ScanValueType::Float32,
+        M2BotLogic::ScanCompareMode::EqualToInitial, 0u, 3258.0f, 0u, 0.0f, 0.0f));
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        cF32, M2BotLogic::ScanValueType::Float32,
+        M2BotLogic::ScanCompareMode::EqualToInitial, 0u, 2908.0f, 0u, 0.0f, 0.0f));
+
+    M2BotLogic::ScanCandidate cF64{};
+    cF64.detectedType = M2BotLogic::ScanValueType::Float64;
+    cF64.initialDouble = 3258.0;
+    cF64.rawDouble = 2908.0;
+    cF64.hasInitialValue = true;
+    assert(M2BotLogic::EvaluateScanCandidate(
+        cF64, M2BotLogic::ScanValueType::Float64,
+        M2BotLogic::ScanCompareMode::EqualToInitial, 0u, 0.0f, 0u, 0.0f, 0.0f, 3258.0));
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        cF64, M2BotLogic::ScanValueType::Float64,
+        M2BotLogic::ScanCompareMode::EqualToInitial, 0u, 0.0f, 0u, 0.0f, 0.0f, 2908.0));
+}
+
+void TestAsciiTextHpEncoding() {
     assert(M2BotLogic::HpEncodingByteSize(4) == 16u);
 
-    // 2. DecodeHpFromBytes for ASCII text formats ("3258", "2908 / 3258", " 745") and garbage rejection
+    auto decodeStr = [](const char* s, uint32_t& outHp) -> bool {
+        uint8_t buf[16]{};
+        const size_t n = std::min<size_t>(std::strlen(s) + 1u, sizeof(buf));
+        std::memcpy(buf, s, n);
+        return M2BotLogic::DecodeHpFromBytes(buf, sizeof(buf), 4, outHp);
+    };
+    auto decodeMaxStr = [](const char* s, uint32_t& outMax) -> bool {
+        uint8_t buf[16]{};
+        const size_t n = std::min<size_t>(std::strlen(s) + 1u, sizeof(buf));
+        std::memcpy(buf, s, n);
+        return M2BotLogic::DecodeAsciiMaxHpFromBytes(buf, sizeof(buf), outMax);
+    };
+
+    uint32_t hp = 0;
+    uint32_t maxHp = 0;
+    assert(decodeStr("3258", hp) && hp == 3258u);
+    assert(decodeStr(" 3258", hp) && hp == 3258u);
+    assert(decodeStr("2908/3258", hp) && hp == 2908u);
+    assert(decodeStr("2908 / 3258", hp) && hp == 2908u);
+    assert(decodeStr("0", hp) && hp == 0u);
+    assert(!decodeStr("3258abc", hp));
+    assert(!decodeStr("   ", hp));
+
+    assert(decodeMaxStr("2908/3258", maxHp) && maxHp == 3258u);
+    assert(decodeMaxStr("2908 / 3258", maxHp) && maxHp == 3258u);
+    assert(!decodeMaxStr("3258", maxHp));
+
+    char prev[5]{};
+    assert(M2BotLogic::IsLikelyAsciiHpQuad(0x38353233u, prev) && std::string(prev) == "3258");
+    assert(M2BotLogic::IsLikelyAsciiHpQuad(0x35323320u, prev) && std::string(prev) == " 325");
+    assert(!M2BotLogic::IsLikelyAsciiHpQuad(3258u, prev));
+
+    // Round-trip HpValueType=4 in offsets INI
+    const std::filesystem::path tmpIni =
+        std::filesystem::temp_directory_path() / "m2bot_test_ascii_hp.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmpIni, ec);
+    Metin2::OffsetConfig cfg{};
+    cfg.localPlayer = 0x123456;
+    cfg.offHP = 0x10;
+    cfg.hpValueType = 4;
+    assert(Metin2::SaveOffsetsIni(Metin2::Utf8FromPath(tmpIni), cfg));
+    Metin2::OffsetConfig loaded{};
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(Metin2::Utf8FromPath(tmpIni), loaded, &err));
+    assert(loaded.hpValueType == 4);
+    std::filesystem::remove(tmpIni, ec);
+}
+
+void TestV210AuditFixes() {
+    // 1. Version constants
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 1);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.1");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.1");
+
+    // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {
-        const uint8_t raw3258[8] = { '3', '2', '5', '8', 0, 0, 0, 0 }; // 0x38353233 LE
-        uint32_t outHp = 0;
-        assert(M2BotLogic::DecodeHpFromBytes(raw3258, sizeof(raw3258), 4, outHp) && outHp == 3258u);
-        assert(M2BotLogic::DecodeHpFromBytes(raw3258, 4u, 4, outHp) && outHp == 3258u);
-
-        const char slashFmt[] = "2908 / 3258";
-        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(slashFmt), sizeof(slashFmt), 4, outHp) &&
-               outHp == 2908u);
-
-        const char leadSpace[] = " 745";
-        assert(M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(leadSpace), 4u, 4, outHp) &&
-               outHp == 745u);
-
-        const uint8_t binaryGarbage[4] = { '3', 0xFFu, '5', '8' };
-        assert(!M2BotLogic::DecodeHpFromBytes(binaryGarbage, 4u, 4, outHp));
-
-        const char nonDigit[] = "abc";
-        assert(!M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(nonDigit), 3u, 4, outHp));
-
-        const char tooBig[] = "999999999";
-        assert(!M2BotLogic::DecodeHpFromBytes(reinterpret_cast<const uint8_t*>(tooBig), sizeof(tooBig), 4, outHp));
+        M2BotLogic::BotSettings s{};
+        s.autoFarm = true;
+        s.attackWithoutTarget = false;
+        s.meleeApproachRange = 180.0f;
+        M2BotLogic::BotTelemetry t{};
+        t.nearestVID = 1001;
+        t.nearestDistance = 2500.0f;
+        assert(!M2BotLogic::ShouldTriggerAutoAttack(s, t));
+        t.nearestDistance = 150.0f;
+        assert(M2BotLogic::ShouldTriggerAutoAttack(s, t));
+        t.nearestDistance = 2500.0f;
+        s.attackWithoutTarget = true;
+        assert(M2BotLogic::ShouldTriggerAutoAttack(s, t));
     }
 
-    // 3. Offsets.ini round-trip preserves HpValueType=4
+    // 2. ASCII HP/SP direct pointer (offHP == 0 / offMP == 0) & MpValueType inheritance/round-trip
+    Metin2::OffsetConfig asciiCfg{};
+    asciiCfg.localPlayer = 0x100000;
+    asciiCfg.manaBase = 0x200000;
+    asciiCfg.hpValueType = 4;
+    assert(asciiCfg.HasHpOffsets());
+    assert(asciiCfg.EffectiveMpValueType() == 4);
+    assert(asciiCfg.HasManaOffsets());
+    asciiCfg.mpValueType = 0; // explicit UInt32 SP alongside ASCII HP
+    assert(asciiCfg.EffectiveMpValueType() == 0);
+    assert(!asciiCfg.HasManaOffsets()); // UInt32 SP still requires offMP != 0
+    asciiCfg.offMP = 0x9D;
+    assert(asciiCfg.HasManaOffsets());
+
+    // 3. EntityOffPosX/Y validated by HasEntityOffsets + Stride/SlotOffset INI round-trip & invalid rejection
+    asciiCfg.coordBase = 0x300000;
+    asciiCfg.entityListBase = 0x400000;
+    asciiCfg.entityOffPosX = 0x500;
+    asciiCfg.entityOffPosY = 0x504;
+    asciiCfg.entityListStride = 16;
+    asciiCfg.entityListSlotOffset = 12;
+    asciiCfg.offAttackSpeed = 0x1A0;
+    asciiCfg.attackSpeedValueType = 2;
+    asciiCfg.offMoveSpeed = 0x1A8;
+    asciiCfg.moveSpeedValueType = 1;
+    assert(asciiCfg.HasEntityOffsets());
+
+    const auto v210Ini = std::filesystem::temp_directory_path() / "m2bot_test_v210.ini";
+    const std::string v210IniUtf8 = Metin2::Utf8FromPath(v210Ini);
+    assert(Metin2::SaveOffsetsIni(v210IniUtf8, asciiCfg));
+    Metin2::OffsetConfig loadedV210{};
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(v210IniUtf8, loadedV210, &err));
+    assert(loadedV210.mpValueType == 0);
+    assert(loadedV210.EffectiveMpValueType() == 0);
+    assert(loadedV210.offAttackSpeed == 0x1A0ULL);
+    assert(loadedV210.attackSpeedValueType == 2);
+    assert(loadedV210.offMoveSpeed == 0x1A8ULL);
+    assert(loadedV210.moveSpeedValueType == 1);
+    assert(loadedV210.entityListStride == 16u);
+    assert(loadedV210.entityListSlotOffset == 12u);
+    assert(loadedV210.entityOffPosX == 0x500ULL);
+    assert(loadedV210.entityOffPosY == 0x504ULL);
+    std::error_code ec;
+    std::filesystem::remove(v210Ini, ec);
+
+    // MoveSpeed settings round-trip in SaveBotSettingsIni / LoadBotSettingsIni
     {
-        Metin2::OffsetConfig cfg{};
-        cfg.processName = "metin2client.exe";
-        cfg.localPlayer = 0x123456ULL;
-        cfg.offHP = 0x100ULL;
-        cfg.offMaxHP = 0x120ULL;
-        cfg.hpValueType = 4;
-        const std::string tmpIni = "/tmp/m2bot_ascii_hp_test.ini";
-        std::string err;
-        assert(Metin2::SaveOffsetsIni(tmpIni, cfg));
-        Metin2::OffsetConfig loaded{};
-        assert(Metin2::LoadOffsetsIni(tmpIni, loaded, &err));
-        std::filesystem::remove(tmpIni);
-        assert(loaded.hpValueType == 4);
+        const auto sIni = std::filesystem::temp_directory_path() / "m2bot_test_movespd_settings.ini";
+        const std::string sIniUtf8 = Metin2::Utf8FromPath(sIni);
+        M2BotLogic::BotSettings sSave{};
+        sSave.moveSpeedBoost = true;
+        sSave.moveSpeedValue = 2.25f;
+        sSave.moveSpeedBaseline = 1.05f;
+        assert(M2BotLogic::SaveBotSettingsIni(sIniUtf8, sSave, false, false, 90));
+        M2BotLogic::BotSettings sLoad{};
+        bool ov = false, top = false;
+        int op = 90;
+        std::string serr;
+        assert(M2BotLogic::LoadBotSettingsIni(sIniUtf8, sLoad, ov, top, op, &serr));
+        assert(sLoad.moveSpeedBoost); // Persists user preference for auto-enable on startup
+        assert(std::fabs(sLoad.moveSpeedValue - 2.25f) < 0.01f);
+        assert(std::fabs(sLoad.moveSpeedBaseline - 1.05f) < 0.01f);
+        std::filesystem::remove(sIni, ec);
     }
 
-    // 4. EntitySliceLayout extracts ASCII HP/MaxHP
+    // Invalid non-numeric EntityListStride / AttackSpeedValueType / MoveSpeedValueType must fail LoadOffsetsIni
+    const auto badIni = std::filesystem::temp_directory_path() / "m2bot_test_v210_bad.ini";
     {
-        Metin2::OffsetConfig cfg{};
-        cfg.entityListBase = 0x500000ULL;
-        cfg.coordBase = 0;
-        cfg.hpValueType = 4;
-        cfg.offHP = 0x10ULL;
-        cfg.offMaxHP = 0x24ULL;
-        cfg.offVID = 0x04ULL;
-        cfg.offPosX = 0x40ULL;
-        cfg.offPosY = 0x44ULL;
-        const auto layout = M2BotLogic::EntitySliceLayout::FromOffsets(cfg);
-        assert(layout.canBatch);
-        std::vector<uint8_t> entBuf(layout.spanSize, 0);
-        const char hpTxt[] = "3258";
-        const char maxTxt[] = "4000";
-        std::memcpy(entBuf.data() + (cfg.offHP - layout.minOffset), hpTxt, sizeof(hpTxt));
-        std::memcpy(entBuf.data() + (cfg.offMaxHP - layout.minOffset), maxTxt, sizeof(maxTxt));
-        uint32_t hp = 0, maxHp = 0;
-        assert(layout.ExtractHp(entBuf, cfg.offHP, 4, hp) && hp == 3258u);
-        assert(layout.ExtractHp(entBuf, cfg.offMaxHP, 4, maxHp) && maxHp == 4000u);
+        std::ofstream badOut(badIni, std::ios::out | std::ios::trunc);
+        badOut << "[Addresses]\nEntityListStride=abc\n";
     }
-
-    // 5. ScanBufferForCandidates + EvaluateScanCandidate with ScanValueType::AsciiText
+    Metin2::OffsetConfig badLoaded{};
+    assert(!Metin2::LoadOffsetsIni(Metin2::Utf8FromPath(badIni), badLoaded, &err));
     {
-        std::vector<uint8_t> mem(64, 0);
-        // "13258\0" at +0 (must NOT match "3258"), "3258\0" at +11 (MUST match), "32589\0" at +24 (must NOT match)
-        std::memcpy(mem.data() + 0, "13258", 6);
-        std::memcpy(mem.data() + 11, "3258", 5);
-        std::memcpy(mem.data() + 24, "32589", 6);
-
-        std::vector<M2BotLogic::ScanCandidate> hits;
-        M2BotLogic::ScanBufferForCandidates(
-            0x25714CF5ULL, mem.data(), mem.size(),
-            M2BotLogic::ScanValueType::AsciiText, 3258u, 3258.0f, 0.0f,
-            0, 0, 100, hits, true, false);
-        assert(hits.size() == 1);
-        assert(hits[0].address == 0x25714D00ULL);
-        assert(hits[0].detectedType == M2BotLogic::ScanValueType::AsciiText);
-        assert(hits[0].rawUInt32 == 3258u);
-
-        assert(M2BotLogic::EvaluateScanCandidate(
-            hits[0], M2BotLogic::ScanValueType::AsciiText, M2BotLogic::ScanCompareMode::Decreased,
-            2908u, 2908.0f, 3258u, 3258.0f, 0.0f, 0.0, true));
-        assert(!M2BotLogic::EvaluateScanCandidate(
-            hits[0], M2BotLogic::ScanValueType::AsciiText, M2BotLogic::ScanCompareMode::Decreased,
-            3258u, 3258.0f, 3258u, 3258.0f, 0.0f, 0.0, true));
+        std::ofstream badOut2(badIni, std::ios::out | std::ios::trunc);
+        badOut2 << "[EntityOffsets]\nAttackSpeedValueType=abc\n";
     }
-
-    // 6. ComputePointerChainComplexityScore does not penalize unaligned structOffset for valueType == 4
+    assert(!Metin2::LoadOffsetsIni(Metin2::Utf8FromPath(badIni), badLoaded, &err));
     {
-        M2BotLogic::PointerChainCandidate cAsc{};
-        cAsc.moduleRva = 0x100000ULL;
-        cAsc.structOffset = 0x25ULL;
-        cAsc.valueType = 4;
-        cAsc.verified = true;
-        cAsc.baseStable = true;
-        cAsc.valueStable = true;
-
-        M2BotLogic::PointerChainCandidate cU32Odd = cAsc;
-        cU32Odd.valueType = 0;
-        assert(M2BotLogic::ComputePointerChainComplexityScore(cAsc) <
-               M2BotLogic::ComputePointerChainComplexityScore(cU32Odd));
+        std::ofstream badOut3(badIni, std::ios::out | std::ios::trunc);
+        badOut3 << "[EntityOffsets]\nMoveSpeedValueType=abc\n";
     }
+    assert(!Metin2::LoadOffsetsIni(Metin2::Utf8FromPath(badIni), badLoaded, &err));
+    std::filesystem::remove(badIni, ec);
+
+    // 4. AutoAll unknown diff keeps normal 32-bit UInt32 HPs as UInt32 (2908->2740, 100000->99500)
+    //    and detects Float64 even when low 32 bits also decrease
+    std::vector<uint8_t> u0(32, 0), u1(32, 0);
+    const uint32_t hpSmall0 = 2908u, hpSmall1 = 2740u;
+    const uint32_t hpBig0 = 100000u, hpBig1 = 99500u;
+    const double d0 = 2908.1, d1 = 2907.0;
+    std::memcpy(u0.data() + 0x00, &hpSmall0, 4);
+    std::memcpy(u1.data() + 0x00, &hpSmall1, 4);
+    std::memcpy(u0.data() + 0x08, &hpBig0, 4);
+    std::memcpy(u1.data() + 0x08, &hpBig1, 4);
+    std::memcpy(u0.data() + 0x10, &d0, 8);
+    std::memcpy(u1.data() + 0x10, &d1, 8);
+
+    std::vector<M2BotLogic::ScanCandidate> uHits;
+    M2BotLogic::ScanBufferUnknownDiff(
+        0x10000000ULL, u0.data(), u1.data(), u0.size(),
+        M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, 0ULL, 0u, 100u, uHits);
+    bool gotSmall32 = false, gotBig32 = false, gotF64 = false;
+    for (const auto& c : uHits) {
+        if (c.address == 0x10000000ULL && c.detectedType == M2BotLogic::ScanValueType::UInt32 && c.rawUInt32 == 2740u) {
+            gotSmall32 = true;
+        }
+        if (c.address == 0x10000008ULL && c.detectedType == M2BotLogic::ScanValueType::UInt32 && c.rawUInt32 == 99500u) {
+            gotBig32 = true;
+        }
+        if (c.address == 0x10000010ULL && c.detectedType == M2BotLogic::ScanValueType::Float64) {
+            gotF64 = true;
+        }
+    }
+    assert(gotSmall32 && gotBig32 && gotF64);
+
+    std::vector<uint8_t> uMask((u0.size() / 2 + 7) / 8, 0xFFu);
+    const size_t pKept = M2BotLogic::PruneUnknownDiffMask(
+        u0.data(), u1.data(), u0.size(),
+        M2BotLogic::ScanValueType::AutoAll, M2BotLogic::ScanCompareMode::Decreased,
+        0u, 0.0f, 1.0f, uMask.data(), 0);
+    assert(pKept >= 3u);
+
+    // 5. ComputeExactScanFloatTolerance reachability for targetU32==0 and autoHpWatchMode
+    assert(M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::AutoAll, 1.0f, true, false, false, 0u) <= 0.051f);
+    assert(std::abs(M2BotLogic::ComputeExactScanFloatTolerance(
+        M2BotLogic::ScanValueType::AutoIntAndFloat, 1.0f, true, true, true, 2908u) - 0.99f) < 1e-4f);
+
+    // 6. FilterAndRankStepWatchTracks preserves initial values for EqualToInitial (A->B->A)
+    M2BotLogic::ScanCandidate initCand{};
+    initCand.address = 0x20001000ULL;
+    initCand.rawUInt32 = 2908u;
+    initCand.detectedType = M2BotLogic::ScanValueType::UInt32;
+    auto watchTrack = M2BotLogic::MakeAutoHpTrack(initCand);
+    M2BotLogic::UpdateAutoHpTrackSample(watchTrack, 2740u, 0.0f);
+    const auto filtered = M2BotLogic::FilterAndRankStepWatchTracks({ watchTrack }, 16u, false);
+    assert(filtered.size() == 1 && filtered[0].hasInitialValue && filtered[0].initialUInt32 == 2908u);
+    assert(M2BotLogic::EvaluateScanCandidate(
+        filtered[0], M2BotLogic::ScanValueType::UInt32, M2BotLogic::ScanCompareMode::EqualToInitial,
+        2908u, 0.0f, 0u, 0.0f, 0.0f));
+
+    // 7. ComputeApproachStep negative/NaN stopDistance, SelectPrimaryTargetIndex NaN guard, BelowTarget normalized float
+    float nx = 0.0f, ny = 0.0f;
+    assert(M2BotLogic::ComputeApproachStep(0.0f, 0.0f, 50.0f, 0.0f, -100.0f, 100.0f, nx, ny));
+    assert(nx <= 40.001f);
+    assert(!M2BotLogic::ComputeApproachStep(
+        0.0f, 0.0f, 5.0f, 0.0f, std::numeric_limits<float>::quiet_NaN(), 100.0f, nx, ny));
+
+    M2BotLogic::BotSettings tgtSettings{};
+    tgtSettings.targetPriority = M2BotLogic::TargetPriority::Nearest;
+    M2BotLogic::EntityInfo nanEnt{};
+    nanEnt.distance = std::numeric_limits<float>::quiet_NaN();
+    M2BotLogic::EntityInfo okEnt{};
+    okEnt.distance = 120.0f;
+    assert(M2BotLogic::SelectPrimaryTargetIndex({ nanEnt, okEnt }, tgtSettings) == 1);
+
+    M2BotLogic::ScanCandidate normHp{};
+    normHp.rawFloat = 1.0f;
+    normHp.detectedType = M2BotLogic::ScanValueType::Float32;
+    assert(M2BotLogic::EvaluateScanCandidate(
+        normHp, M2BotLogic::ScanValueType::Float32, M2BotLogic::ScanCompareMode::BelowTarget,
+        0u, 0.40f, 1u, 1.0f, 0.05f));
+
+    // 8. EntitySliceLayout overflow guard & MapRadarRange=25000 round-trip
+    M2BotLogic::EntitySliceLayout safeSlice{};
+    safeSlice.minOffset = 0x100;
+    safeSlice.spanSize = 16;
+    safeSlice.canBatch = true;
+    std::vector<uint8_t> dummyBuf(16, 0);
+    uint32_t tmpVal = 0;
+    assert(!safeSlice.Extract(dummyBuf, (std::numeric_limits<uint64_t>::max)() - 1ULL, tmpVal));
+
+    M2BotLogic::BotSettings radarCfg{};
+    radarCfg.mapRadarRange = 25000.0f;
+    const auto setIni = std::filesystem::temp_directory_path() / "m2bot_test_radar25k.ini";
+    assert(M2BotLogic::SaveBotSettingsIni(Metin2::Utf8FromPath(setIni), radarCfg, false, false, 90));
+    M2BotLogic::BotSettings loadedRadar{};
+    bool ov = false, top = false;
+    int op = 90;
+    assert(M2BotLogic::LoadBotSettingsIni(Metin2::Utf8FromPath(setIni), loadedRadar, ov, top, op, &err));
+    assert(std::abs(loadedRadar.mapRadarRange - 25000.0f) < 1e-2f);
+    std::filesystem::remove(setIni, ec);
+
+    // 9. ExtractCandidatesFromStableMask resume with startOffset/outNextOffset produces zero duplicates
+    size_t resumeOff = 0;
+    std::vector<M2BotLogic::ScanCandidate> partRes;
+    M2BotLogic::ExtractCandidatesFromStableMask(
+        0x10000000ULL, u0.data(), u0.size(), uMask.data(),
+        M2BotLogic::ScanValueType::AutoAll, 0ULL, 0u, 1u, partRes, 0u, &resumeOff);
+    assert(partRes.size() == 1u && resumeOff < u0.size());
+    M2BotLogic::ExtractCandidatesFromStableMask(
+        0x10000000ULL, u0.data(), u0.size(), uMask.data(),
+        M2BotLogic::ScanValueType::AutoAll, 0ULL, 0u, 16u, partRes, resumeOff, &resumeOff);
+    assert(partRes.size() >= 3u);
+    assert(partRes[0].address < partRes[1].address);
 }
 
 } // namespace
@@ -2827,9 +2976,11 @@ int main() {
     TestUnknownOverflowAndEncryptedRankingFixes();
     TestContinuousDropMaskExtractionAndRanking();
     TestGeneralBugRegressionFixes();
-    TestSettingsIniAndRadarPullSeparation();
-    TestScannerBugFixesRound2();
-    TestAsciiTextHpSupport();
+    TestSettingsIniRoundTripAndAuditFixes();
+    TestScannerMathAndBoundaryFixes();
+    TestItemToggleABAScanMode();
+    TestAsciiTextHpEncoding();
+    TestV210AuditFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

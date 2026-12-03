@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -511,7 +512,11 @@ public:
         if (!m_process || address == 0 || !outBuffer || size == 0) {
             return false;
         }
-        if (!IsAddressValidForTarget(address)) {
+        if (static_cast<uint64_t>(size) > (std::numeric_limits<uint64_t>::max)() - address) {
+            return false;
+        }
+        if (!IsAddressValidForTarget(address) ||
+            !IsAddressValidForTarget(address + static_cast<uint64_t>(size) - 1ULL)) {
             return false;
         }
         SIZE_T bytesRead = 0;
@@ -528,7 +533,11 @@ public:
         if (!m_process || !m_hasWriteAccess || address == 0 || !data || size == 0) {
             return false;
         }
-        if (!IsAddressValidForTarget(address)) {
+        if (static_cast<uint64_t>(size) > (std::numeric_limits<uint64_t>::max)() - address) {
+            return false;
+        }
+        if (!IsAddressValidForTarget(address) ||
+            !IsAddressValidForTarget(address + static_cast<uint64_t>(size) - 1ULL)) {
             return false;
         }
         SIZE_T bytesWritten = 0;
@@ -578,6 +587,9 @@ public:
             return false;
         }
         for (size_t i = 0; i < offsets.size(); ++i) {
+            if (offsets[i] > (std::numeric_limits<uint64_t>::max)() - current) {
+                return false;
+            }
             if (!ReadPointer(current + offsets[i], current) || current == 0) {
                 return false;
             }
@@ -593,6 +605,9 @@ public:
             return false;
         }
         if (offsets.empty()) {
+            if (!IsAddressValidForTarget(baseAddress)) {
+                return false;
+            }
             outAddress = baseAddress;
             return true;
         }
@@ -602,12 +617,18 @@ public:
             return false;
         }
         for (size_t i = 0; i + 1 < offsets.size(); ++i) {
+            if (offsets[i] > (std::numeric_limits<uint64_t>::max)() - current) {
+                return false;
+            }
             if (!ReadPointer(current + offsets[i], current) || current == 0) {
                 return false;
             }
         }
+        if (offsets.back() > (std::numeric_limits<uint64_t>::max)() - current) {
+            return false;
+        }
         outAddress = current + offsets.back();
-        return outAddress != 0;
+        return outAddress != 0 && IsAddressValidForTarget(outAddress);
     }
 
     template <typename T>

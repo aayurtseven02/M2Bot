@@ -8,10 +8,13 @@
 #include <deque>
 #include <new>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "BotLogic.h"
 #include "Memory.h"
 #include "Offsets.h"
+#include "Version.h"
 
 struct UiCommands {
     bool requestReconnect = false;
@@ -34,21 +37,27 @@ public:
 
     void SetTarget(HWND hwnd, uint64_t moduleBase);
     void SetGameWindow(HWND hwnd);
-    void RestoreMemoryMods(MemoryManager& memory);
     void ResetTarget();
 
     void Tick(MemoryManager& memory);
+    void RestoreMemoryMods(MemoryManager& memory);
     void EmergencyStop();
     void ResetOutOfPotsGuard();
+    void ToggleAttackSpeedBoost();
+    void ToggleWallhack();
+    void AdjustAttackSpeed(float delta);
+    void ToggleMoveSpeedBoost();
+    void AdjustMoveSpeed(float delta);
 
     void SetBaseDirectory(const std::string& baseDirUtf8);
+    void SetD3D11Device(void* d3d11Device);
+    void ReleaseMapTextures();
     void SetOffsetsFilePath(const std::string& filePath);
     bool LoadOffsetsFromFile(const std::string& filePath);
     bool SaveOffsetsToFile(const std::string& filePath);
-
     void SetSettingsFilePath(const std::string& filePath);
-    bool LoadSettingsFromFile(const std::string& filePath);
-    bool SaveSettingsToFile(const std::string& filePath);
+    bool LoadSettingsFromFile(const std::string& filePath, UiWindowState& windowState);
+    bool SaveSettingsToFile(const std::string& filePath, const UiWindowState& windowState);
 
     bool TryAutoLoadProfile(const MemoryManager& memory);
     bool SaveClientProfile(const MemoryManager& memory);
@@ -75,16 +84,25 @@ private:
     struct OffsetEditorBuffers {
         char processName[128]{};
         char localPlayer[32]{};
+        char localPlayerModule[64]{};
         char playerChain[128]{};
         char coordBase[32]{};
+        char coordBaseModule[64]{};
         char coordChain[128]{};
         char manaBase[32]{};
+        char manaBaseModule[64]{};
         char manaChain[128]{};
         char entityListBase[32]{};
+        char entityListModule[64]{};
         char entityListChain[128]{};
+        int entityListMode = 0;
+        int entityListStride = 0;
+        int entityListSlotOffset = 0;
         char targetVIDOffset[32]{};
+        char targetVIDModule[64]{};
         char targetVIDChain[128]{};
         int hpValueType = 0;
+        int mpValueType = 0; // 0 = HP ile ayni (-1), 1..5 = 0..4
         char offHP[32]{};
         char offMaxHP[32]{};
         char offMP[32]{};
@@ -92,9 +110,14 @@ private:
         char offVID[32]{};
         char offPosX[32]{};
         char offPosY[32]{};
+        char entityOffPosX[32]{};
+        char entityOffPosY[32]{};
         char offType[32]{};
         char offIsDead[32]{};
         char offAttackSpeed[32]{};
+        int attackSpeedValueType = 0;
+        char offMoveSpeed[32]{};
+        int moveSpeedValueType = 0;
         char offWallhack[32]{};
         char monsterTypeId[32]{};
         char metinTypeId[32]{};
@@ -125,9 +148,11 @@ private:
 #if defined(_WIN64) || defined(__x86_64__)
         static constexpr size_t kMaxUnknownSnapshotBytes = 1536ULL * 1024ULL * 1024ULL;
         static constexpr size_t kMaxUnknownRegionBytes = 512ULL * 1024ULL * 1024ULL;
+        static constexpr size_t kMaxUndoBytes = 128ULL * 1024ULL * 1024ULL;
 #else
         static constexpr size_t kMaxUnknownSnapshotBytes = 768ULL * 1024ULL * 1024ULL;
         static constexpr size_t kMaxUnknownRegionBytes = 256ULL * 1024ULL * 1024ULL;
+        static constexpr size_t kMaxUndoBytes = 64ULL * 1024ULL * 1024ULL;
 #endif
 
         enum class ScanPhase {
@@ -139,7 +164,7 @@ private:
             AutoWatch = 5
         };
 
-        int valueTypeIdx = 5; // 0=UInt32, 1=Float32, 2=Oto(Hepsi+2B), 3=UInt16, 4=Float64, 5=Oto(Int32+Float32), 6=ASCII Metin
+        int valueTypeIdx = 5; // 0=UInt32, 1=Float32, 2=Oto(Hepsi+2B), 3=UInt16, 4=Float64, 5=Oto(Int32+Float32)
         int compareModeIdx = 0;
         char valueInput[64] = "100";
         float floatTolerance = 1.0f;
@@ -200,32 +225,21 @@ private:
         M2BotLogic::CooldownTimer liveRefreshTimer;
         std::string statusMessage;
 
-        static constexpr size_t kMaxUndoHistoryEntries = 6u;
-#ifdef _WIN64
-        static constexpr size_t kMaxUndoHistoryBytes = 256ULL * 1024ULL * 1024ULL;
-#else
-        static constexpr size_t kMaxUndoHistoryBytes = 96ULL * 1024ULL * 1024ULL;
-#endif
-
-        size_t EstimateUndoHistoryBytes() const noexcept {
-            size_t total = 0;
-            for (const auto& snap : undoHistory) {
-                total += snap.size() * sizeof(M2BotLogic::ScanCandidate);
-            }
-            return total;
-        }
-
         void PushUndoSnapshot() {
             if (candidates.empty()) {
                 return;
             }
-            const size_t snapBytes = candidates.size() * sizeof(M2BotLogic::ScanCandidate);
-            if (snapBytes > kMaxUndoHistoryBytes) {
+            const size_t neededBytes = candidates.size() * sizeof(M2BotLogic::ScanCandidate);
+            if (neededBytes > kMaxUndoBytes) {
                 return;
             }
+            size_t currentBytes = 0;
+            for (const auto& entry : undoHistory) {
+                currentBytes += entry.size() * sizeof(M2BotLogic::ScanCandidate);
+            }
             while (!undoHistory.empty() &&
-                   (undoHistory.size() >= kMaxUndoHistoryEntries ||
-                    EstimateUndoHistoryBytes() + snapBytes > kMaxUndoHistoryBytes)) {
+                   (undoHistory.size() >= 6u || (currentBytes + neededBytes) > kMaxUndoBytes)) {
+                currentBytes -= undoHistory.front().size() * sizeof(M2BotLogic::ScanCandidate);
                 undoHistory.erase(undoHistory.begin());
             }
             try {
@@ -361,10 +375,41 @@ private:
     };
 
     struct EntityListFinderState {
+        struct ReadableRange {
+            uint64_t start = 0;
+            uint64_t end = 0;
+        };
+        struct ModuleScanSlice {
+            uint64_t rvaStart = 0;
+            std::vector<uint8_t> bytes;
+        };
+
         bool includeManagerHop = true;
+        bool autoSelectBest = false;
         bool scanning = false;
         size_t cursorOffset = 0;
         std::vector<uint8_t> moduleBuffer;
+        std::vector<ReadableRange> readableRanges;
+        std::vector<ModuleScanSlice> scanSlices;
+        size_t sliceIndex = 0;
+        size_t totalScanBytes = 0;
+        size_t bytesScanned = 0;
+        std::unordered_set<uint64_t> visitedListPtrs;
+        std::unordered_set<uint64_t> visitedMgrPtrs;
+        std::unordered_set<uint64_t> visitedTreeHeads;
+        std::unordered_set<uint64_t> visitedListMapHeads;
+        size_t diagMapHeads = 0;
+        size_t diagListMapHeads = 0;
+        struct BigMapDiag {
+            uint64_t rva = 0;
+            uint64_t chainOff = 0;
+            bool hasChain = false;
+            int mode = 0;
+            size_t entryCount = 0;
+            int validCount = 0;
+            uint64_t discoveredOffX = 0;
+        };
+        std::vector<BigMapDiag> diagBigMaps;
         std::vector<M2BotLogic::EntityListCandidate> results;
         std::string statusMessage;
     };
@@ -425,7 +470,6 @@ private:
         bool allowUnalignedScan = false;
         bool broadScanTriedWritable = false;
         int autoStartStepWatchKind = -1; // -1 = yok, 0 = HP, 1 = SP
-        int itemToggleGuideStep = 0; // 0=kapali, 1=ilk alim, 2=ayni1, 3=ayni2, 4=itemTakDegisti, 5=ayniVeCanliIzle, 6=takCikarIzle, 7=secim
         bool stepWatchActive = false;
         int stepWatchKind = 0; // 0 = HP, 1 = SP
         size_t stepWatchCursor = 0;
@@ -437,7 +481,6 @@ private:
         std::vector<M2BotLogic::AutoHpTrack> stepWatchTracks;
         uint64_t selectedHpAddress = 0;
         uint64_t selectedSpAddress = 0;
-        int spValueType = 0;
         int activePtrPreviewIdx = -1;
         char spManualInput[64] = "";
         char step1NewHpInput[64] = "";
@@ -448,6 +491,7 @@ private:
         uint32_t userMaxHpHint = 0;
         uint32_t userSpHint = 0;
         int autoDiscoveryKind = 0; // 0 = HP (LocalPlayer), 1 = SP/Mana (ManaBase/OffMP)
+        bool showSpFinder = false;
         char maxHpInput[64] = "";
         char spValueInput[64] = "100";
         char optionalSpInput[64] = "";
@@ -502,6 +546,12 @@ private:
         std::vector<M2BotLogic::AutoHpScoredCandidate> autoBackupCandidates;
         std::vector<M2BotLogic::CandidateAnalyticalProfile> candidateProfiles;
         std::string statusMessage;
+        char quickMaxHpInput[32] = "";
+        char quickMaxSpInput[32] = "";
+        std::string quickHpSpStatus;
+        bool quickHpSpIsError = false;
+        bool quickHpSpCollapsed = false;
+        bool quickHpSpHasPendingSave = false;
 
         void ReleaseAutoTracks() {
             autoTracks.clear();
@@ -529,21 +579,25 @@ private:
 
         Phase phase = Phase::Idle;
         uint64_t nextStepAtMs = 0;
+        int closeRetryCount = 0;
         bool triggerImmediate = false;
         char messageBuffer[256] = "!M2Bot aktif - Iyi oyunlar!";
         M2BotLogic::CooldownTimer timer;
     };
 
     struct MapTeleportState {
+        int selectedMapIdx = 0;
+        float customMapWidth = 102400.0f;
+        float customMapHeight = 128000.0f;
         char manualX[32] = "";
         char manualY[32] = "";
         float lastTeleportX = 0.0f;
         float lastTeleportY = 0.0f;
         bool hasLastTeleport = false;
-        bool radar3DMode = true;
-        float radarYaw = 0.52f;
-        float radarPitch = 0.62f;
         std::string statusMessage;
+        void* d3dDevice = nullptr;
+        std::array<void*, 24> mapTextures{};
+        std::array<bool, 24> mapTextureTried{};
     };
 
     void UpdatePlayerAndEntities(MemoryManager& memory, uint64_t nowMs);
@@ -553,7 +607,7 @@ private:
     void ProcessPendingKeyReleases(uint64_t nowMs);
     void ReleaseAllPendingKeys();
     bool PressKey(uint16_t vk, uint64_t nowMs);
-    bool TeleportPlayerTo(MemoryManager& memory, float worldX, float worldY, const char* reason);
+    bool TeleportPlayerTo(const MemoryManager& memory, float worldX, float worldY, const char* reason);
 
     void StartFirstScan(const MemoryManager& memory);
     void StartAutoHpDiscovery(const MemoryManager& memory);
@@ -563,11 +617,13 @@ private:
     void CancelAutoHpDiscovery();
     bool TryNextWizardPointerChain(const MemoryManager& memory, int assignPurpose, bool resetToBest);
     bool CheckAndBindStep1MaxHp(const MemoryManager& memory);
+    bool AutoFindHpSpFromPlayerStatus(const MemoryManager& memory, uint32_t maxHp, uint32_t maxSp);
     void ResetWizardStepByStep();
     void StartUnknownScan(const MemoryManager& memory);
     void StartContinuousDropScan(const MemoryManager& memory, bool useChanged);
     void StartNextScan();
     void RestorePreviousScan();
+    void CancelActiveScan();
     void ResetScan();
     void StartWizardStepWatch(int kind, uint64_t nowMs);
     void StopWizardStepWatch(bool applyFilter);
@@ -623,12 +679,14 @@ private:
 
     void SyncOffsetBuffersFromConfig();
     bool ApplyOffsetBuffersToConfig(std::string& outStatus);
+    void SyncWizardStageFromOffsets();
 
     void RenderControlTab(MemoryManager& memory,
                           const std::vector<ProcessMatch>& matchingProcesses,
                           UiWindowState& windowState,
                           UiCommands& cmds);
     void RenderRadarTab(MemoryManager& memory);
+    void RenderMapTeleportTab(MemoryManager& memory);
     void RenderScannerTab(const MemoryManager& memory);
     void RenderScannerWizardSubTab(const MemoryManager& memory);
     void RenderScannerAdvancedSubTab(const MemoryManager& memory);
@@ -644,6 +702,42 @@ private:
     uint64_t m_playerBaseAddress = 0;
     uint64_t m_coordBaseAddress = 0;
     uint64_t m_manaBaseAddress = 0;
+    uint64_t m_speedBaseAddress = 0;
+    uint64_t m_currentTargetPtr = 0;
+    uint64_t m_currentTargetSinceMs = 0;
+    std::unordered_map<uint64_t, uint64_t> m_ignoredEntitiesUntilMs;
+    std::vector<M2BotLogic::PointerChainCandidate> m_savedCoordPtrSnapshot;
+    uint64_t m_respawnCaptureAtMs = 0;
+    bool m_walkBoostEnabled = false;
+    float m_walkBoostStep = 260.0f;
+    bool m_walkBoostHasPrev = false;
+    float m_walkBoostPrevX = 0.0f;
+    float m_walkBoostPrevY = 0.0f;
+    M2BotLogic::CooldownTimer m_walkBoostTimer;
+
+    struct AutoFishState {
+        bool enabled = false;
+        int baitKeyIndex = 0;       // kSkillKeyOptions: 1..4 / F1..F4
+        int pullDelayMs = 2650;     // Baloncuk sonrasi cekme gecikmesi (ms)
+        int recastDelayMs = 2200;   // Tekrar olta atma beklemesi (ms)
+        int detectX = 0;            // 0 = oyun penceresi ust-orta otomatik
+        int detectY = 0;
+        int brightThreshold = 215;  // Baloncuk parlaklik esigi (0..255)
+        int phase = 0;              // 0=Cast, 1=WaitBubble, 2=WaitPull, 3=WaitRecast
+        uint64_t phaseStartedMs = 0;
+        uint64_t capturePointAtMs = 0;
+        int catchCount = 0;
+        int lastMaxLuma = 0;
+        std::string status = "Hazır";
+    };
+    AutoFishState m_fish;
+
+    struct AutoBindState {
+        int stage = 0;               // 0=Bos, 1=HP/SP, 2=Konum, 3=Canavar Listesi
+        uint64_t startedMs = 0;
+        std::string status = "Hazır";
+    };
+    AutoBindState m_autoBind;
     uint32_t m_observedMaxHp = 0;
     uint32_t m_observedMaxMp = 0;
 
@@ -677,9 +771,47 @@ private:
     M2BotLogic::DeathRecoveryTracker m_deathRecovery;
     size_t m_aoeCursor = 0;
     bool m_wallhackApplied = false;
+    uint64_t m_appliedWallhackAddr = 0;
     bool m_attackSpeedApplied = false;
+    uint64_t m_appliedAttackSpeedAddr = 0;
+    float m_capturedAttackSpeedBaseline = 0.0f;
+    uint32_t m_capturedAttackSpeedIntBaseline = 100;
+    int m_appliedAttackSpeedType = 0;
+    bool m_hasCapturedAttackSpeedBaseline = false;
+    bool m_moveSpeedApplied = false;
+    uint64_t m_appliedMoveSpeedAddr = 0;
+    float m_capturedMoveSpeedBaseline = 0.0f;
+    uint32_t m_capturedMoveSpeedIntBaseline = 100;
+    int m_appliedMoveSpeedType = 0;
+    bool m_hasCapturedMoveSpeedBaseline = false;
+
+    struct QuickSpeedCandidate {
+        uint64_t offset = 0;
+        int valueType = 0; // 0=Float32, 1=UInt32, 2=UInt16
+        float prevVal = 0.0f;
+        float curVal = 0.0f;
+        bool useLocalPlayer = false;
+    };
+
+    struct QuickModFinderState {
+        bool showSpeedFinder = false;
+        int speedFinderTarget = 0; // 0=Vurus Hizi, 1=Hareket Hizi
+        bool showWallhackHelper = false;
+        uint64_t snapshotBase = 0;
+        std::vector<uint8_t> snapshotBytes;
+        uint64_t snapshotLpBase = 0;
+        std::vector<uint8_t> snapshotLpBytes;
+        std::vector<QuickSpeedCandidate> speedCandidates;
+        char wallhackOffInput[32] = "0x0";
+        std::string statusMessage;
+        bool statusIsError = false;
+    };
+
+    QuickModFinderState m_modFinder;
 
     std::vector<PendingKeyRelease> m_pendingKeyReleases;
+    std::unordered_map<uint16_t, uint64_t> m_lastKeyReleaseMs;
+    bool m_pickupAltToggle = false;
     std::vector<uint8_t> m_entityPtrBuffer;
     std::vector<uint8_t> m_entitySliceBuffer;
     std::vector<uint64_t> m_candidatePtrs;
@@ -705,6 +837,23 @@ private:
     StructInspectorState m_inspector;
     CoordScanState m_coordScan;
     OffsetWizardState m_wizard;
+    struct PickupSweepState {
+        bool active = false;
+        float homeX = 0.0f;
+        float homeY = 0.0f;
+        int stepIdx = 0;
+        uint64_t nextStepAtMs = 0;
+        M2BotLogic::CooldownTimer cycleTimer;
+    };
+
     ChatMacroState m_chatMacro;
     MapTeleportState m_mapTeleport;
+    PickupSweepState m_pickupSweep;
+
+    float m_wizStep1HpTableHeight = 180.0f;
+    float m_wizStep1PtrTableHeight = 150.0f;
+    float m_wizStep2SpTableHeight = 150.0f;
+    float m_wizStep3CoordTableHeight = 180.0f;
+    float m_wizStep4ElTableHeight = 160.0f;
+    float m_advScanTableHeight = 200.0f;
 };

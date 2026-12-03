@@ -157,7 +157,7 @@ public:
                 m_lastErrorMessage = "Erisim reddedildi (Yonetici olarak calistirin)";
             } else {
                 char buf[64]{};
-                std::snprintf(buf, sizeof(buf), "OpenProcess hatasi (Kod: %lu)", m_lastErrorCode);
+                std::snprintf(buf, sizeof(buf), "OpenProcess hatasi (Kod: %u)", static_cast<unsigned int>(m_lastErrorCode));
                 m_lastErrorMessage = buf;
             }
             return false;
@@ -187,7 +187,7 @@ public:
                 m_lastErrorMessage = "Modul adresi okunamadi (Erisim reddedildi)";
             } else if (modErr != 0) {
                 char buf[64]{};
-                std::snprintf(buf, sizeof(buf), "Modul taban adresi alinamadi (Kod: %lu)", modErr);
+                std::snprintf(buf, sizeof(buf), "Modul taban adresi alinamadi (Kod: %u)", static_cast<unsigned int>(modErr));
                 m_lastErrorMessage = buf;
             } else {
                 m_lastErrorMessage = "Modul taban adresi bulunamadi";
@@ -640,7 +640,6 @@ public:
         return ReadMemory<T>(finalAddr, outValue);
     }
 
-private:
     bool IsAddressValidForTarget(uint64_t address) const noexcept {
         if (!m_isTarget64Bit && address > 0xFFFFFFFFULL) {
             return false;
@@ -653,6 +652,7 @@ private:
         return true;
     }
 
+private:
     bool DetectTargetArchitecture() {
         SYSTEM_INFO sysInfo{};
         GetNativeSystemInfo(&sysInfo);

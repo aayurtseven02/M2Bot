@@ -337,9 +337,9 @@ void TestAdvancedCombatRecoveryAndMapLogic() {
 
     // 2. Target priority & category filter
     std::vector<M2BotLogic::EntityInfo> ents = {
-        { 0x1, 100, 1000, 1000, 0, M2BotLogic::EntityCategory::Monster, 10.f, 0.f, 80.f, false },
-        { 0x2, 200, 5000, 5000, 2, M2BotLogic::EntityCategory::Metin, 200.f, 0.f, 200.f, false },
-        { 0x3, 300, 50000, 50000, 1, M2BotLogic::EntityCategory::Boss, 450.f, 0.f, 450.f, false },
+        { 0x1, 100, 1000, 1000, 0, M2BotLogic::EntityCategory::Monster, 10.f, 0.f, 80.f, false, "" },
+        { 0x2, 200, 5000, 5000, 2, M2BotLogic::EntityCategory::Metin, 200.f, 0.f, 200.f, false, "" },
+        { 0x3, 300, 50000, 50000, 1, M2BotLogic::EntityCategory::Boss, 450.f, 0.f, 450.f, false, "" },
     };
 
     M2BotLogic::BotSettings settings;
@@ -2728,9 +2728,9 @@ void TestAsciiTextHpEncoding() {
 
 void TestV210AuditFixes() {
     // 1. Version constants
-    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 1);
-    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.1");
-    assert(std::string(M2BOT_VERSION_STRING) == "2.7.1");
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 2);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.2");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.2");
 
     // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {
@@ -2949,6 +2949,75 @@ void TestV210AuditFixes() {
     assert(partRes[0].address < partRes[1].address);
 }
 
+void TestV272RegressionFixes() {
+    // 1. ScanValueType::AsciiText mapping & exact/narrowing scan
+    assert(M2BotLogic::ComboIndexToScanValueType(6) == M2BotLogic::ScanValueType::AsciiText);
+    assert(M2BotLogic::ScanValueTypeToHpEncoding(M2BotLogic::ScanValueType::AsciiText) == 4);
+
+    std::vector<uint8_t> asciiMem(64, 0);
+    std::memcpy(asciiMem.data() + 5, "12500", 6);
+    std::memcpy(asciiMem.data() + 32, "500", 4);
+    std::vector<M2BotLogic::ScanCandidate> ascHits;
+    M2BotLogic::ScanBufferForCandidates(
+        0x20000000ULL, asciiMem.data(), asciiMem.size(),
+        M2BotLogic::ScanValueType::AsciiText, 12500u, 12500.0f, 0.0f,
+        0ULL, 0u, 100u, ascHits, true, true);
+    assert(ascHits.size() == 1u);
+    assert(ascHits[0].address == 0x20000005ULL);
+    assert(ascHits[0].detectedType == M2BotLogic::ScanValueType::AsciiText);
+    assert(ascHits[0].rawUInt32 == 12500u);
+    assert(ascHits[0].initialUInt32 == 12500u);
+
+    // Narrow with Decreased (12500 -> 9800), then EqualToInitial back to 12500
+    assert(M2BotLogic::EvaluateScanCandidate(
+        ascHits[0], M2BotLogic::ScanValueType::AsciiText, M2BotLogic::ScanCompareMode::Decreased,
+        9800u, 9800.0f, 0u, 0.0f, 0.0f));
+    ascHits[0].rawUInt32 = 9800u;
+    assert(M2BotLogic::EvaluateScanCandidate(
+        ascHits[0], M2BotLogic::ScanValueType::AsciiText, M2BotLogic::ScanCompareMode::EqualToInitial,
+        12500u, 12500.0f, 0u, 0.0f, 0.0f));
+    assert(!M2BotLogic::EvaluateScanCandidate(
+        ascHits[0], M2BotLogic::ScanValueType::AsciiText, M2BotLogic::ScanCompareMode::EqualToInitial,
+        9800u, 9800.0f, 0u, 0.0f, 0.0f));
+
+    // 2. IsLikelyAsciiHpQuad catches 3+ digit null-terminated strings like "500\0" and rejects noise
+    uint32_t q500 = 0;
+    std::memcpy(&q500, "500\0", 4);
+    char asciiOut[5]{};
+    assert(M2BotLogic::IsLikelyAsciiHpQuad(q500, asciiOut));
+    assert(std::string(asciiOut) == "500");
+
+    uint32_t qNoise = 0;
+    std::memcpy(&qNoise, "50\0A", 4);
+    assert(!M2BotLogic::IsLikelyAsciiHpQuad(qNoise, asciiOut));
+
+    // 3. OffsetConfig INI roundtrip for EntityOffPosX/Y, MpValueType, HpValueType=4, OffName, SpeedBase
+    Metin2::OffsetConfig off{};
+    off.processName = "metin2client.exe";
+    off.hpValueType = 4;
+    off.mpValueType = 2;
+    off.offName = -0x24;
+    off.entityOffPosX = 0x510;
+    off.entityOffPosY = 0x514;
+    off.speedBase = 0x123456;
+    off.offMoveSpeed = 0x700;
+    const auto iniPath = std::filesystem::temp_directory_path() / "m2bot_test_v272_offsets.ini";
+    assert(Metin2::SaveOffsetsIni(Metin2::Utf8FromPath(iniPath), off));
+    Metin2::OffsetConfig loaded{};
+    std::string err;
+    assert(Metin2::LoadOffsetsIni(Metin2::Utf8FromPath(iniPath), loaded, &err));
+    assert(loaded.hpValueType == 4);
+    assert(loaded.mpValueType == 2);
+    assert(loaded.EffectiveMpValueType() == 2);
+    assert(loaded.offName == -0x24);
+    assert(loaded.entityOffPosX == 0x510);
+    assert(loaded.entityOffPosY == 0x514);
+    assert(loaded.speedBase == 0x123456);
+    assert(loaded.offMoveSpeed == 0x700);
+    std::error_code ec;
+    std::filesystem::remove(iniPath, ec);
+}
+
 } // namespace
 
 int main() {
@@ -2981,6 +3050,7 @@ int main() {
     TestItemToggleABAScanMode();
     TestAsciiTextHpEncoding();
     TestV210AuditFixes();
+    TestV272RegressionFixes();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

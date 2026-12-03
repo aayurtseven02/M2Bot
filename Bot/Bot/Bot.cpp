@@ -8312,8 +8312,8 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
                 return a.structOffset < b.structOffset;
             });
 
-        if (m_ptrScanner.results.size() > 150) {
-            m_ptrScanner.results.resize(150);
+        if (m_ptrScanner.results.size() > 1500) {
+            m_ptrScanner.results.resize(1500);
         }
 
         size_t stableCount = 0;
@@ -9640,7 +9640,12 @@ void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& mem
         }
     }
 
-    if (resolved != 0 && m_playerBaseAddress != 0 && resolved == m_playerBaseAddress) {
+    const bool sameAsLocalPlayer =
+        (m_offsets.localPlayer != 0 &&
+         m_offsets.localPlayer == cand.moduleRva &&
+         m_offsets.localPlayerModule == cand.moduleName &&
+         m_offsets.playerChain == cand.chainOffsets);
+    if (resolved != 0 && m_playerBaseAddress != 0 && resolved == m_playerBaseAddress && sameAsLocalPlayer) {
         m_offsets.coordBase = 0;
         m_offsets.coordBaseModule.clear();
         m_offsets.coordChain.clear();
@@ -14927,15 +14932,15 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             const float refY = useMinimap
                                 ? (s_quickMapY < 3000 ? static_cast<float>(s_quickMapY) * 100.0f : static_cast<float>(s_quickMapY))
                                 : m_telemetry.posY;
-                            const float tol = useMinimap ? 150.0f : 35.0f;
+                            const float tol = useMinimap ? 200.0f : 35.0f;
                             const auto regs = memory.QueryReadableRegions(true);
                             std::vector<uint8_t> buf;
                             for (const auto& reg : regs) {
-                                if (m_coordScan.candidates.size() >= 150u) break;
-                                if (reg.size < 12u || reg.size > 32u * 1024u * 1024u) continue;
+                                if (m_coordScan.candidates.size() >= 500u) break;
+                                if (reg.size < 12u || reg.size > 128u * 1024u * 1024u) continue;
                                 buf.resize(reg.size);
                                 if (!memory.ReadBytes(reg.baseAddress, buf.data(), reg.size)) continue;
-                                for (size_t off = 0; off + 12u <= reg.size && m_coordScan.candidates.size() < 150u; off += 4u) {
+                                for (size_t off = 0; off + 12u <= reg.size && m_coordScan.candidates.size() < 500u; off += 4u) {
                                     float fx = 0.0f;
                                     std::memcpy(&fx, buf.data() + off, 4);
                                     if (!std::isfinite(fx) || std::fabs(fx - refX) > tol) continue;
@@ -15147,9 +15152,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.52f, 0.80f, 1.0f));
                     if (ImGui::Button("1. Kalıcı Test İçin Kaydet##S3SavePtrSnap")) {
                         m_savedCoordPtrSnapshot = m_ptrScanner.results;
-                        char sbuf[192]{};
+                        char sbuf[224]{};
                         std::snprintf(sbuf, sizeof(sbuf),
-                            "[Kalıcı Test] %zu zincir kaydedildi! Şimdi harita değiştirin/karakter atın, yeni X/Y ile 'Pointer Bul' yapıp 2. butona basın.",
+                            "[Kalıcı Test] 1. haritadan %zu zincir kaydedildi! Şimdi harita değiştirin/karakter atın, yeni X/Y satırında 'Pointer Bul' yapıp 2. butona basın.",
                             m_savedCoordPtrSnapshot.size());
                         m_coordScan.statusMessage = sbuf;
                         AddLog(sbuf);
@@ -15160,44 +15165,95 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.56f, 0.26f, 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.34f, 1.0f));
                         if (ImGui::Button("2. Ortak Kalıcı Pointerı Bul & Kaydet##S3IntersectPtr")) {
-                            std::vector<M2BotLogic::PointerChainCandidate> common;
-                            for (const auto& cur : m_ptrScanner.results) {
-                                for (const auto& old : m_savedCoordPtrSnapshot) {
-                                    if (cur.moduleRva == old.moduleRva &&
-                                        cur.structOffset == old.structOffset &&
-                                        cur.chainOffsets == old.chainOffsets) {
-                                        common.push_back(cur);
-                                        break;
+                            auto common = M2BotLogic::IntersectPointerChains(m_savedCoordPtrSnapshot, m_ptrScanner.results);
+                            if (!common.empty()) {
+                                size_t chosenIdx = 0;
+                                float refX = 0.0f, refY = 0.0f;
+                                const bool hasSelectedTarget =
+                                    (m_coordScan.selectedPairAddress != 0 &&
+                                     memory.ReadMemory<float>(m_coordScan.selectedPairAddress, refX) &&
+                                     M2BotLogic::IsValidCoordinate(refX, refX));
+                                if (hasSelectedTarget) {
+                                    refY = refX;
+                                }
+                                int bestLiveScore = -1;
+                                for (size_t ci = 0; ci < common.size(); ++ci) {
+                                    auto& cand = common[ci];
+                                    const uint64_t rootModBase = cand.moduleName.empty()
+                                        ? m_moduleBase
+                                        : memory.GetModuleBaseForName(cand.moduleName);
+                                    uint64_t resolved = 0;
+                                    if (rootModBase == 0 ||
+                                        !memory.ReadPointerChainAddress(rootModBase + cand.moduleRva, cand.chainOffsets, resolved) ||
+                                        resolved == 0) {
+                                        continue;
+                                    }
+                                    cand.resolvedBase = resolved;
+                                    uint64_t checkGap = 4ULL;
+                                    for (const auto& sp : m_ptrScanner.targetSpecs) {
+                                        if ((sp.address == cand.targetAddress || sp.address == m_coordScan.selectedPairAddress) &&
+                                            (sp.coordPairGap == 4u || sp.coordPairGap == 8u)) {
+                                            checkGap = static_cast<uint64_t>(sp.coordPairGap);
+                                            break;
+                                        }
+                                    }
+                                    float lx = 0.0f, ly = 0.0f;
+                                    if (memory.ReadMemory<float>(resolved + cand.structOffset, lx) &&
+                                        memory.ReadMemory<float>(resolved + cand.structOffset + checkGap, ly) &&
+                                        M2BotLogic::IsValidCoordinate(lx, ly)) {
+                                        int score = 100;
+                                        if (cand.structOffset > 0 && cand.structOffset <= 0x800ULL) score += 20;
+                                        if (cand.verified && cand.baseStable) score += 10;
+                                        if (m_coordScan.selectedPairAddress != 0 &&
+                                            resolved + cand.structOffset == m_coordScan.selectedPairAddress) {
+                                            score += 200;
+                                        }
+                                        if (score > bestLiveScore) {
+                                            bestLiveScore = score;
+                                            chosenIdx = ci;
+                                        }
                                     }
                                 }
-                            }
-                            if (!common.empty()) {
-                                std::stable_sort(common.begin(), common.end(),
-                                    [](const M2BotLogic::PointerChainCandidate& a, const M2BotLogic::PointerChainCandidate& b) {
-                                        const bool aSmall = (a.structOffset <= 0x800ULL);
-                                        const bool bSmall = (b.structOffset <= 0x800ULL);
-                                        if (aSmall != bSmall) return aSmall;
-                                        return a.chainOffsets.size() < b.chainOffsets.size();
-                                    });
-                                m_ptrScanner.results = common;
-                                m_wizard.activePtrPreviewIdx = -1;
-                                TryNextWizardPointerChain(memory, 2, false);
-                                SaveOffsetsToFile(m_offsetsFilePath);
-                                SaveClientProfile(memory);
-                                char ibuf[192]{};
-                                std::snprintf(ibuf, sizeof(ibuf),
-                                    "[KALICI POINTER BULUNDU] %zu ortak zincir! En iyisi (0x%llX +0x%llX) bağlandı ve kaydedildi.",
-                                    common.size(),
-                                    static_cast<unsigned long long>(common.front().moduleRva),
-                                    static_cast<unsigned long long>(common.front().structOffset));
-                                m_coordScan.statusMessage = ibuf;
-                                AddLog(ibuf);
+                                if (bestLiveScore < 0) {
+                                    m_coordScan.statusMessage =
+                                        "[Kalıcı Test] Ortak zincir bulundu ancak canlı haritada geçerli X/Y okumuyor. Yeni haritada doğru X/Y satırında 'Pointer Bul' yapın.";
+                                    AddLog(m_coordScan.statusMessage);
+                                } else {
+                                    m_ptrScanner.results = common;
+                                    m_wizard.activePtrPreviewIdx = static_cast<int>(chosenIdx);
+                                    ApplyPointerChainAsCoordBase(memory, m_ptrScanner.results[chosenIdx]);
+                                    SaveOffsetsToFile(m_offsetsFilePath);
+                                    SaveClientProfile(memory);
+                                    char ibuf[224]{};
+                                    std::snprintf(ibuf, sizeof(ibuf),
+                                        "[KALICI POINTER BULUNDU] %zu ortak zincir! En iyisi (%s0x%llX +0x%llX) bağlandı ve kaydedildi.",
+                                        common.size(),
+                                        m_ptrScanner.results[chosenIdx].moduleName.empty() ? "" : (m_ptrScanner.results[chosenIdx].moduleName + "+").c_str(),
+                                        static_cast<unsigned long long>(m_ptrScanner.results[chosenIdx].moduleRva),
+                                        static_cast<unsigned long long>(m_ptrScanner.results[chosenIdx].structOffset));
+                                    m_coordScan.statusMessage = ibuf;
+                                    AddLog(ibuf);
+                                }
                             } else {
-                                m_coordScan.statusMessage = "[Kalıcı Test] Ortak zincir bulunamadı. Yeni haritada doğru X/Y'yi seçip tekrar deneyin.";
-                                AddLog(m_coordScan.statusMessage);
+                                char nbuf[224]{};
+                                std::snprintf(nbuf, sizeof(nbuf),
+                                    "[Kalıcı Test] Ortak zincir bulunamadı (1. harita: %zu, 2. harita: %zu zincir). Yeni haritada doğru X/Y satırında 'Pointer Bul' yapıp tekrar deneyin.",
+                                    m_savedCoordPtrSnapshot.size(),
+                                    m_ptrScanner.results.size());
+                                m_coordScan.statusMessage = nbuf;
+                                AddLog(nbuf);
                             }
                         }
                         ImGui::PopStyleColor(2);
+                    }
+                }
+                if (!m_savedCoordPtrSnapshot.empty()) {
+                    ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
+                                       "1. Harita Kaydı Hazır (%zu zincir) — 2. haritada X/Y bulup 'Pointer Bul' -> '2. Ortak Kalıcı Pointerı Bul & Kaydet' basın.",
+                                       m_savedCoordPtrSnapshot.size());
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Kaydı Temizle##S3ClearSnap")) {
+                        m_savedCoordPtrSnapshot.clear();
                     }
                 }
 
@@ -15667,6 +15723,54 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
     if (!m_ptrScanner.statusMessage.empty()) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.95f, 1.0f), "%s", m_ptrScanner.statusMessage.c_str());
+    }
+    if (!m_ptrScanner.scanning && !m_ptrScanner.results.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.42f, 0.68f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.52f, 0.80f, 1.0f));
+        if (ImGui::Button("1. Harita/Oturum Kaydet##AdvSavePtrSnap")) {
+            m_savedAdvPtrSnapshot = m_ptrScanner.results;
+            char abuf[192]{};
+            std::snprintf(abuf, sizeof(abuf),
+                "1. taramadan %zu zincir kaydedildi! 2. haritada yeni adresi tarayıp 2. butona basın.",
+                m_savedAdvPtrSnapshot.size());
+            m_ptrScanner.statusMessage = abuf;
+            AddLog(std::string("[AdvPtr] ") + abuf);
+        }
+        ImGui::PopStyleColor(2);
+        if (!m_savedAdvPtrSnapshot.empty()) {
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.56f, 0.26f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.34f, 1.0f));
+            if (ImGui::Button("2. Ortak Sabit Pointerı Bul & Listele##AdvIntersectPtr")) {
+                auto common = M2BotLogic::IntersectPointerChains(m_savedAdvPtrSnapshot, m_ptrScanner.results);
+                if (!common.empty()) {
+                    m_ptrScanner.results = std::move(common);
+                    char ibuf[192]{};
+                    std::snprintf(ibuf, sizeof(ibuf),
+                        "TAMAM: %zu ortak sabit zincir bulundu! Tablodan LP / Coord / SP / TV olarak atayabilirsiniz.",
+                        m_ptrScanner.results.size());
+                    m_ptrScanner.statusMessage = ibuf;
+                    AddLog(std::string("[AdvPtr] ") + ibuf);
+                } else {
+                    char nbuf[192]{};
+                    std::snprintf(nbuf, sizeof(nbuf),
+                        "Ortak zincir bulunamadı (1.: %zu, 2.: %zu). Doğru hedef adresi taradığınızdan emin olun.",
+                        m_savedAdvPtrSnapshot.size(),
+                        m_ptrScanner.results.size());
+                    m_ptrScanner.statusMessage = nbuf;
+                    AddLog(std::string("[AdvPtr] ") + nbuf);
+                }
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("1. Kaydı Sil##AdvClearSnap")) {
+                m_savedAdvPtrSnapshot.clear();
+            }
+        }
+    } else if (!m_savedAdvPtrSnapshot.empty()) {
+        ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
+                           "1. Harita Kaydı Hazır (%zu zincir) — 2. haritada Pointer Tara sonrası '2. Ortak Sabit Pointerı Bul' aktif olur.",
+                           m_savedAdvPtrSnapshot.size());
     }
 
     if (ImGui::BeginTable("AdvPtrResultsTable", 4,

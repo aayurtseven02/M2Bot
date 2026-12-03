@@ -3742,4 +3742,61 @@ inline int ScoreMetin2HpSpQuad(
     return sc;
 }
 
+inline std::vector<PointerChainCandidate> IntersectPointerChains(
+    const std::vector<PointerChainCandidate>& firstSnapshot,
+    const std::vector<PointerChainCandidate>& secondCurrent)
+{
+    std::vector<PointerChainCandidate> common;
+    if (firstSnapshot.empty() || secondCurrent.empty()) {
+        return common;
+    }
+
+    auto sameSignature = [](const PointerChainCandidate& a, const PointerChainCandidate& b) -> bool {
+        return a.moduleName == b.moduleName &&
+               a.moduleRva == b.moduleRva &&
+               a.structOffset == b.structOffset &&
+               a.chainOffsets == b.chainOffsets;
+    };
+
+    for (const auto& cur : secondCurrent) {
+        bool matched = false;
+        for (const auto& old : firstSnapshot) {
+            if (sameSignature(cur, old)) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) continue;
+
+        bool alreadyAdded = false;
+        for (const auto& ex : common) {
+            if (sameSignature(cur, ex)) {
+                alreadyAdded = true;
+                break;
+            }
+        }
+        if (!alreadyAdded) {
+            common.push_back(cur);
+        }
+    }
+
+    std::stable_sort(common.begin(), common.end(),
+        [](const PointerChainCandidate& a, const PointerChainCandidate& b) {
+            const bool aStable = (a.verified && a.baseStable && a.valueStable);
+            const bool bStable = (b.verified && b.baseStable && b.valueStable);
+            if (aStable != bStable) return aStable;
+            const bool aHasOff = (a.structOffset > 0);
+            const bool bHasOff = (b.structOffset > 0);
+            if (aHasOff != bHasOff) return aHasOff;
+            const bool aSmall = (a.structOffset <= 0x800ULL);
+            const bool bSmall = (b.structOffset <= 0x800ULL);
+            if (aSmall != bSmall) return aSmall;
+            if (a.chainOffsets.size() != b.chainOffsets.size()) {
+                return a.chainOffsets.size() < b.chainOffsets.size();
+            }
+            return ComputePointerChainComplexityScore(a) < ComputePointerChainComplexityScore(b);
+        });
+    return common;
+}
+
 } // namespace M2BotLogic

@@ -2728,9 +2728,9 @@ void TestAsciiTextHpEncoding() {
 
 void TestV210AuditFixes() {
     // 1. Version constants
-    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 4);
-    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.4");
-    assert(std::string(M2BOT_VERSION_STRING) == "2.7.4");
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 5);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.5");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.5");
 
     // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {
@@ -3095,6 +3095,49 @@ void TestFishBubbleAndAutoBindHelpers() {
     assert(M2BotLogic::ScoreMetin2HpSpQuad(1000u, 2000u, 3000u, 4000u, 55u, 1000u, 800u, 800u, 120u, 120u) == 0);
 }
 
+void TestTwoMapPointerIntersection() {
+    M2BotLogic::PointerChainCandidate a1{};
+    a1.moduleName = "";
+    a1.moduleRva = 0x100000;
+    a1.chainOffsets = { 0x10, 0x24 };
+    a1.structOffset = 0x420;
+    a1.verified = true;
+    a1.baseStable = true;
+    a1.valueStable = true;
+
+    M2BotLogic::PointerChainCandidate a2{};
+    a2.moduleName = "game.dll";
+    a2.moduleRva = 0x100000;
+    a2.chainOffsets = { 0x10, 0x24 };
+    a2.structOffset = 0x420;
+    a2.verified = true;
+    a2.baseStable = true;
+    a2.valueStable = true;
+
+    M2BotLogic::PointerChainCandidate b1{};
+    b1.moduleName = "";
+    b1.moduleRva = 0x222222;
+    b1.chainOffsets = { 0x8 };
+    b1.structOffset = 0x1800; // larger struct offset -> lower priority than a1
+    b1.verified = true;
+    b1.baseStable = true;
+    b1.valueStable = true;
+
+    M2BotLogic::PointerChainCandidate map1Only{};
+    map1Only.moduleRva = 0x333333;
+    map1Only.chainOffsets = { 0x4 };
+    map1Only.structOffset = 0x100;
+
+    std::vector<M2BotLogic::PointerChainCandidate> map1 = { map1Only, b1, a1, a1 };
+    std::vector<M2BotLogic::PointerChainCandidate> map2 = { a2, b1, a1 };
+
+    const auto common = M2BotLogic::IntersectPointerChains(map1, map2);
+    // a2 has different moduleName ("game.dll" vs ""), so it must NOT falsely match a1!
+    assert(common.size() == 2);
+    assert(common[0].moduleRva == 0x100000 && common[0].structOffset == 0x420);
+    assert(common[1].moduleRva == 0x222222 && common[1].structOffset == 0x1800);
+}
+
 } // namespace
 
 int main() {
@@ -3130,6 +3173,7 @@ int main() {
     TestV272RegressionFixes();
     TestAntiKickSafeLimits();
     TestFishBubbleAndAutoBindHelpers();
+    TestTwoMapPointerIntersection();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

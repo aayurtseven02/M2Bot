@@ -31,9 +31,95 @@ const char* ScanValueTypeLabel(M2BotLogic::ScanValueType t) noexcept {
     case M2BotLogic::ScanValueType::UInt16: return "UInt16";
     case M2BotLogic::ScanValueType::Float64: return "Float64";
     case M2BotLogic::ScanValueType::AutoIntAndFloat: return "Oto(Int32+Float32)";
+    case M2BotLogic::ScanValueType::AsciiText: return "ASCIIMetin";
     case M2BotLogic::ScanValueType::AutoAll:
     default: return "Oto(Hepsi+2B)";
     }
+}
+
+std::string ExtractEntityNameUtf8(const char* raw, size_t maxBytes) {
+    if (!raw || maxBytes == 0) {
+        return {};
+    }
+    size_t len = 0;
+    while (len < maxBytes && raw[len] != '\0') {
+        ++len;
+    }
+    if (len < 2) {
+        return {};
+    }
+
+    // Check if valid ASCII or UTF-8 first
+    bool validUtf8 = true;
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char b = static_cast<unsigned char>(raw[i]);
+        if (b < 0x20u || b == 0x7Fu) {
+            return {};
+        }
+        if (b < 0x80u) {
+            continue;
+        }
+        size_t cont = 0;
+        if ((b & 0xE0u) == 0xC0u && b >= 0xC2u) cont = 1;
+        else if ((b & 0xF0u) == 0xE0u) cont = 2;
+        else if ((b & 0xF8u) == 0xF0u && b <= 0xF4u) cont = 3;
+        else { validUtf8 = false; break; }
+        if (i + cont >= len) { validUtf8 = false; break; }
+        for (size_t c = 1; c <= cont; ++c) {
+            if ((static_cast<unsigned char>(raw[i + c]) & 0xC0u) != 0x80u) {
+                validUtf8 = false;
+                break;
+            }
+        }
+        if (!validUtf8) break;
+        i += cont;
+    }
+    if (validUtf8) {
+        return std::string(raw, len);
+    }
+
+    // Fallback: decode single-byte Windows-1254 (Turkish Metin2 clients) to UTF-8
+    auto cp1254ToCp = [](unsigned char ch) noexcept -> uint32_t {
+        if (ch < 0x80u) return ch;
+        switch (ch) {
+        case 0x80: return 0x20ACu;
+        case 0x91: return 0x2018u;
+        case 0x92: return 0x2019u;
+        case 0x93: return 0x201Cu;
+        case 0x94: return 0x201Du;
+        case 0x96: return 0x2013u;
+        case 0x97: return 0x2014u;
+        case 0xD0: return 0x011Eu; // G breve
+        case 0xDD: return 0x0130u; // I dot
+        case 0xDE: return 0x015Eu; // S cedilla
+        case 0xF0: return 0x011Fu; // g breve
+        case 0xFD: return 0x0131u; // dotless i
+        case 0xFE: return 0x015Fu; // s cedilla
+        default:
+            if (ch >= 0xA0u) return ch;
+            return 0u;
+        }
+    };
+    std::string out;
+    out.reserve(len * 2u);
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char b = static_cast<unsigned char>(raw[i]);
+        const uint32_t cp = cp1254ToCp(b);
+        if (cp == 0u) {
+            return {};
+        }
+        if (cp < 0x80u) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    return out;
 }
 
 const char* CompareModeLabel(M2BotLogic::ScanCompareMode m) noexcept {
@@ -51,7 +137,12 @@ const char* CompareModeLabel(M2BotLogic::ScanCompareMode m) noexcept {
 
 std::string FormatCandidateBrief(const M2BotLogic::ScanCandidate& c) {
     char buf[160]{};
-    if (c.detectedType == M2BotLogic::ScanValueType::Float32) {
+    if (c.detectedType == M2BotLogic::ScanValueType::AsciiText) {
+        std::snprintf(buf, sizeof(buf), "0x%llX[ASC,%s] val=\"%u\"",
+                      static_cast<unsigned long long>(c.address),
+                      c.isModuleStatic ? "Mod" : "Heap",
+                      c.rawUInt32);
+    } else if (c.detectedType == M2BotLogic::ScanValueType::Float32) {
         std::snprintf(buf, sizeof(buf), "0x%llX[F32,%s] val=%.3f (0x%08X)",
                       static_cast<unsigned long long>(c.address),
                       c.isModuleStatic ? "Mod" : "Heap",
@@ -76,19 +167,21 @@ std::string FormatCandidateBrief(const M2BotLogic::ScanCandidate& c) {
 }
 
 std::string SummarizeCandidatesBrief(const std::vector<M2BotLogic::ScanCandidate>& cands, size_t maxSamples = 5) {
-    size_t cU32 = 0, cF32 = 0, cF64 = 0, cU16 = 0, cStat = 0;
+    size_t cU32 = 0, cF32 = 0, cF64 = 0, cU16 = 0, cAsc = 0, cStat = 0;
     for (const auto& c : cands) {
         if (c.isModuleStatic) ++cStat;
         switch (c.detectedType) {
         case M2BotLogic::ScanValueType::Float32: ++cF32; break;
         case M2BotLogic::ScanValueType::Float64: ++cF64; break;
         case M2BotLogic::ScanValueType::UInt16: ++cU16; break;
+        case M2BotLogic::ScanValueType::AsciiText: ++cAsc; break;
         default: ++cU32; break;
         }
     }
     std::ostringstream oss;
     oss << "TipDagilim(U32=" << cU32 << ", F32=" << cF32 << ", F64=" << cF64
-        << ", U16=" << cU16 << " | Statik=" << cStat << ", Heap=" << (cands.size() - cStat) << ")";
+        << ", U16=" << cU16 << ", ASC=" << cAsc
+        << " | Statik=" << cStat << ", Heap=" << (cands.size() - cStat) << ")";
     const size_t n = std::min(cands.size(), maxSamples);
     if (n > 0) {
         oss << " | Ornekler: ";
@@ -459,6 +552,8 @@ void GameAutomationEngine::SetTarget(HWND hwnd, uint64_t moduleBase) {
     m_playerBaseAddress = 0;
     m_coordBaseAddress = 0;
     m_manaBaseAddress = 0;
+    m_speedBaseAddress = 0;
+    m_walkBoostHasPrev = false;
     m_observedMaxHp = 0;
     m_observedMaxMp = 0;
     ResetTelemetryStabilityStats();
@@ -524,6 +619,10 @@ void GameAutomationEngine::ResetTarget() {
     m_playerBaseAddress = 0;
     m_coordBaseAddress = 0;
     m_manaBaseAddress = 0;
+    m_speedBaseAddress = 0;
+    m_walkBoostHasPrev = false;
+    m_fish.enabled = false;
+    m_fish.phase = 0;
     m_observedMaxHp = 0;
     m_observedMaxMp = 0;
     ResetTelemetryStabilityStats();
@@ -576,6 +675,10 @@ void GameAutomationEngine::EmergencyStop() {
     m_settings.wallhack = false;
     m_settings.attackSpeedBoost = false;
     m_settings.moveSpeedBoost = false;
+    m_fish.enabled = false;
+    m_fish.phase = 0;
+    m_walkBoostEnabled = false;
+    m_walkBoostHasPrev = false;
     m_chatMacro.phase = ChatMacroState::Phase::Idle;
     m_chatMacro.triggerImmediate = false;
     m_deathRecovery.Reset();
@@ -691,6 +794,7 @@ bool GameAutomationEngine::TryAutoLoadProfile(const MemoryManager& memory) {
     m_playerBaseAddress = 0;
     m_coordBaseAddress = 0;
     m_manaBaseAddress = 0;
+    m_speedBaseAddress = 0;
     m_observedMaxHp = 0;
     m_observedMaxMp = 0;
     ResetTelemetryStabilityStats();
@@ -740,6 +844,7 @@ bool GameAutomationEngine::LoadOffsetsFromFile(const std::string& filePath) {
     m_playerBaseAddress = 0;
     m_coordBaseAddress = 0;
     m_manaBaseAddress = 0;
+    m_speedBaseAddress = 0;
     m_observedMaxHp = 0;
     m_observedMaxMp = 0;
     ResetTelemetryStabilityStats();
@@ -1326,14 +1431,18 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
         }
         if (recStep.shouldPressRespawn) {
             if (m_settings.respawnUseMouseClick && (m_settings.respawnClickX != 0 || m_settings.respawnClickY != 0)) {
-                SetCursorPos(m_settings.respawnClickX, m_settings.respawnClickY);
-                INPUT inputs[2]{};
-                inputs[0].type = INPUT_MOUSE;
-                inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-                inputs[1].type = INPUT_MOUSE;
-                inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-                SendInput(2, inputs, sizeof(INPUT));
-                AddLog("Yeniden kalkma ekran tıklaması gönderildi.");
+                if (IsTargetWindowForeground(m_gameHwnd)) {
+                    SetCursorPos(m_settings.respawnClickX, m_settings.respawnClickY);
+                    INPUT inputs[2]{};
+                    inputs[0].type = INPUT_MOUSE;
+                    inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+                    inputs[1].type = INPUT_MOUSE;
+                    inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                    SendInput(2, inputs, sizeof(INPUT));
+                    AddLog("Yeniden kalkma ekran tıklaması gönderildi.");
+                } else {
+                    AddLog("Yeniden kalkma ekran tıklaması için oyun penceresinin ön planda olması bekleniyor.");
+                }
             } else if (PressKey(GetOptionVk(kRespawnKeyOptions, m_settings.respawnKeyIndex), nowMs)) {
                 AddLog("Yeniden kalkma tuşu gönderildi.");
             }
@@ -1343,73 +1452,6 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
         }
         if (recStep.justRecovered) {
             AddLog("HP hedef eşiğe ulaştı! Saldırıya devam ediliyor.");
-        }
-
-        // Oto Balik Tutma (Baloncuk Parlaklik Algilamali)
-        if (m_fish.enabled && m_gameHwnd != nullptr && IsWindow(m_gameHwnd)) {
-            auto sampleFishLuma = [&]() -> int {
-                int cx = m_fish.detectX;
-                int cy = m_fish.detectY;
-                if (cx == 0 && cy == 0) {
-                    RECT rc{};
-                    if (GetWindowRect(m_gameHwnd, &rc)) {
-                        cx = (rc.left + rc.right) / 2;
-                        cy = rc.top + static_cast<int>((rc.bottom - rc.top) * 0.36f);
-                    }
-                }
-                HDC hdc = GetDC(nullptr);
-                if (!hdc) return 0;
-                int maxLuma = 0;
-                for (int dy = -12; dy <= 12; dy += 6) {
-                    for (int dx = -12; dx <= 12; dx += 6) {
-                        const COLORREF c = GetPixel(hdc, cx + dx, cy + dy);
-                        if (c != CLR_INVALID) {
-                            const int r = GetRValue(c);
-                            const int g = GetGValue(c);
-                            const int b = GetBValue(c);
-                            const int luma = (r * 3 + g * 6 + b) / 10;
-                            if (luma > maxLuma) maxLuma = luma;
-                        }
-                    }
-                }
-                ReleaseDC(nullptr, hdc);
-                return maxLuma;
-            };
-
-            if (m_fish.phase == 0) {
-                PressKey(GetOptionVk(kSlotKeyOptions, m_fish.baitKeyIndex), nowMs);
-                PressKey(VK_SPACE, nowMs);
-                m_fish.phase = 1;
-                m_fish.phaseStartedMs = nowMs;
-                m_fish.status = "Baloncuk bekleniyor...";
-            } else if (m_fish.phase == 1) {
-                if (nowMs - m_fish.phaseStartedMs >= 1500ULL) {
-                    const int luma = sampleFishLuma();
-                    m_fish.lastMaxLuma = luma;
-                    if (luma >= m_fish.brightThreshold) {
-                        m_fish.phase = 2;
-                        m_fish.phaseStartedMs = nowMs;
-                        m_fish.status = "Baloncuk algılandı! Çekme gecikmesi bekleniyor...";
-                    } else if (nowMs - m_fish.phaseStartedMs >= 22000ULL) {
-                        m_fish.phase = 0;
-                        m_fish.phaseStartedMs = nowMs;
-                        m_fish.status = "Zaman aşımı — olta tekrar atılıyor...";
-                    }
-                }
-            } else if (m_fish.phase == 2) {
-                if (nowMs - m_fish.phaseStartedMs >= static_cast<uint64_t>(std::max(500, m_fish.pullDelayMs))) {
-                    PressKey(VK_SPACE, nowMs);
-                    ++m_fish.catchCount;
-                    m_fish.phase = 3;
-                    m_fish.phaseStartedMs = nowMs;
-                    m_fish.status = "Olta çekildi! Tekrar atış bekleniyor...";
-                }
-            } else {
-                if (nowMs - m_fish.phaseStartedMs >= static_cast<uint64_t>(std::max(1000, m_fish.recastDelayMs))) {
-                    m_fish.phase = 0;
-                    m_fish.phaseStartedMs = nowMs;
-                }
-            }
         }
 
         M2BotLogic::SyncPotionTrackerWithTelemetry(m_settings, m_telemetry, m_potDepletion);
@@ -1684,27 +1726,24 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
                 const int64_t nameAddrSigned = static_cast<int64_t>(entityPtr) + m_offsets.offName;
                 char nbuf[36]{};
                 if (nameAddrSigned > 0x10000LL && memory.ReadBytes(static_cast<uint64_t>(nameAddrSigned), nbuf, 32)) {
-                    auto isPrintableAscii = [](const char* s, size_t maxN) -> size_t {
-                        size_t len = 0;
-                        while (len < maxN && s[len] != '\0') {
-                            const unsigned char c = static_cast<unsigned char>(s[len]);
-                            if (c < 32u || c > 126u) return 0;
-                            ++len;
-                        }
-                        return len;
-                    };
-                    size_t nlen = isPrintableAscii(nbuf, 32);
-                    if (nlen >= 2) {
-                        info.name.assign(nbuf, nlen);
+                    std::string decodedName = ExtractEntityNameUtf8(nbuf, 32);
+                    if (!decodedName.empty()) {
+                        info.name = std::move(decodedName);
                     } else {
-                        uint32_t strPtr = 0;
-                        std::memcpy(&strPtr, nbuf, 4);
-                        if (strPtr >= 0x10000u && strPtr < 0x7FFF0000u) {
+                        uint64_t strPtr = 0;
+                        if (ptrSize == 4) {
+                            uint32_t p32 = 0;
+                            std::memcpy(&p32, nbuf, 4);
+                            strPtr = static_cast<uint64_t>(p32);
+                        } else {
+                            std::memcpy(&strPtr, nbuf, 8);
+                        }
+                        if (strPtr >= 0x10000ULL && memory.IsAddressValidForTarget(strPtr)) {
                             char pbuf[36]{};
-                            if (memory.ReadBytes(static_cast<uint64_t>(strPtr), pbuf, 32)) {
-                                nlen = isPrintableAscii(pbuf, 32);
-                                if (nlen >= 2) {
-                                    info.name.assign(pbuf, nlen);
+                            if (memory.ReadBytes(strPtr, pbuf, 32)) {
+                                decodedName = ExtractEntityNameUtf8(pbuf, 32);
+                                if (!decodedName.empty()) {
+                                    info.name = std::move(decodedName);
                                 }
                             }
                         }
@@ -1877,26 +1916,28 @@ void GameAutomationEngine::RestoreMemoryMods(MemoryManager& memory) {
 }
 
 void GameAutomationEngine::ProcessMemoryMods(MemoryManager& memory) {
-    const uint64_t actorBase = GetPlayerCoordBase();
-    if (!memory.HasWriteAccess() || actorBase == 0) {
+    if (!memory.HasWriteAccess()) {
         return;
     }
+    const uint64_t actorBase = GetPlayerCoordBase();
 
     // Wallhack ofset yonetimi
-    const uint64_t desiredWhAddr = (m_offsets.offWallhack != 0) ? (actorBase + m_offsets.offWallhack) : 0;
-    if (m_wallhackApplied && (!m_settings.wallhack || desiredWhAddr != m_appliedWallhackAddr)) {
-        const uint64_t restoreAddr = (m_appliedWallhackAddr != 0) ? m_appliedWallhackAddr : desiredWhAddr;
-        const uint8_t offByte = static_cast<uint8_t>(m_offsets.wallhackOffValue & 0xFFu);
-        if (restoreAddr == 0 || memory.WriteMemory<uint8_t>(restoreAddr, offByte)) {
-            m_wallhackApplied = false;
-            m_appliedWallhackAddr = 0;
+    if (actorBase != 0) {
+        const uint64_t desiredWhAddr = (m_offsets.offWallhack != 0) ? (actorBase + m_offsets.offWallhack) : 0;
+        if (m_wallhackApplied && (!m_settings.wallhack || desiredWhAddr != m_appliedWallhackAddr)) {
+            const uint64_t restoreAddr = (m_appliedWallhackAddr != 0) ? m_appliedWallhackAddr : desiredWhAddr;
+            const uint8_t offByte = static_cast<uint8_t>(m_offsets.wallhackOffValue & 0xFFu);
+            if (restoreAddr == 0 || memory.WriteMemory<uint8_t>(restoreAddr, offByte)) {
+                m_wallhackApplied = false;
+                m_appliedWallhackAddr = 0;
+            }
         }
-    }
-    if (m_settings.wallhack && desiredWhAddr != 0) {
-        const uint8_t onByte = static_cast<uint8_t>(m_offsets.wallhackOnValue & 0xFFu);
-        if (memory.WriteMemory<uint8_t>(desiredWhAddr, onByte)) {
-            m_wallhackApplied = true;
-            m_appliedWallhackAddr = desiredWhAddr;
+        if (m_settings.wallhack && desiredWhAddr != 0) {
+            const uint8_t onByte = static_cast<uint8_t>(m_offsets.wallhackOnValue & 0xFFu);
+            if (memory.WriteMemory<uint8_t>(desiredWhAddr, onByte)) {
+                m_wallhackApplied = true;
+                m_appliedWallhackAddr = desiredWhAddr;
+            }
         }
     }
 
@@ -2250,6 +2291,89 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
     }
 
     UpdatePlayerAndEntities(memory, nowMs);
+
+    // Oto Balik Tutma (HP ofsetinden bagimsiz calisir; DWM takilmasini onlemek icin 75 ms aralikli ornekleme)
+    if (m_fish.enabled && m_gameHwnd != nullptr && IsWindow(m_gameHwnd)) {
+        auto sampleFishLuma = [&]() -> int {
+            if (!IsWindowVisible(m_gameHwnd)) {
+                return 0;
+            }
+            int cx = m_fish.detectX;
+            int cy = m_fish.detectY;
+            if (cx == 0 && cy == 0) {
+                RECT rc{};
+                if (GetWindowRect(m_gameHwnd, &rc)) {
+                    cx = (rc.left + rc.right) / 2;
+                    cy = rc.top + static_cast<int>((rc.bottom - rc.top) * 0.36f);
+                }
+            }
+            HDC hdc = GetDC(nullptr);
+            if (!hdc) return 0;
+            int maxLuma = 0;
+            for (int dy = -12; dy <= 12; dy += 6) {
+                for (int dx = -12; dx <= 12; dx += 6) {
+                    const COLORREF c = GetPixel(hdc, cx + dx, cy + dy);
+                    if (c != CLR_INVALID) {
+                        const int r = GetRValue(c);
+                        const int g = GetGValue(c);
+                        const int b = GetBValue(c);
+                        const int luma = (r * 3 + g * 6 + b) / 10;
+                        if (luma > maxLuma) maxLuma = luma;
+                    }
+                }
+            }
+            ReleaseDC(nullptr, hdc);
+            return maxLuma;
+        };
+
+        if (m_fish.phase == 0) {
+            if (PressKey(GetOptionVk(kSlotKeyOptions, m_fish.baitKeyIndex), nowMs)) {
+                m_fish.phase = 4;
+                m_fish.phaseStartedMs = nowMs;
+                m_fish.status = "Yem takıldı — olta atılıyor...";
+            }
+        } else if (m_fish.phase == 4) {
+            if (nowMs - m_fish.phaseStartedMs >= 260ULL) {
+                if (PressKey(VK_SPACE, nowMs)) {
+                    m_fish.phase = 1;
+                    m_fish.phaseStartedMs = nowMs;
+                    m_fish.lastSampleMs = nowMs;
+                    m_fish.status = "Baloncuk bekleniyor...";
+                }
+            }
+        } else if (m_fish.phase == 1) {
+            if (nowMs - m_fish.phaseStartedMs >= 1500ULL) {
+                if (nowMs - m_fish.lastSampleMs >= 75ULL) {
+                    m_fish.lastSampleMs = nowMs;
+                    m_fish.lastMaxLuma = sampleFishLuma();
+                }
+                if (m_fish.lastMaxLuma >= m_fish.brightThreshold) {
+                    m_fish.phase = 2;
+                    m_fish.phaseStartedMs = nowMs;
+                    m_fish.status = "Baloncuk algılandı! Çekme gecikmesi bekleniyor...";
+                } else if (nowMs - m_fish.phaseStartedMs >= 22000ULL) {
+                    m_fish.phase = 0;
+                    m_fish.phaseStartedMs = nowMs;
+                    m_fish.status = "Zaman aşımı — olta tekrar atılıyor...";
+                }
+            }
+        } else if (m_fish.phase == 2) {
+            if (nowMs - m_fish.phaseStartedMs >= static_cast<uint64_t>(std::max(500, m_fish.pullDelayMs))) {
+                if (PressKey(VK_SPACE, nowMs)) {
+                    ++m_fish.catchCount;
+                    m_fish.phase = 3;
+                    m_fish.phaseStartedMs = nowMs;
+                    m_fish.status = "Olta çekildi! Tekrar atış bekleniyor...";
+                }
+            }
+        } else {
+            if (nowMs - m_fish.phaseStartedMs >= static_cast<uint64_t>(std::max(1000, m_fish.recastDelayMs))) {
+                m_fish.phase = 0;
+                m_fish.phaseStartedMs = nowMs;
+            }
+        }
+    }
+
     ProcessMemoryMods(memory);
     ProcessAutomation(memory, nowMs);
     try {
@@ -3111,9 +3235,9 @@ UiCommands GameAutomationEngine::RenderImGuiControls(MemoryManager& memory,
             : ImVec4(1.00f, 0.80f, 0.15f, 1.0f);
         ImGui::TextColored(
             statusColor,
-            "Bağlı: %s (PID: %lu | %s | %s)",
+            "Bağlı: %s (PID: %u | %s | %s)",
             m_offsets.processName.c_str(),
-            memory.GetPid(),
+            static_cast<unsigned int>(memory.GetPid()),
             memory.IsTarget64Bit() ? "x64" : "x86",
             memory.HasWriteAccess() ? "R/W" : "Salt Okunur");
         ImGui::TextColored(
@@ -3214,11 +3338,11 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
     // Coklu istemci secimi
     if (matchingProcesses.size() > 1) {
         char currentLabel[64]{};
-        std::snprintf(currentLabel, sizeof(currentLabel), "PID: %lu", memory.GetPid());
+        std::snprintf(currentLabel, sizeof(currentLabel), "PID: %u", static_cast<unsigned int>(memory.GetPid()));
         if (ImGui::BeginCombo("İstemci Seç", currentLabel)) {
             for (const auto& proc : matchingProcesses) {
                 char itemLabel[64]{};
-                std::snprintf(itemLabel, sizeof(itemLabel), "PID: %lu", proc.pid);
+                std::snprintf(itemLabel, sizeof(itemLabel), "PID: %u", static_cast<unsigned int>(proc.pid));
                 const bool selected = (proc.pid == memory.GetPid());
                 if (ImGui::Selectable(itemLabel, selected)) {
                     cmds.requestedPid = proc.pid;
@@ -4364,6 +4488,9 @@ void GameAutomationEngine::RenderRadarTab(MemoryManager& memory) {
         ImGui::SameLine();
         if (ImGui::SmallButton("İsim Ofseti Bul##AutoOffNameBtn") && s_selfNameBuf[0] != '\0') {
             const uint64_t selfBase = GetPlayerCoordBase();
+            if (selfBase < 0x10000ULL) {
+                AddLog("[İsim Ofseti Bul] Önce Adım 3 (CoordBase) atayın.");
+            } else {
             const std::string needle(s_selfNameBuf);
             constexpr uint64_t kBackBytes = 0x1000u;
             constexpr uint64_t kFwdBytes = 0x2000u;
@@ -4381,14 +4508,21 @@ void GameAutomationEngine::RenderRadarTab(MemoryManager& memory) {
                         break;
                     }
                 }
-                // 2) 1 seviye const char* / std::string heap pointer eslesmesi
+                // 2) 1 seviye const char* / std::string heap pointer eslesmesi (x86 + x64)
                 if (!foundAny) {
-                    for (size_t off = 0; off + 4 <= totalBytes; off += 4) {
-                        uint32_t ptr = 0;
-                        std::memcpy(&ptr, selfBuf.data() + off, 4);
-                        if (ptr >= 0x10000u && ptr < 0x7FFF0000u) {
+                    const size_t pSize = memory.GetPointerSize();
+                    for (size_t off = 0; off + pSize <= totalBytes; off += pSize) {
+                        uint64_t ptr = 0;
+                        if (pSize == 4) {
+                            uint32_t p32 = 0;
+                            std::memcpy(&p32, selfBuf.data() + off, 4);
+                            ptr = static_cast<uint64_t>(p32);
+                        } else {
+                            std::memcpy(&ptr, selfBuf.data() + off, 8);
+                        }
+                        if (ptr >= 0x10000ULL && memory.IsAddressValidForTarget(ptr)) {
                             char tmp[36]{};
-                            if (memory.ReadBytes(static_cast<uint64_t>(ptr), tmp, 32) &&
+                            if (memory.ReadBytes(ptr, tmp, 32) &&
                                 std::memcmp(tmp, needle.data(), needle.size()) == 0) {
                                 foundOff = static_cast<int64_t>(startAddr + off) - static_cast<int64_t>(selfBase);
                                 foundAny = true;
@@ -4410,6 +4544,7 @@ void GameAutomationEngine::RenderRadarTab(MemoryManager& memory) {
                 AddLog(nmsg);
             } else {
                 AddLog("[İsim Ofseti] Karakter adı CoordBase (-0x1000..+0x2000) aralığında bulunamadı.");
+            }
             }
         }
     }
@@ -4860,6 +4995,7 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
     const bool acceptsInt =
         (chosenType == M2BotLogic::ScanValueType::UInt32 ||
          chosenType == M2BotLogic::ScanValueType::UInt16 ||
+         chosenType == M2BotLogic::ScanValueType::AsciiText ||
          chosenType == M2BotLogic::ScanValueType::AutoAll ||
          chosenType == M2BotLogic::ScanValueType::AutoIntAndFloat);
 
@@ -4868,7 +5004,8 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
         bool parsedInt = false;
         if (trimmed.size() >= 2 && trimmed[0] == '0' && (trimmed[1] == 'x' || trimmed[1] == 'X')) {
             parsedInt = Metin2::ParseHexUint64(trimmed, val) && val <= 0xFFFFFFFFULL;
-            if (!parsedInt && chosenType != M2BotLogic::ScanValueType::UInt32) {
+            if (!parsedInt && chosenType != M2BotLogic::ScanValueType::UInt32 &&
+                chosenType != M2BotLogic::ScanValueType::AsciiText) {
                 return false;
             }
         } else {
@@ -4894,7 +5031,8 @@ bool GameAutomationEngine::ParseScannerTargetValue(uint32_t& outU32,
             return true;
         }
         if (chosenType == M2BotLogic::ScanValueType::UInt32 ||
-            chosenType == M2BotLogic::ScanValueType::UInt16) {
+            chosenType == M2BotLogic::ScanValueType::UInt16 ||
+            chosenType == M2BotLogic::ScanValueType::AsciiText) {
             return false;
         }
     }
@@ -5482,6 +5620,9 @@ void GameAutomationEngine::StartUnknownScan(const MemoryManager& memory) {
             m_scanner.totalBytesToScan = ScannerState::kMaxUnknownSnapshotBytes;
         }
 
+        if (m_scanner.valueTypeIdx == 6) {
+            m_scanner.valueTypeIdx = 2; // Bilinmeyen tarama ASCII metin degil ikili tipleri tarar
+        }
         m_scanner.activeScanType = M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
         m_scanner.regionIdx = 0;
         m_scanner.regionOffset = 0;
@@ -5581,6 +5722,10 @@ void GameAutomationEngine::StartNextScan() {
     m_scanner.ClearCandidateLiveStats();
     m_scanner.lastNarrowEmpty = false;
     if (m_scanner.hasUnknownSnapshot) {
+        if (mode == M2BotLogic::ScanCompareMode::EqualToInitial) {
+            m_scanner.statusMessage = "'İlk Değerle Aynı (A->B->A)' için önce Değişti / Azaldı ile aday listesi oluşturun.";
+            return;
+        }
         if (mode == M2BotLogic::ScanCompareMode::Changed) {
             m_scanner.encryptedScanMode = true;
         } else if (mode == M2BotLogic::ScanCompareMode::Decreased ||
@@ -6886,11 +7031,34 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                               valType == M2BotLogic::ScanValueType::AutoAll)
                 ? c.detectedType
                 : valType;
+            if (eff == M2BotLogic::ScanValueType::AsciiText) return M2BotLogic::kMaxHpEncodingBytes;
             if (eff == M2BotLogic::ScanValueType::Float64) return 8u;
             if (eff == M2BotLogic::ScanValueType::UInt16) return 2u;
             return 4u;
         };
         auto evalCandBytes = [&](const M2BotLogic::ScanCandidate& prev, const uint8_t* ptr, size_t readBytes) {
+            const auto eff = (valType == M2BotLogic::ScanValueType::AutoIntAndFloat ||
+                              valType == M2BotLogic::ScanValueType::AutoAll)
+                ? prev.detectedType
+                : valType;
+            if (eff == M2BotLogic::ScanValueType::AsciiText) {
+                uint32_t newU32 = 0;
+                if (!M2BotLogic::DecodeHpFromBytes(ptr, readBytes, 4, newU32)) {
+                    return;
+                }
+                const float newF32 = static_cast<float>(newU32);
+                if (M2BotLogic::EvaluateScanCandidate(
+                        prev, valType, cmpMode, newU32, newF32,
+                        m_scanner.targetU32, m_scanner.targetF32, narrowTol,
+                        0.0, m_scanner.targetHasInt)) {
+                    M2BotLogic::ScanCandidate updated = prev;
+                    updated.rawUInt32 = newU32;
+                    updated.rawFloat = newF32;
+                    updated.rawDouble = 0.0;
+                    m_scanner.nextCandidates.push_back(updated);
+                }
+                return;
+            }
             uint64_t raw8 = 0;
             std::memcpy(&raw8, ptr, readBytes);
             uint32_t newU32 = static_cast<uint32_t>(raw8 & 0xFFFFFFFFULL);
@@ -6953,7 +7121,7 @@ void GameAutomationEngine::StepValueScan(const MemoryManager& memory, uint64_t n
                 for (size_t i = groupStart; i < groupEnd; ++i) {
                     const auto& prev = m_scanner.candidates[i];
                     const size_t rb = candReadBytes(prev);
-                    uint8_t singleBuf[8]{};
+                    uint8_t singleBuf[M2BotLogic::kMaxHpEncodingBytes]{};
                     if (memory.ReadBytes(prev.address, singleBuf, rb)) {
                         evalCandBytes(prev, singleBuf, rb);
                     }
@@ -7361,6 +7529,39 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
         }
         for (size_t i = 0; i < limit; ++i) {
             auto& cand = m_scanner.candidates[i];
+            const auto effDispType = (m_scanner.valueTypeIdx == 2 || m_scanner.valueTypeIdx == 5)
+                ? cand.detectedType
+                : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
+            if (effDispType == M2BotLogic::ScanValueType::AsciiText) {
+                uint8_t asciiBuf[M2BotLogic::kMaxHpEncodingBytes]{};
+                uint32_t parsedAscii = 0;
+                if (memory.ReadBytes(cand.address, asciiBuf, sizeof(asciiBuf)) &&
+                    M2BotLogic::DecodeHpFromBytes(asciiBuf, sizeof(asciiBuf), 4, parsedAscii)) {
+                    cand.rawUInt32 = parsedAscii;
+                    cand.rawFloat = static_cast<float>(parsedAscii);
+                    const uint32_t curVal = parsedAscii;
+                    if (firstInit) {
+                        m_scanner.candLastLiveU32[i] = curVal;
+                        m_scanner.candMinLiveU32[i] = curVal;
+                    } else if (curVal != m_scanner.candLastLiveU32[i]) {
+                        const int8_t dir = (curVal > m_scanner.candLastLiveU32[i]) ? 1 : -1;
+                        if (m_scanner.candPrevDir[i] != 0 && dir != m_scanner.candPrevDir[i] &&
+                            m_scanner.candFlipCounts[i] < 0xFFFFu) {
+                            ++m_scanner.candFlipCounts[i];
+                        }
+                        m_scanner.candPrevDir[i] = dir;
+                        if (m_scanner.candFlipCounts[i] >= 8u) {
+                            m_scanner.candVolatileFlags[i] = 1;
+                            m_scanner.candSawDrop[i] = 0;
+                        } else if (curVal < m_scanner.candLastLiveU32[i] && curVal < m_scanner.candMinLiveU32[i]) {
+                            m_scanner.candSawDrop[i] = 1;
+                            m_scanner.candMinLiveU32[i] = curVal;
+                        }
+                        m_scanner.candLastLiveU32[i] = curVal;
+                    }
+                }
+                continue;
+            }
             uint64_t raw8 = 0;
             const size_t bytes = (cand.detectedType == M2BotLogic::ScanValueType::Float64) ? 8u : 4u;
             if (memory.ReadBytes(cand.address, &raw8, bytes)) {
@@ -7372,9 +7573,6 @@ void GameAutomationEngine::RefreshTopScanCandidates(const MemoryManager& memory,
                 if (bytes == 8u) {
                     std::memcpy(&cand.rawDouble, &raw8, sizeof(double));
                 }
-                const auto effDispType = (m_scanner.valueTypeIdx == 2 || m_scanner.valueTypeIdx == 5)
-                    ? cand.detectedType
-                    : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
 
                 if (m_scanner.encryptedScanMode) {
                     const uint32_t curRaw = cand.rawUInt32;
@@ -12971,7 +13169,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
             "Oto (Hepsi + 2B)",
             "UInt16 (2B)",
             "Float64",
-            "Oto (Int32+Float32)"
+            "Oto (Int32+Float32)",
+            "ASCII Metin"
         };
 
         if (m_wizard.quickHpSpCollapsed) {
@@ -13125,7 +13324,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
                 ImGui::PushItemWidth(152.0f);
-                ImGui::Combo("Tip##S1Type", &m_scanner.valueTypeIdx, typeItems, 6);
+                ImGui::Combo("Tip##S1Type", &m_scanner.valueTypeIdx, typeItems, 7);
                 ImGui::PopItemWidth();
                 if (!m_scanner.hasScannedOnce) {
                     ImGui::SameLine();
@@ -13521,6 +13720,8 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             ImGui::TableSetColumnIndex(1);
                             if (isAsciiHp) {
                                 ImGui::TextColored(ImVec4(0.25f, 0.92f, 1.0f, 1.0f), "\"%s\" [Metin]", asciiPrev);
+                            } else if (dispType == M2BotLogic::ScanValueType::AsciiText) {
+                                ImGui::TextColored(ImVec4(0.25f, 0.92f, 1.0f, 1.0f), "\"%u\" [Metin]", c.rawUInt32);
                             } else if (m_scanner.encryptedScanMode) {
                                 ImGui::Text("%u (0x%08X)", c.rawUInt32, c.rawUInt32);
                             } else if (dispType == M2BotLogic::ScanValueType::UInt32) {
@@ -13534,7 +13735,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                             }
                             ImGui::TableSetColumnIndex(2);
                             ImGui::TextUnformatted(
-                                isAsciiHp ? "Metin"
+                                (isAsciiHp || dispType == M2BotLogic::ScanValueType::AsciiText) ? "Metin"
                                 : (dispType == M2BotLogic::ScanValueType::UInt32 ? "UInt32"
                                 : (dispType == M2BotLogic::ScanValueType::UInt16 ? "UInt16"
                                 : (dispType == M2BotLogic::ScanValueType::Float64 ? "Float64" : "Float32"))));
@@ -13882,7 +14083,7 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
                 ImGui::PushItemWidth(152.0f);
-                ImGui::Combo("Tip##S2Type", &m_scanner.valueTypeIdx, typeItems, 6);
+                ImGui::Combo("Tip##S2Type", &m_scanner.valueTypeIdx, typeItems, 7);
                 ImGui::PopItemWidth();
                 if (!m_scanner.hasScannedOnce) {
                     ImGui::SameLine();
@@ -14877,9 +15078,9 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
 void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memory) {
     // 1. Deger Tarayici
     ImGui::Text("Değer Tarama (Bilinmeyen Değer + 2M Sonuç)");
-    const char* typeItems[] = { "UInt32 (HP/VID)", "Float32 (X/Y)", "Oto (Hepsi+2B)", "UInt16 (2B)", "Float64 (8B)", "Oto (Int32+Float32)" };
+    const char* typeItems[] = { "UInt32 (HP/VID)", "Float32 (X/Y)", "Oto (Hepsi+2B)", "UInt16 (2B)", "Float64 (8B)", "Oto (Int32+Float32)", "ASCII Metin" };
     ImGui::PushItemWidth(160.0f);
-    ImGui::Combo("Tip##ScanType", &m_scanner.valueTypeIdx, typeItems, 6);
+    ImGui::Combo("Tip##ScanType", &m_scanner.valueTypeIdx, typeItems, 7);
     ImGui::PopItemWidth();
     ImGui::SameLine();
     ImGui::PushItemWidth(115.0f);
@@ -14983,7 +15184,9 @@ void GameAutomationEngine::RenderScannerAdvancedSubTab(const MemoryManager& memo
             const auto dispType = (m_scanner.valueTypeIdx == 2 || m_scanner.valueTypeIdx == 5)
                 ? cand.detectedType
                 : M2BotLogic::ComboIndexToScanValueType(m_scanner.valueTypeIdx);
-            if (dispType == M2BotLogic::ScanValueType::UInt32) {
+            if (dispType == M2BotLogic::ScanValueType::AsciiText) {
+                ImGui::TextColored(ImVec4(0.25f, 0.92f, 1.0f, 1.0f), "\"%u\" [Metin]", cand.rawUInt32);
+            } else if (dispType == M2BotLogic::ScanValueType::UInt32) {
                 ImGui::Text("%u", cand.rawUInt32);
             } else if (dispType == M2BotLogic::ScanValueType::UInt16) {
                 ImGui::Text("%u (16)", cand.rawUInt32 & 0xFFFFu);
@@ -15519,9 +15722,9 @@ void GameAutomationEngine::LogProcessAttachmentInfo(const MemoryManager& memory)
 
     char buf1[320]{};
     std::snprintf(buf1, sizeof(buf1),
-                  "[BAĞLANTI] Bot=%s | HedefPID=%lu | HedefMimari=%s | Yazma=%s | ModülTaban=0x%llX (%.2f MB) | Parmakİzi=%s",
+                  "[BAĞLANTI] Bot=%s | HedefPID=%u | HedefMimari=%s | Yazma=%s | ModülTaban=0x%llX (%.2f MB) | Parmakİzi=%s",
                   botArch,
-                  memory.GetPid(),
+                  static_cast<unsigned int>(memory.GetPid()),
                   memory.IsTarget64Bit() ? "x64" : "x86(32-bit)",
                   memory.HasWriteAccess() ? "Okuma+Yazma" : "SaltOkunur",
                   static_cast<unsigned long long>(memory.GetModuleBase()),

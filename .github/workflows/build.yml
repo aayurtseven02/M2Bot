@@ -4,12 +4,24 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+  pull_request:
+    branches: [ main ]
 
 permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run logic unit tests
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -IBot/Bot tests/test_bot_logic.cpp -o /tmp/test_bot_logic
+          /tmp/test_bot_logic
+
   build:
+    needs: test
     runs-on: windows-2022
     strategy:
       matrix:
@@ -33,6 +45,7 @@ jobs:
           path: Bot/Bot/bin/${{ matrix.platform }}/Release/Bot.exe
 
   package:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     steps:

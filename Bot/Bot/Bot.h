@@ -723,8 +723,9 @@ private:
         int detectX = 0;            // 0 = oyun penceresi ust-orta otomatik
         int detectY = 0;
         int brightThreshold = 215;  // Baloncuk parlaklik esigi (0..255)
-        int phase = 0;              // 0=Cast, 1=WaitBubble, 2=WaitPull, 3=WaitRecast
+        int phase = 0;              // 0=Bait, 4=CastAfterBait, 1=WaitBubble, 2=WaitPull, 3=WaitRecast
         uint64_t phaseStartedMs = 0;
+        uint64_t lastSampleMs = 0;
         uint64_t capturePointAtMs = 0;
         int catchCount = 0;
         int lastMaxLuma = 0;

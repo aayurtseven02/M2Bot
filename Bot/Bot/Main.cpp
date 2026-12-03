@@ -695,8 +695,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                     std::snprintf(
                         logBuf,
                         sizeof(logBuf),
-                        "Baglandi: PID %lu (%s)",
-                        memory.GetPid(),
+                        "Baglandi: PID %u (%s)",
+                        static_cast<unsigned int>(memory.GetPid()),
                         memory.HasWriteAccess() ? "R/W" : "Salt Okunur");
                     bot.AddLog(logBuf);
                 }
@@ -823,7 +823,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 bot.SetTarget(FindMainGameWindow(memory.GetPid()), memory.GetModuleBase());
                 bot.TryAutoLoadProfile(memory);
                 char logBuf[96]{};
-                std::snprintf(logBuf, sizeof(logBuf), "Istemci degistirildi: PID %lu", memory.GetPid());
+                std::snprintf(logBuf, sizeof(logBuf), "Istemci degistirildi: PID %u", static_cast<unsigned int>(memory.GetPid()));
                 bot.AddLog(logBuf);
             } else {
                 wasAttached = false;

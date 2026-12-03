@@ -2728,9 +2728,9 @@ void TestAsciiTextHpEncoding() {
 
 void TestV210AuditFixes() {
     // 1. Version constants
-    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 5);
-    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.5");
-    assert(std::string(M2BOT_VERSION_STRING) == "2.7.5");
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 6);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.6");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.6");
 
     // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {

@@ -618,6 +618,7 @@ private:
     bool TryNextWizardPointerChain(const MemoryManager& memory, int assignPurpose, bool resetToBest);
     bool CheckAndBindStep1MaxHp(const MemoryManager& memory);
     bool AutoFindHpSpFromPlayerStatus(const MemoryManager& memory, uint32_t maxHp, uint32_t maxSp);
+    bool AutoFindHpSpHeuristic(const MemoryManager& memory);
     void ResetWizardStepByStep();
     void StartUnknownScan(const MemoryManager& memory);
     void StartContinuousDropScan(const MemoryManager& memory, bool useChanged);
@@ -718,17 +719,21 @@ private:
     struct AutoFishState {
         bool enabled = false;
         int baitKeyIndex = 0;       // kSkillKeyOptions: 1..4 / F1..F4
-        int pullDelayMs = 2650;     // Baloncuk sonrasi cekme gecikmesi (ms)
-        int recastDelayMs = 2200;   // Tekrar olta atma beklemesi (ms)
+        int pullDelayMs = 2200;     // Baloncuk sonrasi cekme gecikmesi (ms)
+        int recastDelayMs = 600;    // Cekip yem taktiktan sonra olta atma beklemesi (ms)
         int detectX = 0;            // 0 = oyun penceresi ust-orta otomatik
         int detectY = 0;
         int brightThreshold = 215;  // Baloncuk parlaklik esigi (0..255)
-        int phase = 0;              // 0=Bait, 4=CastAfterBait, 1=WaitBubble, 2=WaitPull, 3=WaitRecast
+        int phase = 0;              // 0=Bait, 4=CastAfterBait, 1=WaitBubble, 2=WaitPull, 3=QuickBaitAfterPull
         uint64_t phaseStartedMs = 0;
         uint64_t lastSampleMs = 0;
         uint64_t capturePointAtMs = 0;
         int catchCount = 0;
         int lastMaxLuma = 0;
+        int baselineMaxLuma = 0;
+        int baselineBrightCount = 0;
+        int baselineSamples = 0;
+        int bubbleHits = 0;
         std::string status = "Hazır";
     };
     AutoFishState m_fish;

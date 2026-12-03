@@ -3695,4 +3695,51 @@ inline bool LoadBotSettingsIni(const std::string& filePath,
     return true;
 }
 
+inline bool IsFishBubbleDetected(
+    uint64_t elapsedMs,
+    int maxLuma,
+    int brightCount,
+    int brightThreshold,
+    int baselineMaxLuma,
+    int baselineBrightCount) noexcept
+{
+    if (elapsedMs < 2000ULL) {
+        return false;
+    }
+    if (brightCount < 2 || maxLuma < brightThreshold) {
+        return false;
+    }
+    const bool calmBackground = (baselineMaxLuma < brightThreshold - 15);
+    return calmBackground ||
+           (brightCount >= baselineBrightCount + 2) ||
+           (maxLuma >= baselineMaxLuma + 25);
+}
+
+inline int ScoreMetin2HpSpQuad(
+    uint32_t curHp,
+    uint32_t maxHp,
+    uint32_t curSp,
+    uint32_t maxSp,
+    uint32_t level,
+    uint32_t nextExp,
+    uint32_t stamina,
+    uint32_t maxStamina,
+    uint32_t atkSpd,
+    uint32_t movSpd) noexcept
+{
+    if (maxHp < 300u || maxHp > 5000000u || curHp < 1u || curHp > maxHp) return 0;
+    if (maxSp < 80u || maxSp > 2000000u || curSp < 1u || curSp > maxSp) return 0;
+    if (maxHp < maxSp) return 0;
+
+    int sc = 100;
+    if (level >= 1u && level <= 250u) sc += 250;
+    if (nextExp > 0u && nextExp < 2000000000u) sc += 100;
+    if (maxStamina >= 100u && maxStamina <= 2500u && stamina <= maxStamina) sc += 150;
+    if (atkSpd >= 60u && atkSpd <= 350u) sc += 120;
+    if (movSpd >= 60u && movSpd <= 350u) sc += 120;
+    if (curHp == maxHp) sc += 40;
+    if (curSp == maxSp) sc += 30;
+    return sc;
+}
+
 } // namespace M2BotLogic

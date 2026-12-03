@@ -819,6 +819,7 @@ private:
     std::vector<PendingKeyRelease> m_pendingKeyReleases;
     std::unordered_map<uint16_t, uint64_t> m_lastKeyReleaseMs;
     bool m_pickupAltToggle = false;
+    bool m_capturingPickupKey = false;
     std::vector<uint8_t> m_entityPtrBuffer;
     std::vector<uint8_t> m_entitySliceBuffer;
     std::vector<uint64_t> m_candidatePtrs;

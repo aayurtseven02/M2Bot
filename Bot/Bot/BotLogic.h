@@ -137,6 +137,7 @@ struct BotSettings {
     int manaPotKeyIndex = 1;
     int attackKeyIndex = 0;
     int pickupKeyIndex = 0;
+    uint32_t customPickupVk = 0;
 
     std::array<SkillSlotSettings, 4> skillSlots = {{
         { true, 2, 12000 },
@@ -3535,7 +3536,8 @@ inline bool SaveBotSettingsIni(const std::string& filePath,
         << "PotKeyIndex=" << std::clamp(settings.potKeyIndex, 0, 7) << "\n"
         << "ManaPotKeyIndex=" << std::clamp(settings.manaPotKeyIndex, 0, 7) << "\n"
         << "AttackKeyIndex=" << std::clamp(settings.attackKeyIndex, 0, 4) << "\n"
-        << "PickupKeyIndex=" << std::clamp(settings.pickupKeyIndex, 0, 4) << "\n"
+        << "PickupKeyIndex=" << std::clamp(settings.pickupKeyIndex, 0, 5) << "\n"
+        << "CustomPickupVk=" << std::min<uint32_t>(settings.customPickupVk, 254u) << "\n"
         << "ChatIntervalMs=" << std::clamp<uint32_t>(settings.chatIntervalMs, 2000u, 600000u) << "\n"
         << "ChatMessage=" << safeChat << "\n\n"
         << "[Skills]\n";
@@ -3675,7 +3677,8 @@ inline bool LoadBotSettingsIni(const std::string& filePath,
         else if (key == "PotKeyIndex" && parseInt(val, iv)) { loaded.potKeyIndex = std::clamp(iv, 0, 7); }
         else if (key == "ManaPotKeyIndex" && parseInt(val, iv)) { loaded.manaPotKeyIndex = std::clamp(iv, 0, 7); }
         else if (key == "AttackKeyIndex" && parseInt(val, iv)) { loaded.attackKeyIndex = std::clamp(iv, 0, 4); }
-        else if (key == "PickupKeyIndex" && parseInt(val, iv)) { loaded.pickupKeyIndex = std::clamp(iv, 0, 4); }
+        else if (key == "PickupKeyIndex" && parseInt(val, iv)) { loaded.pickupKeyIndex = std::clamp(iv, 0, 5); }
+        else if (key == "CustomPickupVk" && parseInt(val, iv)) { loaded.customPickupVk = static_cast<uint32_t>(std::clamp(iv, 0, 254)); }
         else if (key == "ChatIntervalMs" && parseInt(val, iv)) { loaded.chatIntervalMs = static_cast<uint32_t>(std::clamp(iv, 2000, 600000)); }
         else if (key == "ChatMessage") { loaded.chatMessage = val; }
         else {
@@ -3797,6 +3800,59 @@ inline std::vector<PointerChainCandidate> IntersectPointerChains(
             return ComputePointerChainComplexityScore(a) < ComputePointerChainComplexityScore(b);
         });
     return common;
+}
+
+inline bool IsAssignableKeyVk(uint32_t vk) noexcept {
+    if (vk < 0x08u || vk > 0xFEu) return false;
+    if (vk == 0x1Bu) return false; // ESC cancels capture
+    // Disallow modifier-only keys (Shift, Ctrl, Alt, Win, Caps/Num/Scroll)
+    if (vk == 0x10u || vk == 0x11u || vk == 0x12u ||
+        vk == 0xA0u || vk == 0xA1u || vk == 0xA2u || vk == 0xA3u ||
+        vk == 0xA4u || vk == 0xA5u || vk == 0x5Bu || vk == 0x5Cu) {
+        return false;
+    }
+    return true;
+}
+
+inline std::string FormatVirtualKeyName(uint32_t vk) {
+    if (vk == 0u) return "Yok";
+    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk));
+    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
+    if (vk >= 0x70u && vk <= 0x87u) return "F" + std::to_string(vk - 0x70u + 1u);
+    if (vk >= 0x60u && vk <= 0x69u) return "Num " + std::to_string(vk - 0x60u);
+    switch (vk) {
+    case 0x08u: return "Backspace";
+    case 0x09u: return "Tab";
+    case 0x0Du: return "Enter";
+    case 0x20u: return "Space";
+    case 0x2Du: return "Insert";
+    case 0x2Eu: return "Delete";
+    case 0x24u: return "Home";
+    case 0x23u: return "End";
+    case 0x21u: return "PageUp";
+    case 0x22u: return "PageDown";
+    case 0x6Au: return "Num *";
+    case 0x6Bu: return "Num +";
+    case 0x6Du: return "Num -";
+    case 0x6Eu: return "Num .";
+    case 0x6Fu: return "Num /";
+    case 0xBAu: return "; / Ş";
+    case 0xBBu: return "= / +";
+    case 0xBCu: return ",";
+    case 0xBDu: return "-";
+    case 0xBEu: return ".";
+    case 0xBFu: return "/ / Ö";
+    case 0xC0u: return "\" / é";
+    case 0xDBu: return "[ / Ğ";
+    case 0xDCu: return "\\ / Ç";
+    case 0xDDu: return "] / Ü";
+    case 0xDEu: return "' / İ";
+    default: {
+        char buf[16]{};
+        std::snprintf(buf, sizeof(buf), "VK 0x%02X", static_cast<unsigned>(vk));
+        return buf;
+    }
+    }
 }
 
 } // namespace M2BotLogic

@@ -487,6 +487,7 @@ constexpr KeyOption kPickupKeyOptions[] = {
     { "X", 'X' },
     { "\" (OEM_3)", VK_OEM_3 },
     { "Z + \" (İkisi)", 0xFFFF },
+    { "Özel Tuş", 0xFFFE },
 };
 
 constexpr KeyOption kRespawnKeyOptions[] = {
@@ -2209,14 +2210,31 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
     }
 
     // 4. Oto Alan Item Toplama
+    auto resolvePickupKey = [&](bool& outIsDual) -> uint16_t {
+        if (m_settings.customPickupVk != 0 &&
+            M2BotLogic::IsAssignableKeyVk(m_settings.customPickupVk) &&
+            (m_settings.pickupKeyIndex == 5 || GetOptionVk(kPickupKeyOptions, m_settings.pickupKeyIndex) == 0xFFFEu)) {
+            outIsDual = false;
+            return static_cast<uint16_t>(m_settings.customPickupVk);
+        }
+        const uint16_t rawVk = GetOptionVk(kPickupKeyOptions, m_settings.pickupKeyIndex);
+        outIsDual = (rawVk == 0xFFFFu);
+        if (outIsDual) {
+            return m_pickupAltToggle ? static_cast<uint16_t>(VK_OEM_3) : static_cast<uint16_t>('Z');
+        }
+        if (rawVk == 0xFFFEu) {
+            return M2BotLogic::IsAssignableKeyVk(m_settings.customPickupVk)
+                ? static_cast<uint16_t>(m_settings.customPickupVk)
+                : static_cast<uint16_t>('Z');
+        }
+        return rawVk;
+    };
+
     const uint32_t effectivePickupCd = std::max<uint32_t>(m_settings.pickupCooldownMs, 115u);
     if (m_settings.autoPickup && !m_telemetry.isDead &&
         m_pickupTimer.Ready(nowMs, effectivePickupCd)) {
-        const uint16_t rawPickupVk = GetOptionVk(kPickupKeyOptions, m_settings.pickupKeyIndex);
-        const bool isDualPickup = (rawPickupVk == 0xFFFFu);
-        const uint16_t pickupVk = isDualPickup
-            ? (m_pickupAltToggle ? static_cast<uint16_t>(VK_OEM_3) : static_cast<uint16_t>('Z'))
-            : rawPickupVk;
+        bool isDualPickup = false;
+        const uint16_t pickupVk = resolvePickupKey(isDualPickup);
         if (PressKey(pickupVk, nowMs)) {
             m_pickupTimer.TryConsume(nowMs, effectivePickupCd);
             if (isDualPickup) {
@@ -2239,10 +2257,8 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
                 m_pickupSweep.active = true;
             }
             if (m_pickupSweep.active && nowMs >= m_pickupSweep.nextStepAtMs) {
-                const uint16_t rawPickupVk = GetOptionVk(kPickupKeyOptions, m_settings.pickupKeyIndex);
-                const uint16_t sweepVk = (rawPickupVk == 0xFFFFu)
-                    ? (m_pickupAltToggle ? static_cast<uint16_t>(VK_OEM_3) : static_cast<uint16_t>('Z'))
-                    : rawPickupVk;
+                bool isDualSweep = false;
+                const uint16_t sweepVk = resolvePickupKey(isDualSweep);
                 if (m_pickupSweep.stepIdx < 8) {
                     const float r = M2BotLogic::EffectiveSweepRadius(m_settings);
                     const float angle = static_cast<float>(m_pickupSweep.stepIdx) * 0.78539816f;
@@ -2253,7 +2269,7 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
                         memory.WriteMemory<float>(coordBase + m_offsets.offPosY, ty);
                     }
                     PressKey(sweepVk, nowMs);
-                    if (rawPickupVk == 0xFFFFu) {
+                    if (isDualSweep) {
                         m_pickupAltToggle = !m_pickupAltToggle;
                     }
                     ++m_pickupSweep.stepIdx;
@@ -3950,7 +3966,55 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
             ImGui::Checkbox("Oto Alan Düşen İtem Toplama", &m_settings.autoPickup);
             if (m_settings.autoPickup) {
                 ImGui::Indent();
+                const int prevPickupIdx = m_settings.pickupKeyIndex;
+                ImGui::SetNextItemWidth(140.0f);
                 RenderKeyCombo("Toplama Tuşu", kPickupKeyOptions, m_settings.pickupKeyIndex);
+                if (m_settings.pickupKeyIndex != prevPickupIdx) {
+                    if (m_settings.pickupKeyIndex != 5) {
+                        m_settings.customPickupVk = 0;
+                        m_capturingPickupKey = false;
+                    } else if (m_settings.customPickupVk == 0) {
+                        m_capturingPickupKey = true;
+                    }
+                }
+                ImGui::SameLine();
+                if (m_capturingPickupKey) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.42f, 0.10f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.52f, 0.15f, 1.0f));
+                    if (ImGui::Button("Tuşa Basın (ESC=İptal)##BindPickupKey")) {
+                        m_capturingPickupKey = false;
+                    }
+                    ImGui::PopStyleColor(2);
+                    if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+                        m_capturingPickupKey = false;
+                    } else {
+                        for (uint32_t vk = 0x08u; vk <= 0xFEu; ++vk) {
+                            if (!M2BotLogic::IsAssignableKeyVk(vk)) continue;
+                            if ((GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0) {
+                                m_settings.customPickupVk = vk;
+                                m_settings.pickupKeyIndex = 5;
+                                m_capturingPickupKey = false;
+                                AddLog("[Oto Toplama] Özel tuş atandı: " + M2BotLogic::FormatVirtualKeyName(vk));
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    if (ImGui::Button("Tuş Ata...##BindPickupKey")) {
+                        m_capturingPickupKey = true;
+                    }
+                }
+                if (m_settings.customPickupVk != 0 && M2BotLogic::IsAssignableKeyVk(m_settings.customPickupVk)) {
+                    const std::string keyLbl = M2BotLogic::FormatVirtualKeyName(m_settings.customPickupVk);
+                    ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f),
+                                       "Atanan Özel Toplama Tuşu: [%s]", keyLbl.c_str());
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Sıfırla##ResetPickupCustomKey")) {
+                        m_settings.customPickupVk = 0;
+                        m_settings.pickupKeyIndex = 0;
+                        m_capturingPickupKey = false;
+                    }
+                }
                 int pickCd = static_cast<int>(m_settings.pickupCooldownMs);
                 if (ImGui::SliderInt("Toplama Aralığı (ms)", &pickCd, 120, 1500)) {
                     m_settings.pickupCooldownMs = static_cast<uint32_t>(pickCd);

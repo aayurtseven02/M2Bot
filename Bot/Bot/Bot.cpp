@@ -2813,6 +2813,137 @@ void GameAutomationEngine::StartAutonomousWalkDiscovery(const MemoryManager& mem
 }
 
 void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memory, uint64_t nowMs) {
+    // 1. Otonom Yuruyerek X/Y Kurtarma hatti (once calisir ki Hepsini Otomatik Bagla Stage 2 de ilerleyebilsin)
+    if (m_coordScan.autoWalkActive) {
+        if (!m_coordScan.scanning && !m_ptrScanner.scanning) {
+            if (m_coordScan.autoWalkStage == 1) {
+                if (m_coordScan.candidates.empty()) {
+                    m_coordScan.autoWalkActive = false;
+                    m_coordScan.autoWalkStage = 0;
+                    m_coordScan.statusMessage = "Bellekte harita X/Y koordinatı bulunamadı.";
+                    m_wizard.diagStageSummary = m_coordScan.statusMessage;
+                } else {
+                    if (m_coordScan.autoWalkStageStartMs == 0) {
+                        m_coordScan.autoWalkStageStartMs = nowMs;
+                    }
+                    const uint64_t elapsed = (nowMs >= m_coordScan.autoWalkStageStartMs) ? (nowMs - m_coordScan.autoWalkStageStartMs) : 0;
+                    if (elapsed < 4000ULL) {
+                        char wMsg[160]{};
+                        std::snprintf(
+                            wMsg,
+                            sizeof(wMsg),
+                            "Otonom X/Y (1/3): Şimdi oyunda 2-3 adım YÜRÜYÜN! (%.1f sn kaldı)",
+                            static_cast<double>(4000ULL - elapsed) / 1000.0);
+                        m_coordScan.statusMessage = wMsg;
+                        m_wizard.diagStageSummary = wMsg;
+                    } else {
+                        m_coordScan.autoWalkStage = 2;
+                        m_coordScan.autoWalkStageStartMs = 0;
+                        StartCoordPairNarrowScan();
+                    }
+                }
+            } else if (m_coordScan.autoWalkStage == 2) {
+                if (m_coordScan.candidates.empty()) {
+                    m_coordScan.autoWalkActive = false;
+                    m_coordScan.autoWalkStage = 0;
+                    m_coordScan.statusMessage = "Yürüyen X/Y adayı kalmadı (oyunda karakter yürümemiş olabilir). Tekrar deneyin.";
+                    m_wizard.diagStageSummary = m_coordScan.statusMessage;
+                } else {
+                    if (m_coordScan.autoWalkStageStartMs == 0) {
+                        m_coordScan.autoWalkStageStartMs = nowMs;
+                    }
+                    const uint64_t elapsed = (nowMs >= m_coordScan.autoWalkStageStartMs) ? (nowMs - m_coordScan.autoWalkStageStartMs) : 0;
+                    if (elapsed < 1500ULL) {
+                        char sMsg[160]{};
+                        std::snprintf(
+                            sMsg,
+                            sizeof(sMsg),
+                            "Otonom X/Y (2/3): Şimdi 1.5 sn SABİT DURUN! Oynaklar eleniyor (%.1f sn)",
+                            static_cast<double>(1500ULL - elapsed) / 1000.0);
+                        m_coordScan.statusMessage = sMsg;
+                        m_wizard.diagStageSummary = sMsg;
+                    } else {
+                        m_coordScan.autoWalkStage = 3;
+                        m_coordScan.autoWalkStageStartMs = 0;
+                        StartCoordPairStaticFilter();
+                    }
+                }
+            } else if (m_coordScan.autoWalkStage == 3) {
+                if (m_coordScan.candidates.empty()) {
+                    m_coordScan.autoWalkActive = false;
+                    m_coordScan.autoWalkStage = 0;
+                    m_coordScan.statusMessage = "Sabit X/Y adayı kalmadı - tekrar deneyin.";
+                    m_wizard.diagStageSummary = m_coordScan.statusMessage;
+                } else {
+                    std::sort(m_coordScan.candidates.begin(), m_coordScan.candidates.end(),
+                              [](const M2BotLogic::CoordPairCandidate& a, const M2BotLogic::CoordPairCandidate& b) {
+                                  if (a.pairGap != b.pairGap) return a.pairGap < b.pairGap;
+                                  const bool aAlign = ((a.address & 3ULL) == 0ULL);
+                                  const bool bAlign = ((b.address & 3ULL) == 0ULL);
+                                  if (aAlign != bAlign) return aAlign > bAlign;
+                                  if (a.isStatic != b.isStatic) return a.isStatic > b.isStatic;
+                                  return a.address < b.address;
+                              });
+                    std::vector<PointerTargetSpec> xyTargets;
+                    const size_t maxXyTargets = (m_autoBind.stage != 0) ? 8u : 24u;
+                    const size_t lim = std::min<size_t>(m_coordScan.candidates.size(), maxXyTargets);
+                    xyTargets.reserve(lim);
+                    for (size_t i = 0; i < lim; ++i) {
+                        PointerTargetSpec spec{};
+                        spec.address = m_coordScan.candidates[i].address;
+                        spec.valueType = 1;
+                        spec.analyticScore = m_coordScan.candidates[i].isStatic ? 500 : 100;
+                        spec.coordPairGap = m_coordScan.candidates[i].pairGap;
+                        xyTargets.push_back(spec);
+                    }
+                    m_coordScan.autoWalkStage = 4;
+                    m_wizard.diagStageSummary = "Otonom X/Y (3/3): En iyi " + std::to_string(xyTargets.size()) +
+                                                " konum adresi için toplu pointer taraması çalışıyor...";
+                    StartMultiPointerScan(memory, std::move(xyTargets), 2);
+                }
+            } else if (m_coordScan.autoWalkStage == 4) {
+                m_coordScan.autoWalkActive = false;
+                m_coordScan.autoWalkStage = 0;
+                const M2BotLogic::PointerChainCandidate* best = nullptr;
+                for (const auto& r : m_ptrScanner.results) {
+                    if (r.verified && r.baseStable && r.valueStable && r.structOffset > 0) {
+                        best = &r;
+                        break;
+                    }
+                }
+                if (!best && !m_ptrScanner.results.empty()) {
+                    for (const auto& r : m_ptrScanner.results) {
+                        if (r.verified && r.structOffset > 0) {
+                            best = &r;
+                            break;
+                        }
+                    }
+                }
+                if (best) {
+                    ApplyPointerChainAsCoordBase(memory, *best);
+                    if (m_offsets.localPlayer == 0 && m_coordBaseAddress != 0) {
+                        m_inspector.baseAddress = m_coordBaseAddress;
+                        CopyStringToBuffer(Metin2::FormatHex(m_coordBaseAddress), m_inspector.baseAddressInput, sizeof(m_inspector.baseAddressInput));
+                        RefreshStructInspector(memory, nowMs, true);
+                        CaptureStructSnapshot(memory);
+                    }
+                    if (m_autoBind.stage == 0 && m_offsets.HasCoordOffsets() && m_offsets.entityListBase == 0 && !m_elFinder.scanning) {
+                        m_wizard.autoEntityQueued = true;
+                        StartEntityListScan(memory);
+                    }
+                    m_coordScan.statusMessage = "Otonom X/Y TAMAM! CoordBase + X/Y atandı.";
+                    m_wizard.diagStageSummary = "Otonom X/Y TAMAM! [SABİT] CoordBase atandı ve EntityList taranıyor.";
+                } else {
+                    m_coordScan.statusMessage = "X/Y için sabit pointer bulunamadı (Derinlik 4-5 veya farklı yürüyüş deneyin).";
+                    m_wizard.diagStageSummary = m_coordScan.statusMessage;
+                }
+            }
+        }
+        if (m_autoBind.stage == 0) {
+            return;
+        }
+    }
+
     // 0. Hepsini Otomatik Bagla: HP/SP -> Konum (X/Y) -> Canavar Listesi
     if (m_autoBind.stage != 0) {
         auto finishBind = [&](const std::string& msg) {
@@ -2831,7 +2962,7 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
         if (m_autoBind.stage == 1) {
             const uint32_t maxHp = m_settings.autoBindMaxHp;
             const uint32_t maxSp = m_settings.autoBindMaxSp;
-            bool hpFoundNow = m_offsets.HasHpOffsets();
+            bool hpFoundNow = m_offsets.HasHpOffsets() && m_telemetry.hpValid;
             if (!hpFoundNow) {
                 if (maxHp >= 50u && maxSp >= 20u) {
                     hpFoundNow = AutoFindHpSpFromPlayerStatus(memory, maxHp, maxSp) && m_offsets.HasHpOffsets();
@@ -2849,7 +2980,7 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
                 AddLog("[Otomatik Bağla] HP/SP otomatik bulunamadı (şifreli olabilir); Konum & Canavar Listesi bağlanmaya devam ediyor.");
             }
             m_autoBind.stage = 2;
-            if (m_offsets.HasCoordOffsets() && GetPlayerCoordBase() != 0) {
+            if (m_offsets.HasCoordOffsets() && GetPlayerCoordBase() != 0 && m_telemetry.coordsValid) {
                 m_autoBind.status = "(2/3) Konum zaten bağlı — Canavar Listesine geçiliyor...";
                 return;
             }
@@ -2862,12 +2993,24 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
         }
         if (m_autoBind.stage == 2) {
             if (m_coordScan.autoWalkActive || m_coordScan.scanning || m_ptrScanner.scanning) {
-                if (m_coordScan.scanning && m_coordScan.totalBytes > 0) {
-                    const int pct = static_cast<int>(std::min<uint64_t>(100ULL, (m_coordScan.bytesScanned * 100ULL) / m_coordScan.totalBytes));
+                if (m_coordScan.scanning) {
+                    int pct = 0;
+                    if (m_coordScan.phase == CoordScanState::Phase::Initial && m_coordScan.totalBytes > 0) {
+                        pct = static_cast<int>(std::min<uint64_t>(100ULL, (m_coordScan.bytesScanned * 100ULL) / m_coordScan.totalBytes));
+                    } else if (!m_coordScan.candidates.empty()) {
+                        pct = static_cast<int>(std::min<size_t>(100u, (m_coordScan.candidateIdx * 100u) / m_coordScan.candidates.size()));
+                    }
                     m_autoBind.status = "(2/3) Konum X/Y taranıyor (" + std::to_string(pct) + "%)...";
-                } else if (m_ptrScanner.scanning && m_ptrScanner.totalBytes > 0) {
-                    const int pct = static_cast<int>(std::min<uint64_t>(100ULL, (m_ptrScanner.bytesScanned * 100ULL) / m_ptrScanner.totalBytes));
-                    m_autoBind.status = "(2/3) Konum Pointer (" + m_ptrScanner.statusMessage + " " + std::to_string(pct) + "%)";
+                } else if (m_ptrScanner.scanning) {
+                    if (m_ptrScanner.phase == PointerScannerState::Phase::VerifyStability) {
+                        m_autoBind.status = "(2/3) Konum Pointer kararlılığı doğrulanıyor (" +
+                                            std::to_string(m_ptrScanner.verifySampleCount) + "/5)...";
+                    } else if (m_ptrScanner.totalBytes > 0) {
+                        const int pct = static_cast<int>(std::min<uint64_t>(100ULL, (m_ptrScanner.bytesScanned * 100ULL) / m_ptrScanner.totalBytes));
+                        m_autoBind.status = "(2/3) Konum Pointer (" + m_ptrScanner.statusMessage + " " + std::to_string(pct) + "%)";
+                    } else {
+                        m_autoBind.status = "(2/3) Konum Pointer: " + m_ptrScanner.statusMessage;
+                    }
                 } else {
                     m_autoBind.status = "(2/3) Konum: " + (m_wizard.diagStageSummary.empty()
                         ? std::string("taranıyor...") : m_wizard.diagStageSummary);
@@ -2913,142 +3056,6 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
                                : "TAMAM: Konum ve Canavar Listesi bağlandı! (HP/SP şifreli ise Sihirbaz Adım 1 kullanın.)");
             } else {
                 finishBind("Canavar listesi bulunamadı (etrafınızda canavar olmalı): " + m_elFinder.statusMessage);
-            }
-            return;
-        }
-    }
-
-    // 1. Otonom Yuruyerek X/Y Kurtarma hatti
-    if (m_coordScan.autoWalkActive) {
-        if (m_coordScan.scanning || m_ptrScanner.scanning) {
-            return;
-        }
-        if (m_coordScan.autoWalkStage == 1) {
-            if (m_coordScan.candidates.empty()) {
-                m_coordScan.autoWalkActive = false;
-                m_coordScan.autoWalkStage = 0;
-                m_coordScan.statusMessage = "Bellekte harita X/Y koordinatı bulunamadı.";
-                return;
-            }
-            if (m_coordScan.autoWalkStageStartMs == 0) {
-                m_coordScan.autoWalkStageStartMs = nowMs;
-            }
-            const uint64_t elapsed = (nowMs >= m_coordScan.autoWalkStageStartMs) ? (nowMs - m_coordScan.autoWalkStageStartMs) : 0;
-            if (elapsed < 4000ULL) {
-                char wMsg[160]{};
-                std::snprintf(
-                    wMsg,
-                    sizeof(wMsg),
-                    "Otonom X/Y (1/3): Şimdi oyunda 2-3 adım YÜRÜYÜN! (%.1f sn kaldı)",
-                    static_cast<double>(4000ULL - elapsed) / 1000.0);
-                m_coordScan.statusMessage = wMsg;
-                m_wizard.diagStageSummary = wMsg;
-                return;
-            }
-            m_coordScan.autoWalkStage = 2;
-            m_coordScan.autoWalkStageStartMs = 0;
-            StartCoordPairNarrowScan();
-            return;
-        }
-        if (m_coordScan.autoWalkStage == 2) {
-            if (m_coordScan.candidates.empty()) {
-                m_coordScan.autoWalkActive = false;
-                m_coordScan.autoWalkStage = 0;
-                m_coordScan.statusMessage = "Yürüyen X/Y adayı kalmadı (oyunda karakter yürümemiş olabilir). Tekrar deneyin.";
-                m_wizard.diagStageSummary = m_coordScan.statusMessage;
-                return;
-            }
-            if (m_coordScan.autoWalkStageStartMs == 0) {
-                m_coordScan.autoWalkStageStartMs = nowMs;
-            }
-            const uint64_t elapsed = (nowMs >= m_coordScan.autoWalkStageStartMs) ? (nowMs - m_coordScan.autoWalkStageStartMs) : 0;
-            if (elapsed < 1500ULL) {
-                char sMsg[160]{};
-                std::snprintf(
-                    sMsg,
-                    sizeof(sMsg),
-                    "Otonom X/Y (2/3): Şimdi 1.5 sn SABİT DURUN! Oynaklar eleniyor (%.1f sn)",
-                    static_cast<double>(1500ULL - elapsed) / 1000.0);
-                m_coordScan.statusMessage = sMsg;
-                m_wizard.diagStageSummary = sMsg;
-                return;
-            }
-            m_coordScan.autoWalkStage = 3;
-            m_coordScan.autoWalkStageStartMs = 0;
-            StartCoordPairStaticFilter();
-            return;
-        }
-        if (m_coordScan.autoWalkStage == 3) {
-            if (m_coordScan.candidates.empty()) {
-                m_coordScan.autoWalkActive = false;
-                m_coordScan.autoWalkStage = 0;
-                m_coordScan.statusMessage = "Sabit X/Y adayı kalmadı - tekrar deneyin.";
-                m_wizard.diagStageSummary = m_coordScan.statusMessage;
-                return;
-            }
-            std::sort(m_coordScan.candidates.begin(), m_coordScan.candidates.end(),
-                      [](const M2BotLogic::CoordPairCandidate& a, const M2BotLogic::CoordPairCandidate& b) {
-                          if (a.pairGap != b.pairGap) return a.pairGap < b.pairGap;
-                          const bool aAlign = ((a.address & 3ULL) == 0ULL);
-                          const bool bAlign = ((b.address & 3ULL) == 0ULL);
-                          if (aAlign != bAlign) return aAlign > bAlign;
-                          if (a.isStatic != b.isStatic) return a.isStatic > b.isStatic;
-                          return a.address < b.address;
-                      });
-            std::vector<PointerTargetSpec> xyTargets;
-            const size_t maxXyTargets = (m_autoBind.stage != 0) ? 8u : 24u;
-            const size_t lim = std::min<size_t>(m_coordScan.candidates.size(), maxXyTargets);
-            xyTargets.reserve(lim);
-            for (size_t i = 0; i < lim; ++i) {
-                PointerTargetSpec spec{};
-                spec.address = m_coordScan.candidates[i].address;
-                spec.valueType = 1;
-                spec.analyticScore = m_coordScan.candidates[i].isStatic ? 500 : 100;
-                spec.coordPairGap = m_coordScan.candidates[i].pairGap;
-                xyTargets.push_back(spec);
-            }
-            m_coordScan.autoWalkStage = 4;
-            m_wizard.diagStageSummary = "Otonom X/Y (3/3): En iyi " + std::to_string(xyTargets.size()) +
-                                        " konum adresi için toplu pointer taraması çalışıyor...";
-            StartMultiPointerScan(memory, std::move(xyTargets), 2);
-            return;
-        }
-        if (m_coordScan.autoWalkStage == 4) {
-            m_coordScan.autoWalkActive = false;
-            m_coordScan.autoWalkStage = 0;
-            const M2BotLogic::PointerChainCandidate* best = nullptr;
-            for (const auto& r : m_ptrScanner.results) {
-                if (r.verified && r.baseStable && r.valueStable && r.structOffset > 0) {
-                    best = &r;
-                    break;
-                }
-            }
-            if (!best && !m_ptrScanner.results.empty()) {
-                for (const auto& r : m_ptrScanner.results) {
-                    if (r.verified && r.structOffset > 0) {
-                        best = &r;
-                        break;
-                    }
-                }
-            }
-            if (best) {
-                ApplyPointerChainAsCoordBase(memory, *best);
-                // Eger henuz LocalPlayer yoksa veya HP adresi seciliyse CoordBase icini de incele
-                if (m_offsets.localPlayer == 0 && m_coordBaseAddress != 0) {
-                    m_inspector.baseAddress = m_coordBaseAddress;
-                    CopyStringToBuffer(Metin2::FormatHex(m_coordBaseAddress), m_inspector.baseAddressInput, sizeof(m_inspector.baseAddressInput));
-                    RefreshStructInspector(memory, nowMs, true);
-                    CaptureStructSnapshot(memory);
-                }
-                if (m_autoBind.stage == 0 && m_offsets.HasCoordOffsets() && m_offsets.entityListBase == 0 && !m_elFinder.scanning) {
-                    m_wizard.autoEntityQueued = true;
-                    StartEntityListScan(memory);
-                }
-                m_coordScan.statusMessage = "Otonom X/Y TAMAM! CoordBase + X/Y atandı.";
-                m_wizard.diagStageSummary = "Otonom X/Y TAMAM! [SABİT] CoordBase atandı ve EntityList taranıyor.";
-            } else {
-                m_coordScan.statusMessage = "X/Y için sabit pointer bulunamadı (Derinlik 4-5 veya farklı yürüyüş deneyin).";
-                m_wizard.diagStageSummary = m_coordScan.statusMessage;
             }
             return;
         }

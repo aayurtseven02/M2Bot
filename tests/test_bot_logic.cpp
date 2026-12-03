@@ -2728,9 +2728,9 @@ void TestAsciiTextHpEncoding() {
 
 void TestV210AuditFixes() {
     // 1. Version constants
-    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 7);
-    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.7");
-    assert(std::string(M2BOT_VERSION_STRING) == "2.7.7");
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 8);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.8");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.8");
 
     // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {
@@ -3169,6 +3169,53 @@ void TestCustomPickupKeyBinding() {
     std::filesystem::remove(iniPath, ec);
 }
 
+void TestV278TeleportAndWalkBoostHotkeyAndEntityDistance() {
+    // 1. Opposite Y-sign when raw dist > collectRange (e.g. +38400 vs -38400)
+    float ex1 = 47850.0f;
+    float ey1 = -38400.0f;
+    const float d1 = M2BotLogic::ResolveEntityDistance2D(47800.0f, 38400.0f, ex1, ey1, 4000.0f);
+    assert(ey1 > 0.0f);
+    assert(d1 >= 49.0f && d1 <= 51.0f);
+
+    // 2. Opposite Y-sign even when raw dist <= collectRange (e.g. 2 * |posY| <= collectRange,
+    //    which previously left entities on radar while Menzilde & Etki Alani stayed 0!)
+    float ex2 = 47820.0f;
+    float ey2 = -1500.0f;
+    const float d2 = M2BotLogic::ResolveEntityDistance2D(47800.0f, 1500.0f, ex2, ey2, 4000.0f);
+    assert(ey2 > 0.0f);
+    assert(d2 >= 19.0f && d2 <= 21.0f);
+
+    // 3. Opposite Y-sign near map edge (100 < |posY| <= 1000)
+    float ex3 = 47800.0f;
+    float ey3 = -600.0f;
+    const float d3 = M2BotLogic::ResolveEntityDistance2D(47800.0f, 600.0f, ex3, ey3, 4000.0f);
+    assert(ey3 > 0.0f);
+    assert(d3 < 1.0f);
+
+    // 4. Same-sign normal distant entity must NOT be flipped
+    float ex4 = 47800.0f;
+    float ey4 = 41000.0f;
+    const float d4 = M2BotLogic::ResolveEntityDistance2D(47800.0f, 38400.0f, ex4, ey4, 4000.0f);
+    assert(ey4 == 41000.0f);
+    assert(d4 >= 2599.0f && d4 <= 2601.0f);
+
+    // 5. WalkBoostToggleVk settings INI round-trip
+    M2BotLogic::BotSettings s{};
+    s.walkBoostToggleVk = 0x74u; // F5
+    const auto iniPath = std::filesystem::temp_directory_path() / "m2bot_test_walkboost_vk.ini";
+    assert(M2BotLogic::SaveBotSettingsIni(Metin2::Utf8FromPath(iniPath), s, false, false, 90));
+
+    M2BotLogic::BotSettings loaded{};
+    bool ov = false, top = false;
+    int op = 90;
+    std::string err;
+    assert(M2BotLogic::LoadBotSettingsIni(Metin2::Utf8FromPath(iniPath), loaded, ov, top, op, &err));
+    assert(loaded.walkBoostToggleVk == 0x74u);
+
+    std::error_code ec;
+    std::filesystem::remove(iniPath, ec);
+}
+
 } // namespace
 
 int main() {
@@ -3206,6 +3253,7 @@ int main() {
     TestFishBubbleAndAutoBindHelpers();
     TestTwoMapPointerIntersection();
     TestCustomPickupKeyBinding();
+    TestV278TeleportAndWalkBoostHotkeyAndEntityDistance();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

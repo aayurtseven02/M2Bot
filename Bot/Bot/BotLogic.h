@@ -138,6 +138,7 @@ struct BotSettings {
     int attackKeyIndex = 0;
     int pickupKeyIndex = 0;
     uint32_t customPickupVk = 0;
+    uint32_t walkBoostToggleVk = 0;
 
     std::array<SkillSlotSettings, 4> skillSlots = {{
         { true, 2, 12000 },
@@ -289,6 +290,26 @@ inline float Distance2D(float x1, float y1, float x2, float y2) noexcept {
     const double dx = static_cast<double>(x2) - static_cast<double>(x1);
     const double dy = static_cast<double>(y2) - static_cast<double>(y1);
     return static_cast<float>(std::sqrt(dx * dx + dy * dy));
+}
+
+// Handles opposite Y-axis sign conventions between CoordBase (e.g. +Y) and EntityList (e.g. -Y)
+// both when raw dist > collectRange and when 2 * |posY| <= collectRange (e.g. large radar range
+// or near Y=0..2000), so nearby entities are never stranded at inflated 2*|posY| distances.
+inline float ResolveEntityDistance2D(float posX,
+                                     float posY,
+                                     float& entX,
+                                     float& entY,
+                                     float collectRange) noexcept {
+    float dist = Distance2D(posX, posY, entX, entY);
+    if ((posY * entY) < 0.0f && std::abs(posY) > 100.0f) {
+        const float flippedDist = Distance2D(posX, posY, entX, -entY);
+        if (flippedDist <= collectRange &&
+            (dist > collectRange || (flippedDist < dist * 0.5f && (dist - flippedDist) > 200.0f))) {
+            entY = -entY;
+            dist = flippedDist;
+        }
+    }
+    return dist;
 }
 
 inline void ComputeMagnetTarget(float playerX, float playerY, float offsetX, float offsetY,
@@ -3538,6 +3559,7 @@ inline bool SaveBotSettingsIni(const std::string& filePath,
         << "AttackKeyIndex=" << std::clamp(settings.attackKeyIndex, 0, 4) << "\n"
         << "PickupKeyIndex=" << std::clamp(settings.pickupKeyIndex, 0, 5) << "\n"
         << "CustomPickupVk=" << std::min<uint32_t>(settings.customPickupVk, 254u) << "\n"
+        << "WalkBoostToggleVk=" << std::min<uint32_t>(settings.walkBoostToggleVk, 254u) << "\n"
         << "ChatIntervalMs=" << std::clamp<uint32_t>(settings.chatIntervalMs, 2000u, 600000u) << "\n"
         << "ChatMessage=" << safeChat << "\n\n"
         << "[Skills]\n";
@@ -3679,6 +3701,7 @@ inline bool LoadBotSettingsIni(const std::string& filePath,
         else if (key == "AttackKeyIndex" && parseInt(val, iv)) { loaded.attackKeyIndex = std::clamp(iv, 0, 4); }
         else if (key == "PickupKeyIndex" && parseInt(val, iv)) { loaded.pickupKeyIndex = std::clamp(iv, 0, 5); }
         else if (key == "CustomPickupVk" && parseInt(val, iv)) { loaded.customPickupVk = static_cast<uint32_t>(std::clamp(iv, 0, 254)); }
+        else if (key == "WalkBoostToggleVk" && parseInt(val, iv)) { loaded.walkBoostToggleVk = static_cast<uint32_t>(std::clamp(iv, 0, 254)); }
         else if (key == "ChatIntervalMs" && parseInt(val, iv)) { loaded.chatIntervalMs = static_cast<uint32_t>(std::clamp(iv, 2000, 600000)); }
         else if (key == "ChatMessage") { loaded.chatMessage = val; }
         else {

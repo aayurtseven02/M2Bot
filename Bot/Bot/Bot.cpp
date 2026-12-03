@@ -732,6 +732,28 @@ void GameAutomationEngine::AdjustMoveSpeed(float delta) {
     AddLog(msg);
 }
 
+void GameAutomationEngine::ToggleWalkBoost() {
+    m_walkBoostEnabled = !m_walkBoostEnabled;
+    m_walkBoostHasPrev = false;
+    AddLog(m_walkBoostEnabled
+               ? "[Hızlı Gezme] Aktif — yürürken ileri doğru kısa ışınlanma yapar."
+               : "[Hızlı Gezme] Kapatıldı.");
+}
+
+void GameAutomationEngine::PollCustomHotkeys() {
+    const uint32_t wbVk = m_settings.walkBoostToggleVk;
+    if (!m_capturingWalkBoostKey && !m_capturingPickupKey &&
+        wbVk != 0 && M2BotLogic::IsAssignableKeyVk(wbVk)) {
+        const bool down = (GetAsyncKeyState(static_cast<int>(wbVk)) & 0x8000) != 0;
+        if (down && !m_wasWalkBoostKeyDown) {
+            ToggleWalkBoost();
+        }
+        m_wasWalkBoostKeyDown = down;
+    } else {
+        m_wasWalkBoostKeyDown = false;
+    }
+}
+
 void GameAutomationEngine::SetBaseDirectory(const std::string& baseDirUtf8) {
     m_baseDirectory = baseDirUtf8;
 }
@@ -1699,15 +1721,8 @@ void GameAutomationEngine::UpdatePlayerAndEntities(MemoryManager& memory, uint64
         }
 
         ++m_telemetry.visibleEntityCount;
-        float dist = M2BotLogic::Distance2D(posX, posY, entX, entY);
         const float collectRange = std::max(m_settings.pullDistance, m_settings.mapRadarRange);
-        if (dist > collectRange && (posY * entY) < 0.0f && std::fabs(posY) > 1000.0f) {
-            const float flippedDist = M2BotLogic::Distance2D(posX, posY, entX, -entY);
-            if (flippedDist <= collectRange) {
-                entY = -entY;
-                dist = flippedDist;
-            }
-        }
+        float dist = M2BotLogic::ResolveEntityDistance2D(posX, posY, entX, entY, collectRange);
         if (dist <= collectRange) {
             if (dist <= m_settings.pullDistance) {
                 ++m_telemetry.inRangeCount;
@@ -3480,7 +3495,14 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
         ImGui::Separator();
     }
 
-    // Karakter telemetri (HP + MP + Konum + Durum - birbirinden bagimsiz)
+    if (ImGui::BeginChild("ControlScrollRegion", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None)) {
+        // Isinlanma (Harita & Koordinat) ilk ekranin en ustunde
+        if (ImGui::CollapsingHeader("Işınlanma (Harita & Koordinat)##TopTeleportSection", ImGuiTreeNodeFlags_DefaultOpen)) {
+            RenderMapTeleportTab(memory);
+            ImGui::Separator();
+        }
+
+        // Karakter telemetri (HP + MP + Konum + Durum - birbirinden bagimsiz)
     if (m_telemetry.hpValid) {
         char hpOverlay[64]{};
         std::snprintf(
@@ -3581,7 +3603,6 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
 
     ImGui::Separator();
 
-    if (ImGui::BeginChild("ControlScrollRegion", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None)) {
         ImGui::PushItemWidth(-170.0f);
 
         // Hizli Tek Tik Kasma Modlari (Basit ve Stabil Kontrol Paneli)
@@ -3773,6 +3794,50 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
                 ImGui::SetNextItemWidth(120.0f);
                 ImGui::SliderFloat("Hız##WalkBoostStep", &m_walkBoostStep, 80.0f, 800.0f, "%.0f");
             }
+            ImGui::Indent();
+            ImGui::TextDisabled("Aç/Kapa Tuşu:");
+            ImGui::SameLine();
+            if (m_capturingWalkBoostKey) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.42f, 0.10f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.52f, 0.15f, 1.0f));
+                if (ImGui::SmallButton("Tuşa Basın (ESC=İptal)##BindWalkBoostKey")) {
+                    m_capturingWalkBoostKey = false;
+                }
+                ImGui::PopStyleColor(2);
+                if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+                    m_capturingWalkBoostKey = false;
+                } else {
+                    for (uint32_t vk = 0x08u; vk <= 0xFEu; ++vk) {
+                        if (!M2BotLogic::IsAssignableKeyVk(vk)) continue;
+                        if ((GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0) {
+                            m_settings.walkBoostToggleVk = vk;
+                            m_capturingWalkBoostKey = false;
+                            m_wasWalkBoostKeyDown = true;
+                            AddLog("[Hızlı Gezme] Aç/Kapa tuşu atandı: " + M2BotLogic::FormatVirtualKeyName(vk));
+                            break;
+                        }
+                    }
+                }
+            } else {
+                const bool hasWbKey = (m_settings.walkBoostToggleVk != 0 &&
+                                       M2BotLogic::IsAssignableKeyVk(m_settings.walkBoostToggleVk));
+                const std::string wbBtnLabel = hasWbKey
+                    ? ("Tuş: [" + M2BotLogic::FormatVirtualKeyName(m_settings.walkBoostToggleVk) + "]##BindWalkBoostKey")
+                    : std::string("Tuş Ata...##BindWalkBoostKey");
+                if (ImGui::SmallButton(wbBtnLabel.c_str())) {
+                    m_capturingWalkBoostKey = true;
+                    m_capturingPickupKey = false;
+                }
+                if (hasWbKey) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Sıfırla##ClearWalkBoostKey")) {
+                        m_settings.walkBoostToggleVk = 0;
+                        m_wasWalkBoostKeyDown = false;
+                        AddLog("[Hızlı Gezme] Aç/Kapa tuşu sıfırlandı.");
+                    }
+                }
+            }
+            ImGui::Unindent();
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -4002,6 +4067,7 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
                 } else {
                     if (ImGui::Button("Tuş Ata...##BindPickupKey")) {
                         m_capturingPickupKey = true;
+                        m_capturingWalkBoostKey = false;
                     }
                 }
                 if (m_settings.customPickupVk != 0 && M2BotLogic::IsAssignableKeyVk(m_settings.customPickupVk)) {
@@ -9711,6 +9777,9 @@ void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& mem
         }
     }
 
+    const uint64_t prevOffPosX = m_offsets.offPosX;
+    const uint64_t prevOffPosY = m_offsets.offPosY;
+
     const bool sameAsLocalPlayer =
         (m_offsets.localPlayer != 0 &&
          m_offsets.localPlayer == cand.moduleRva &&
@@ -9734,6 +9803,73 @@ void GameAutomationEngine::ApplyPointerChainAsCoordBase(const MemoryManager& mem
         m_coordBaseAddress = resolved;
         AddLog("CoordBase + OffPosX/Y atandı: " + (cand.moduleName.empty() ? std::string() : (cand.moduleName + "+")) + Metin2::FormatHex(cand.moduleRva) +
                " (+X=" + Metin2::FormatHex(m_offsets.offPosX) + ")");
+    }
+    if (m_offsets.entityListBase != 0 &&
+        m_offsets.entityOffPosX == 0 &&
+        prevOffPosX != 0 && prevOffPosY != 0 &&
+        (prevOffPosX != m_offsets.offPosX || prevOffPosY != m_offsets.offPosY)) {
+        const uint64_t activeCoordBase = GetPlayerCoordBase();
+        float liveX = 0.0f, liveY = 0.0f;
+        const bool hasLivePos =
+            (activeCoordBase != 0 &&
+             memory.ReadMemory<float>(activeCoordBase + m_offsets.offPosX, liveX) &&
+             memory.ReadMemory<float>(activeCoordBase + m_offsets.offPosY, liveY) &&
+             M2BotLogic::IsValidCoordinate(liveX, liveY));
+        const uint64_t elModBase = m_offsets.entityListModule.empty()
+            ? m_moduleBase
+            : memory.GetModuleBaseForName(m_offsets.entityListModule);
+        uint64_t listPtr = 0;
+        if (hasLivePos && elModBase != 0 &&
+            memory.ReadPointerChainAddress(elModBase + m_offsets.entityListBase, m_offsets.entityListChain, listPtr) &&
+            listPtr != 0) {
+            std::vector<uint64_t> samplePtrs;
+            if (m_offsets.entityListMode == 1 || m_offsets.entityListMode == 2) {
+                std::vector<std::pair<uint32_t, uint64_t>> mapEntries;
+                const bool ok = (m_offsets.entityListMode == 2)
+                    ? ReadMsvcListMapEntries(memory, listPtr, 64, mapEntries)
+                    : ReadMsvcMapEntries(memory, listPtr, 64, mapEntries);
+                if (ok) {
+                    for (const auto& kv : mapEntries) {
+                        if (kv.second >= 0x10000ULL && kv.second != activeCoordBase) {
+                            samplePtrs.push_back(kv.second);
+                            if (samplePtrs.size() >= 32u) break;
+                        }
+                    }
+                }
+            } else {
+                const size_t ptrSize = memory.GetPointerSize();
+                const size_t stepBytes = (m_offsets.entityListStride >= ptrSize) ? m_offsets.entityListStride : ptrSize;
+                const size_t slotOff = (m_offsets.entityListSlotOffset + ptrSize <= stepBytes) ? m_offsets.entityListSlotOffset : 0;
+                for (size_t i = 0; i < 64u && samplePtrs.size() < 32u; ++i) {
+                    uint64_t ep = 0;
+                    if (memory.ReadPointer(listPtr + (i * stepBytes) + slotOff, ep) &&
+                        ep >= 0x10000ULL && ep != activeCoordBase) {
+                        samplePtrs.push_back(ep);
+                    }
+                }
+            }
+            auto scoreOff = [&](uint64_t ox, uint64_t oy) -> int {
+                int hits = 0;
+                for (uint64_t ep : samplePtrs) {
+                    float ex = 0.0f, ey = 0.0f;
+                    if (memory.ReadMemory<float>(ep + ox, ex) &&
+                        memory.ReadMemory<float>(ep + oy, ey) &&
+                        M2BotLogic::IsValidCoordinate(ex, ey) &&
+                        (std::abs(ex) > 1.0f || std::abs(ey) > 1.0f)) {
+                        const float d = M2BotLogic::ResolveEntityDistance2D(liveX, liveY, ex, ey, 25000.0f);
+                        if (d <= 25000.0f) ++hits;
+                    }
+                }
+                return hits;
+            };
+            const int oldHits = scoreOff(prevOffPosX, prevOffPosY);
+            const int newHits = scoreOff(m_offsets.offPosX, m_offsets.offPosY);
+            if (oldHits > newHits && oldHits > 0) {
+                m_offsets.entityOffPosX = prevOffPosX;
+                m_offsets.entityOffPosY = prevOffPosY;
+                AddLog("EntityOffPosX/Y korundu (" + Metin2::FormatHex(prevOffPosX) + ", " + Metin2::FormatHex(prevOffPosY) + ")");
+            }
+        }
     }
     ResetTelemetryStabilityStats();
     SyncOffsetBuffersFromConfig();
@@ -15247,6 +15383,51 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                 if (hasSelectedTarget) {
                                     refY = refX;
                                 }
+                                std::vector<std::pair<float, float>> sampledEntities;
+                                const uint64_t elOffX = m_offsets.EffectiveEntityOffPosX();
+                                const uint64_t elOffY = m_offsets.EffectiveEntityOffPosY();
+                                if (m_offsets.entityListBase != 0 && elOffX != 0 && elOffY != 0) {
+                                    const uint64_t elModBase = m_offsets.entityListModule.empty()
+                                        ? m_moduleBase
+                                        : memory.GetModuleBaseForName(m_offsets.entityListModule);
+                                    uint64_t listPtr = 0;
+                                    if (elModBase != 0 &&
+                                        memory.ReadPointerChainAddress(elModBase + m_offsets.entityListBase, m_offsets.entityListChain, listPtr) &&
+                                        listPtr != 0) {
+                                        std::vector<uint64_t> elPtrs;
+                                        if (m_offsets.entityListMode == 1 || m_offsets.entityListMode == 2) {
+                                            std::vector<std::pair<uint32_t, uint64_t>> mapEntries;
+                                            const bool ok = (m_offsets.entityListMode == 2)
+                                                ? ReadMsvcListMapEntries(memory, listPtr, 64, mapEntries)
+                                                : ReadMsvcMapEntries(memory, listPtr, 64, mapEntries);
+                                            if (ok) {
+                                                for (const auto& kv : mapEntries) {
+                                                    if (kv.second >= 0x10000ULL) elPtrs.push_back(kv.second);
+                                                }
+                                            }
+                                        } else {
+                                            const size_t ptrSize = memory.GetPointerSize();
+                                            const size_t stepBytes = (m_offsets.entityListStride >= ptrSize) ? m_offsets.entityListStride : ptrSize;
+                                            const size_t slotOff = (m_offsets.entityListSlotOffset + ptrSize <= stepBytes) ? m_offsets.entityListSlotOffset : 0;
+                                            for (size_t i = 0; i < 64u; ++i) {
+                                                uint64_t ep = 0;
+                                                if (memory.ReadPointer(listPtr + (i * stepBytes) + slotOff, ep) && ep >= 0x10000ULL) {
+                                                    elPtrs.push_back(ep);
+                                                }
+                                            }
+                                        }
+                                        for (uint64_t ep : elPtrs) {
+                                            float ex = 0.0f, ey = 0.0f;
+                                            if (memory.ReadMemory<float>(ep + elOffX, ex) &&
+                                                memory.ReadMemory<float>(ep + elOffY, ey) &&
+                                                M2BotLogic::IsValidCoordinate(ex, ey) &&
+                                                (std::abs(ex) > 1.0f || std::abs(ey) > 1.0f)) {
+                                                sampledEntities.emplace_back(ex, ey);
+                                                if (sampledEntities.size() >= 32u) break;
+                                            }
+                                        }
+                                    }
+                                }
                                 int bestLiveScore = -1;
                                 for (size_t ci = 0; ci < common.size(); ++ci) {
                                     auto& cand = common[ci];
@@ -15278,6 +15459,25 @@ void GameAutomationEngine::RenderScannerWizardSubTab(const MemoryManager& memory
                                         if (m_coordScan.selectedPairAddress != 0 &&
                                             resolved + cand.structOffset == m_coordScan.selectedPairAddress) {
                                             score += 200;
+                                        }
+                                        if (elOffX != 0 && cand.structOffset == elOffX) {
+                                            score += 40;
+                                        }
+                                        if (!sampledEntities.empty()) {
+                                            int sameSignHits = 0;
+                                            int flipSignHits = 0;
+                                            const float matchRange = std::max(m_settings.pullDistance, m_settings.mapRadarRange);
+                                            for (const auto& se : sampledEntities) {
+                                                float sx = se.first;
+                                                float sy = se.second;
+                                                if (M2BotLogic::Distance2D(lx, ly, sx, sy) <= matchRange) {
+                                                    ++sameSignHits;
+                                                } else if (M2BotLogic::ResolveEntityDistance2D(lx, ly, sx, sy, matchRange) <= matchRange) {
+                                                    ++flipSignHits;
+                                                }
+                                            }
+                                            if (sameSignHits > 0) score += 150 + std::min(sameSignHits, 10) * 5;
+                                            else if (flipSignHits > 0) score += 80 + std::min(flipSignHits, 10) * 3;
                                         }
                                         if (score > bestLiveScore) {
                                             bestLiveScore = score;

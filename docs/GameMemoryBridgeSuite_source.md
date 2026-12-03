@@ -3161,7 +3161,7 @@ inline bool IsDigit(char ch) {
 }
 
 inline bool IsSpace(char ch) {
-    return ch == ' ' || ch == '\t';
+    return ch == ' ';
 }
 
 inline void SkipSpaces(const char* text, std::size_t length, std::size_t& position) {
@@ -3196,8 +3196,8 @@ inline bool ParseNumber(const char* text, std::size_t length, std::size_t& posit
 //   sayi
 //   sayi / sayi
 //   sayi sayi
-// Sayilarin onunde/arkasinda bosluk veya sekme bulunabilir. Baska her
-// karakter, tasma, bos metin ve eksik ikinci sayi gecersizdir.
+// Sayilarin onunde/arkasinda bosluk bulunabilir. Baska her karakter,
+// tasma, bos metin ve eksik ikinci sayi gecersizdir.
 inline bool ParseAsciiValue(const char* text, std::size_t length, AsciiValue& output) {
     output = AsciiValue{};
     if (text == nullptr || length == 0) {

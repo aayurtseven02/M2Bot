@@ -3451,10 +3451,6 @@ UiCommands GameAutomationEngine::RenderImGuiControls(MemoryManager& memory,
             RenderRadarTab(memory);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Harita & Işınlan")) {
-            RenderMapTeleportTab(memory);
-            ImGui::EndTabItem();
-        }
         if (ImGui::BeginTabItem("Tarayıcı")) {
             RenderScannerTab(memory);
             ImGui::EndTabItem();
@@ -4669,7 +4665,7 @@ void GameAutomationEngine::RenderRadarTab(MemoryManager& memory) {
             M2BotLogic::RadarPixelToWorld(
                 mp.x, mp.y, canvasCenter.x, canvasCenter.y, radarRadius,
                 m_telemetry.posX, m_telemetry.posY, mapRange, hoverX, hoverY);
-            ImGui::SetTooltip("Konum: %.0f, %.0f\n(Işınlanma için 'Harita & Işınlan' sekmesini kullanın)",
+            ImGui::SetTooltip("Konum: %.0f, %.0f\n(Işınlanma 'Kontrol' sekmesinin en üstündedir)",
                               hoverX, hoverY);
         }
     } else {
@@ -4837,7 +4833,7 @@ void GameAutomationEngine::RenderRadarTab(MemoryManager& memory) {
             }
         }
     }
-    ImGui::TextDisabled("Işınlanma: 'Harita & Işınlan' sekmesinde.");
+    ImGui::TextDisabled("Işınlanma: 'Kontrol' sekmesinin en üstünde.");
     ImGui::EndGroup();
 
     ImGui::Separator();

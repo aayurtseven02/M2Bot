@@ -3018,6 +3018,54 @@ void TestV272RegressionFixes() {
     std::filesystem::remove(iniPath, ec);
 }
 
+void TestAntiKickSafeLimits() {
+    M2BotLogic::BotSettings s{};
+    s.safeAntiKickMode = true;
+    s.teleportStepSize = 600.0f;
+    s.approachIntervalMs = 120u;
+    s.meleeApproachRange = 25.0f;
+    s.pullDistance = 3500.0f;
+    s.pullIntervalMs = 100u;
+    s.maxPullPerTick = 64;
+    s.attackSpeedBoost = true;
+    s.attackCooldownMs = 80u;
+    s.pickupSweepRadius = 900.0f;
+
+    assert(M2BotLogic::EffectiveApproachStep(s) <= 140.0f);
+    assert(M2BotLogic::EffectiveApproachIntervalMs(s) >= 240u);
+    assert(M2BotLogic::EffectiveMeleeApproachRange(s) >= 95.0f);
+    assert(M2BotLogic::EffectivePullDistance(s) <= 1400.0f);
+    assert(M2BotLogic::EffectivePullIntervalMs(s) >= 550u);
+    assert(M2BotLogic::EffectiveMaxPullPerTick(s) <= 8);
+    assert(M2BotLogic::EffectivePullStepSize(s) <= 300.0f);
+    assert(M2BotLogic::EffectiveAttackCooldownMs(s) >= 110u);
+    assert(M2BotLogic::EffectiveSweepRadius(s) <= 320.0f);
+    assert(M2BotLogic::EffectiveSweepStepDelayMs(s) >= 240ULL);
+
+    s.safeAntiKickMode = false;
+    assert(std::abs(M2BotLogic::EffectiveApproachStep(s) - 600.0f) < 1e-3f);
+    assert(M2BotLogic::EffectiveApproachIntervalMs(s) == 120u);
+    assert(std::abs(M2BotLogic::EffectivePullDistance(s) - 3500.0f) < 1e-3f);
+    assert(M2BotLogic::EffectivePullIntervalMs(s) == 100u);
+    assert(M2BotLogic::EffectiveMaxPullPerTick(s) == 64);
+
+    // INI round-trip for SafeAntiKickMode & ApproachIntervalMs
+    s.safeAntiKickMode = false;
+    s.approachIntervalMs = 310u;
+    const auto setIni = std::filesystem::temp_directory_path() / "m2bot_test_antikick.ini";
+    assert(M2BotLogic::SaveBotSettingsIni(Metin2::Utf8FromPath(setIni), s, false, false, 90));
+    M2BotLogic::BotSettings loaded{};
+    assert(loaded.safeAntiKickMode);
+    bool ov = false, top = false;
+    int op = 90;
+    std::string err;
+    assert(M2BotLogic::LoadBotSettingsIni(Metin2::Utf8FromPath(setIni), loaded, ov, top, op, &err));
+    assert(!loaded.safeAntiKickMode);
+    assert(loaded.approachIntervalMs == 310u);
+    std::error_code ec;
+    std::filesystem::remove(setIni, ec);
+}
+
 } // namespace
 
 int main() {
@@ -3051,6 +3099,7 @@ int main() {
     TestAsciiTextHpEncoding();
     TestV210AuditFixes();
     TestV272RegressionFixes();
+    TestAntiKickSafeLimits();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -132,12 +133,18 @@ bool ReadString(const JsonValue& object, const char* key, std::string& destinati
     return true;
 }
 
-bool ParseValueType(const JsonValue& object, const char* key, ValueType& destination) {
+bool ParseValueType(const JsonValue& object, const char* key, ValueType& destination,
+                    bool allow_ascii) {
     std::string text;
     if (!ReadString(object, key, text)) return false;
-    if (text == "int32" || text == "Int32" || text == "INT32") destination = ValueType::Int32;
-    else if (text == "uint32" || text == "UInt32" || text == "UINT32") destination = ValueType::UInt32;
-    else if (text == "float32" || text == "Float32" || text == "FLOAT32" || text == "float") destination = ValueType::Float32;
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+
+    if (text == "int32") destination = ValueType::Int32;
+    else if (text == "uint32") destination = ValueType::UInt32;
+    else if (text == "float32" || text == "float") destination = ValueType::Float32;
+    else if (text == "ascii" && allow_ascii) destination = ValueType::Ascii;
     else return false;
     return true;
 }
@@ -147,6 +154,7 @@ const char* ValueTypeName(ValueType type) {
     case ValueType::Int32: return "int32";
     case ValueType::UInt32: return "uint32";
     case ValueType::Float32: return "float32";
+    case ValueType::Ascii: return "ascii";
     default: return "int32";
     }
 }
@@ -241,9 +249,9 @@ bool ParseCreature(const JsonValue& root, CreatureOffsets& creature, std::string
         !ReadBool(*value, "has_sp", creature.has_sp) ||
         !ReadBool(*value, "has_position", creature.has_position) ||
         !ReadBool(*value, "has_name", creature.has_name) ||
-        !ParseValueType(*value, "hp_type", creature.hp_type) ||
-        !ParseValueType(*value, "sp_type", creature.sp_type) ||
-        !ParseValueType(*value, "position_type", creature.position_type)) {
+        !ParseValueType(*value, "hp_type", creature.hp_type, true) ||
+        !ParseValueType(*value, "sp_type", creature.sp_type, true) ||
+        !ParseValueType(*value, "position_type", creature.position_type, false)) {
         error = "'creature' alanlarindan biri gecersiz";
         return false;
     }

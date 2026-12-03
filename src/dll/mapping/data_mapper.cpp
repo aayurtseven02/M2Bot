@@ -7,8 +7,12 @@
 #include <limits>
 #include <string>
 
+#include "ascii_value_parser.h"
+
 namespace gmb {
 namespace {
+
+constexpr std::size_t kAsciiReadCapacity = 32;
 
 bool FieldAddress(std::uintptr_t base, std::uint32_t offset, std::size_t size,
                   std::uintptr_t& address) {
@@ -65,6 +69,11 @@ bool DataMapper::ReadInt32Value(MemoryReader& reader, std::uintptr_t address,
         output = static_cast<std::int32_t>(value);
         return true;
     }
+    case ValueType::Ascii: {
+        std::int32_t maximum = 0;
+        std::string error;
+        return ReadAsciiValue(reader, address, output, maximum, error);
+    }
     default:
         return false;
     }
@@ -96,6 +105,60 @@ bool DataMapper::ReadFloatValue(MemoryReader& reader, std::uintptr_t address,
     }
 }
 
+bool DataMapper::ReadAsciiValue(MemoryReader& reader, std::uintptr_t address,
+                                std::int32_t& current, std::int32_t& maximum,
+                                std::string& error) {
+    if (address == 0) {
+        error = "ASCII deger adresi sifir";
+        return false;
+    }
+
+    char buffer[kAsciiReadCapacity] = {};
+    std::size_t length = 0;
+    bool terminated = false;
+
+    // Her bayt MemoryReader tarafindan ayri ayri VirtualQueryEx ve tam-boyut
+    // ReadProcessMemory dogrulamasindan gecer. Boylece okunamayan bir sayfaya
+    // veya 32 bayt sinirinin disina asla tasma yapilmaz.
+    for (; length < kAsciiReadCapacity; ++length) {
+        std::uintptr_t cursor = 0;
+        if (!MemoryReader::AddOffset(address, static_cast<std::uint32_t>(length), cursor)) {
+            error = "ASCII deger adresi x86 sinirini asti";
+            return false;
+        }
+
+        unsigned char byte = 0;
+        if (!reader.Read(cursor, byte)) {
+            error = "ASCII deger bellekten okunamadi";
+            return false;
+        }
+        if (byte == 0) {
+            terminated = true;
+            break;
+        }
+        if (byte < 0x20 || byte > 0x7E) {
+            error = "ASCII deger gecersiz/okunamayan karakter iceriyor";
+            return false;
+        }
+        buffer[length] = static_cast<char>(byte);
+    }
+
+    if (!terminated) {
+        error = "ASCII deger 32 bayt icinde NUL ile sonlanmiyor";
+        return false;
+    }
+
+    AsciiValue parsed{};
+    if (!ParseAsciiValue(buffer, length, parsed)) {
+        error = "ASCII deger sayiya cevrilemedi";
+        return false;
+    }
+
+    current = parsed.value;
+    maximum = parsed.maximum;
+    return true;
+}
+
 bool DataMapper::ReadCreature(MemoryReader& reader, const CreatureOffsets& offsets,
                               std::uintptr_t final_address, RawCreature& output,
                               std::string& error) const {
@@ -106,24 +169,48 @@ bool DataMapper::ReadCreature(MemoryReader& reader, const CreatureOffsets& offse
     }
 
     std::uintptr_t address = 0;
-    if (!FieldAddress(final_address, offsets.hp, sizeof(std::int32_t), address) ||
-        !ReadInt32Value(reader, address, offsets.hp_type, output.hp)) {
-        error = "HP alani okunamadi";
-        return false;
-    }
-    if (!FieldAddress(final_address, offsets.max_hp, sizeof(std::int32_t), address) ||
-        !ReadInt32Value(reader, address, offsets.hp_type, output.max_hp)) {
-        error = "MaxHP alani okunamadi";
-        return false;
+    if (offsets.hp_type == ValueType::Ascii) {
+        // ASCII kipinde max_hp ayni metindeki '/' sonrasindan gelir;
+        // CreatureOffsets::max_hp bu kipte kullanilmaz.
+        if (!FieldAddress(final_address, offsets.hp, 1, address)) {
+            error = "ASCII HP adresi gecersiz";
+            return false;
+        }
+        if (!ReadAsciiValue(reader, address, output.hp, output.max_hp, error)) {
+            return false;
+        }
+    } else {
+        if (!FieldAddress(final_address, offsets.hp, sizeof(std::int32_t), address) ||
+            !ReadInt32Value(reader, address, offsets.hp_type, output.hp)) {
+            error = "HP alani okunamadi";
+            return false;
+        }
+        if (!FieldAddress(final_address, offsets.max_hp, sizeof(std::int32_t), address) ||
+            !ReadInt32Value(reader, address, offsets.hp_type, output.max_hp)) {
+            error = "MaxHP alani okunamadi";
+            return false;
+        }
     }
 
     if (offsets.has_sp != 0) {
-        if (!FieldAddress(final_address, offsets.sp, sizeof(std::int32_t), address) ||
-            !ReadInt32Value(reader, address, offsets.sp_type, output.sp) ||
-            !FieldAddress(final_address, offsets.max_sp, sizeof(std::int32_t), address) ||
-            !ReadInt32Value(reader, address, offsets.sp_type, output.max_sp)) {
-            error = "SP alanlari okunamadi";
-            return false;
+        if (offsets.sp_type == ValueType::Ascii) {
+            // ASCII kipinde max_sp ayni metindeki '/' sonrasindan gelir;
+            // CreatureOffsets::max_sp bu kipte kullanilmaz.
+            if (!FieldAddress(final_address, offsets.sp, 1, address)) {
+                error = "ASCII SP adresi gecersiz";
+                return false;
+            }
+            if (!ReadAsciiValue(reader, address, output.sp, output.max_sp, error)) {
+                return false;
+            }
+        } else {
+            if (!FieldAddress(final_address, offsets.sp, sizeof(std::int32_t), address) ||
+                !ReadInt32Value(reader, address, offsets.sp_type, output.sp) ||
+                !FieldAddress(final_address, offsets.max_sp, sizeof(std::int32_t), address) ||
+                !ReadInt32Value(reader, address, offsets.sp_type, output.max_sp)) {
+                error = "SP alanlari okunamadi";
+                return false;
+            }
         }
     }
 

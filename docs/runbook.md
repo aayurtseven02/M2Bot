@@ -163,7 +163,10 @@ final = cursor
 }
 ```
 
-- `*_type`: `int32`, `uint32`, `float32`.
+- `*_type`: `int32`, `uint32`, `float32`. `hp_type` ve `sp_type` ayrıca `ascii` kabul eder; yazım büyük/küçük harf duyarsızdır (`ASCII`, `Ascii` vb.).
+- `ascii` kipinde `hp` veya `sp` ofseti NUL ile sonlanan bir metni gösterir. Okuma en fazla **32 bayt** ile sınırlıdır; her bayt okunabilirlik kontrolünden geçer, yalnızca yazdırılabilir ASCII (`0x20`–`0x7E`) kabul edilir. Metin 32 bayt içinde NUL ile bitmiyorsa, boşsa veya bozuk karakter içeriyorsa örnek başarısız olur.
+- Desteklenen ASCII biçimleri: `3337`, `3337/3337`, `3337 / 3337`, `878/878` ve boşlukla ayrılmış `3337 3337`. İlk sayı mevcut değer, `/` (veya boşluk) sonrasındaki ikinci sayı maksimum değerdir. Tek sayıda maksimum, validation'ı gereksiz yere düşürmemek için mevcut değere eşitlenir.
+- ASCII kipinde `max_hp` / `max_sp` ofsetleri okunmaz; maksimum değer aynı metinden alınır. `hp_type=ascii`, `sp_type=int32` gibi bağımsız seçimler yapılabilir.
 - `has_sp`, `has_position`, `has_name` olmayan alanları okumayı kapatır.
 - `name_capacity` 1–63 aralığındadır. Okuma sabit kapasiteyle yapılır ve hedef snapshot her zaman `\0` ile sonlandırılır.
 - Offsetler **final adrese görecelidir**, process mutlak adresi değildir.
@@ -186,6 +189,8 @@ final = cursor
 | `require_z` | Z sonluluğu ve sınırı zorunlu mu |
 
 Ayrıca runtime'daki `required_valid_samples`, geçerli bir örneğin kaç ardışık validasyondan sonra yayınlanacağını belirler.
+
+ASCII HP/SP için önerilen validation sınırları `min_max_hp=0`, `max_hp_limit=2000000000`, `min_max_sp=0`, `max_sp_limit=2000000000` şeklindedir. Oyun içi gösterge `hp > max_hp` gibi geçici/uyumsuz değerler üretebiliyorsa `allow_hp_above_max=true` kullanılabilir. SP'nin validation'a dâhil edilmesi gerekiyorsa `require_sp=true` yapılmalıdır; okuma hatası `has_sp=true` iken zaten örneği geçersiz kılar.
 
 ### 5.5 Retry/fallback
 
@@ -317,6 +322,8 @@ kontrol eder. Heartbeat 3 saniyeyi aşarsa panel uyarı verir.
 
 - JSON parse/serialize ve Unicode escape
 - Config yükleme/kaydetme round-trip
+- ASCII HP/SP parser: `3337/3337`, `3337 / 3337`, tek sayı, bozuk metin ve taşma reddi
+- ASCII HP/SP bellek okuması: 32 bayt sınırı, NUL ve okunabilirlik kontrolü
 - HP/SP/pozisyon/isim validasyonu
 - Exponential retry ve fallback geçişi
 - x86 pointer/DWORD boyutları
@@ -341,6 +348,7 @@ Linux/macOS üzerinde yalnızca platform bağımsız JSON/config/validasyon/retr
 | `Pointer hedef sayfasi okunabilir degil` | Ara pointer bozuk/sıfır | Zincir sırasını ve x86 pointer genişliğini kontrol edin |
 | `Bellek okumasi basarisiz` | Alan sayfa sınırını aşıyor/erişim kapandı | Creature offset/kapasitesini küçültün/düzeltin |
 | Validasyon `HP` hatası | Tip veya offset yanlış | `hp_type`, `max_hp`, `allow_dead` ayarlarını kontrol edin |
+| ASCII HP/SP okunamıyor | Metin NUL ile bitmiyor, 32 bayttan uzun veya sayı formatı bozuk | `3337/3337` / `3337 / 3337` biçimini ve ilgili `hp`/`sp` ofsetini doğrulayın |
 | Validasyon `Name` hatası | İsim offset/kapasitesi yanlış | `name`, `name_capacity`, `require_name` ayarlarını kontrol edin |
 | `IPC bekleniyor` | DLL yüklenmedi veya monitor durdu | DLL yolunu/PID'yi kontrol edin; hostu yeniden başlatın |
 | Heartbeat zaman aşımı | DLL thread durdu/process kapandı | Süreci ve logu inceleyin; `F4` veya yeniden enjeksiyon |

@@ -11,7 +11,8 @@ namespace gmb {
 enum class ValueType : std::uint32_t {
     Int32 = 0,
     UInt32 = 1,
-    Float32 = 2
+    Float32 = 2,
+    Ascii = 3
 };
 
 // Tum alanlar config/offsets_default.json icinden okunur. Buradaki degerler

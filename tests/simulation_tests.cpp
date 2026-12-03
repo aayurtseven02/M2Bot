@@ -12,6 +12,7 @@
 
 #include "../src/common/config.h"
 #include "../src/common/json.h"
+#include "../src/dll/mapping/ascii_value_parser.h"
 #include "../src/dll/validation/live_validator.h"
 #include "../src/dll/validation/retry_policy.h"
 
@@ -62,6 +63,46 @@ bool TestJson() {
     return true;
 }
 
+bool TestAsciiValueParser() {
+    gmb::AsciiValue parsed{};
+
+    CHECK(gmb::ParseAsciiValue("3337/3337", 9, parsed));
+    CHECK(parsed.value == 3337);
+    CHECK(parsed.maximum == 3337);
+    CHECK(parsed.has_maximum);
+
+    CHECK(gmb::ParseAsciiValue("3337 / 3337", 11, parsed));
+    CHECK(parsed.value == 3337);
+    CHECK(parsed.maximum == 3337);
+    CHECK(parsed.has_maximum);
+
+    CHECK(gmb::ParseAsciiValue("878/878", 7, parsed));
+    CHECK(parsed.value == 878);
+    CHECK(parsed.maximum == 878);
+
+    CHECK(gmb::ParseAsciiValue(" 640 640 ", 9, parsed));
+    CHECK(parsed.value == 640);
+    CHECK(parsed.maximum == 640);
+    CHECK(parsed.has_maximum);
+
+    CHECK(gmb::ParseAsciiValue("42", 2, parsed));
+    CHECK(parsed.value == 42);
+    CHECK(parsed.maximum == 42);
+    CHECK(!parsed.has_maximum);
+
+    CHECK(!gmb::ParseAsciiValue("", 0, parsed));
+    CHECK(!gmb::ParseAsciiValue("   ", 3, parsed));
+    CHECK(!gmb::ParseAsciiValue("abc", 3, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337/", 5, parsed));
+    CHECK(!gmb::ParseAsciiValue("/3337", 5, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337//3337", 10, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337/33x7", 9, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337,3337", 9, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337 3337 1", 11, parsed));
+    CHECK(!gmb::ParseAsciiValue("2147483648", 10, parsed));
+    return true;
+}
+
 bool TestConfig(const std::string& config_path) {
     gmb::BridgeConfig config{};
     std::string error;
@@ -70,6 +111,29 @@ bool TestConfig(const std::string& config_path) {
     CHECK(config.creature.name_capacity == 32);
     CHECK(config.validation.max_name_length == 32);
     CHECK(config.runtime.poll_interval_ms >= 10);
+    CHECK(config.primary.enabled == 1);
+    CHECK(config.primary.base_rva == 0x7772D4);
+    CHECK(config.primary.offsets.size() == 1);
+    CHECK(config.primary.offsets[0] == 0x730);
+    CHECK(config.fallback.enabled == 1);
+    CHECK(config.fallback.base_rva == 0x2DD34C);
+    CHECK(config.creature.hp_type == gmb::ValueType::Ascii);
+    CHECK(config.creature.sp_type == gmb::ValueType::Ascii);
+    CHECK(config.creature.has_name == 0);
+    CHECK(config.validation.min_max_hp == 0);
+    CHECK(config.validation.max_hp_limit == 2000000000);
+    CHECK(config.validation.allow_hp_above_max == 1);
+
+    gmb::CreatureSnapshot ascii_snapshot{};
+    ascii_snapshot.hp = 3337;
+    ascii_snapshot.max_hp = 3337;
+    ascii_snapshot.sp = 878;
+    ascii_snapshot.max_sp = 878;
+    ascii_snapshot.x = 1.0F;
+    ascii_snapshot.y = 2.0F;
+    ascii_snapshot.valid = 1;
+    gmb::LiveValidator validator;
+    CHECK(validator.Validate(ascii_snapshot, config.validation).valid);
 
     config.runtime.poll_interval_ms = 250;
     config.primary.enabled = 1;
@@ -83,15 +147,33 @@ bool TestConfig(const std::string& config_path) {
     CHECK(loaded.runtime.poll_interval_ms == 250);
     CHECK(loaded.primary.offsets.size() == 3);
     CHECK(loaded.primary.offsets[1] == 0x20);
+    CHECK(loaded.creature.hp_type == gmb::ValueType::Ascii);
+    CHECK(loaded.creature.sp_type == gmb::ValueType::Ascii);
 
     const std::filesystem::path validation_path =
         std::filesystem::path(config_path).parent_path() / "validation_rules.json";
     gmb::ValidationRules standalone_rules{};
     CHECK(gmb::LoadValidationRulesFromFile(validation_path.string(), standalone_rules, error));
     CHECK(standalone_rules.max_name_length == 32);
+    CHECK(standalone_rules.min_max_hp == 0);
+    CHECK(standalone_rules.max_hp_limit == 2000000000);
+
+    const std::filesystem::path case_path =
+        std::filesystem::temp_directory_path() / "gmb_ascii_type_case.json";
+    {
+        std::ofstream case_stream(case_path, std::ios::binary | std::ios::trunc);
+        case_stream << "{\"creature\":{\"hp_type\":\"ASCII\","
+                       "\"sp_type\":\"AsCiI\",\"position_type\":\"FLOAT32\"}}";
+    }
+    gmb::BridgeConfig case_config{};
+    CHECK(gmb::LoadConfigFromFile(case_path.string(), case_config, error));
+    CHECK(case_config.creature.hp_type == gmb::ValueType::Ascii);
+    CHECK(case_config.creature.sp_type == gmb::ValueType::Ascii);
+    CHECK(case_config.creature.position_type == gmb::ValueType::Float32);
 
     std::error_code ec;
     std::filesystem::remove(temporary, ec);
+    std::filesystem::remove(case_path, ec);
     return true;
 }
 
@@ -212,11 +294,59 @@ bool TestWindowsIntegration(const std::string& config_path) {
 
     gmb::BridgeConfig config{};
     CHECK(gmb::LoadConfigFromFile(config_path, config, error));
-    gmb::RawCreature raw{};
     gmb::DataMapper mapper;
-    CHECK(mapper.ReadCreature(reader, config.creature, address, raw, error));
+
+    // Int32 alan esleme yolu icin varsayilan sayisal yerlesimi kullan.
+    gmb::CreatureOffsets numeric_offsets{};
+    gmb::RawCreature raw{};
+    CHECK(mapper.ReadCreature(reader, numeric_offsets, address, raw, error));
     CHECK(raw.hp == 75 && raw.max_hp == 100);
     CHECK(raw.sp == 30 && raw.max_sp == 60);
+
+    struct SimulatedAsciiValues {
+        char hp[32];
+        char sp[32];
+    } ascii_values{};
+    std::snprintf(ascii_values.hp, sizeof(ascii_values.hp), "3337 / 3337");
+    std::snprintf(ascii_values.sp, sizeof(ascii_values.sp), "878/878");
+
+    gmb::CreatureOffsets ascii_offsets{};
+    ascii_offsets.hp = 0;
+    ascii_offsets.sp = 32;
+    ascii_offsets.hp_type = gmb::ValueType::Ascii;
+    ascii_offsets.sp_type = gmb::ValueType::Ascii;
+    ascii_offsets.has_sp = 1;
+    ascii_offsets.has_position = 0;
+    ascii_offsets.has_name = 0;
+
+    gmb::RawCreature ascii_raw{};
+    CHECK(mapper.ReadCreature(reader, ascii_offsets,
+                              reinterpret_cast<std::uintptr_t>(&ascii_values),
+                              ascii_raw, error));
+    CHECK(ascii_raw.hp == 3337 && ascii_raw.max_hp == 3337);
+    CHECK(ascii_raw.sp == 878 && ascii_raw.max_sp == 878);
+
+    std::snprintf(ascii_values.hp, sizeof(ascii_values.hp), "456");
+    CHECK(mapper.ReadCreature(reader, ascii_offsets,
+                              reinterpret_cast<std::uintptr_t>(&ascii_values),
+                              ascii_raw, error));
+    CHECK(ascii_raw.hp == 456 && ascii_raw.max_hp == 456);
+
+    std::snprintf(ascii_values.hp, sizeof(ascii_values.hp), "12/xx");
+    CHECK(!mapper.ReadCreature(reader, ascii_offsets,
+                               reinterpret_cast<std::uintptr_t>(&ascii_values),
+                               ascii_raw, error));
+
+    char no_terminator[32];
+    for (std::size_t i = 0; i < sizeof(no_terminator); ++i) no_terminator[i] = '1';
+    gmb::CreatureOffsets no_terminator_offsets{};
+    no_terminator_offsets.hp_type = gmb::ValueType::Ascii;
+    no_terminator_offsets.has_sp = 0;
+    no_terminator_offsets.has_position = 0;
+    no_terminator_offsets.has_name = 0;
+    CHECK(!mapper.ReadCreature(reader, no_terminator_offsets,
+                               reinterpret_cast<std::uintptr_t>(no_terminator),
+                               ascii_raw, error));
 
     gmb::AdapterLayer adapter;
     const gmb::CreatureSnapshot snapshot = adapter.Adapt(raw, 1, 1234);
@@ -328,6 +458,7 @@ int main(int argc, char** argv) {
     };
 
     run("JSON", &TestJson);
+    run("ASCII deger parser", &TestAsciiValueParser);
     run("Validasyon", &TestValidation);
     run("RetryPolicy", &TestRetryPolicy);
 

@@ -8,49 +8,49 @@
   },
   "primary_chain": {
     "name": "primary",
-    "enabled": false,
-    "base_rva": "0x00000000",
+    "enabled": true,
+    "base_rva": "0x7772D4",
     "offsets": [
-      "0x00000000"
+      "0x730"
     ]
   },
   "fallback_chain": {
     "name": "fallback",
-    "enabled": false,
-    "base_rva": "0x00000000",
+    "enabled": true,
+    "base_rva": "0x2DD34C",
     "offsets": [
       "0x00000000"
     ]
   },
   "creature": {
-    "hp": "0x00000000",
+    "hp": "0x55",
     "max_hp": "0x00000004",
-    "sp": "0x00000008",
+    "sp": "0x98",
     "max_sp": "0x0000000C",
-    "position_x": "0x00000010",
-    "position_y": "0x00000014",
+    "position_x": "0x5CC",
+    "position_y": "0x5D0",
     "position_z": "0x00000018",
     "name": "0x00000020",
     "name_capacity": 32,
-    "hp_type": "int32",
-    "sp_type": "int32",
+    "hp_type": "ascii",
+    "sp_type": "ascii",
     "position_type": "float32",
     "has_sp": true,
     "has_position": true,
-    "has_name": true
+    "has_name": false
   },
   "validation": {
-    "min_max_hp": 1,
-    "max_hp_limit": 100000000,
+    "min_max_hp": 0,
+    "max_hp_limit": 2000000000,
     "min_max_sp": 0,
-    "max_sp_limit": 100000000,
+    "max_sp_limit": 2000000000,
     "max_abs_coordinate": 1000000.0,
     "min_name_length": 1,
     "max_name_length": 32,
     "allow_dead": true,
-    "allow_hp_above_max": false,
+    "allow_hp_above_max": true,
     "require_sp": false,
-    "require_name": true,
+    "require_name": false,
     "require_z": false
   },
   "runtime": {

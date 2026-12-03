@@ -187,49 +187,49 @@ exit /b 0
   },
   "primary_chain": {
     "name": "primary",
-    "enabled": false,
-    "base_rva": "0x00000000",
+    "enabled": true,
+    "base_rva": "0x7772D4",
     "offsets": [
-      "0x00000000"
+      "0x730"
     ]
   },
   "fallback_chain": {
     "name": "fallback",
-    "enabled": false,
-    "base_rva": "0x00000000",
+    "enabled": true,
+    "base_rva": "0x2DD34C",
     "offsets": [
       "0x00000000"
     ]
   },
   "creature": {
-    "hp": "0x00000000",
+    "hp": "0x55",
     "max_hp": "0x00000004",
-    "sp": "0x00000008",
+    "sp": "0x98",
     "max_sp": "0x0000000C",
-    "position_x": "0x00000010",
-    "position_y": "0x00000014",
+    "position_x": "0x5CC",
+    "position_y": "0x5D0",
     "position_z": "0x00000018",
     "name": "0x00000020",
     "name_capacity": 32,
-    "hp_type": "int32",
-    "sp_type": "int32",
+    "hp_type": "ascii",
+    "sp_type": "ascii",
     "position_type": "float32",
     "has_sp": true,
     "has_position": true,
-    "has_name": true
+    "has_name": false
   },
   "validation": {
-    "min_max_hp": 1,
-    "max_hp_limit": 100000000,
+    "min_max_hp": 0,
+    "max_hp_limit": 2000000000,
     "min_max_sp": 0,
-    "max_sp_limit": 100000000,
+    "max_sp_limit": 2000000000,
     "max_abs_coordinate": 1000000.0,
     "min_name_length": 1,
     "max_name_length": 32,
     "allow_dead": true,
-    "allow_hp_above_max": false,
+    "allow_hp_above_max": true,
     "require_sp": false,
-    "require_name": true,
+    "require_name": false,
     "require_z": false
   },
   "runtime": {
@@ -244,6 +244,7 @@ exit /b 0
   },
   "log_path": "GameMemoryBridge.log"
 }
+
 ````
 
 
@@ -252,20 +253,21 @@ exit /b 0
 ````json
 {
   "validation": {
-    "min_max_hp": 1,
-    "max_hp_limit": 100000000,
+    "min_max_hp": 0,
+    "max_hp_limit": 2000000000,
     "min_max_sp": 0,
-    "max_sp_limit": 100000000,
+    "max_sp_limit": 2000000000,
     "max_abs_coordinate": 1000000.0,
     "min_name_length": 1,
     "max_name_length": 32,
     "allow_dead": true,
-    "allow_hp_above_max": false,
+    "allow_hp_above_max": true,
     "require_sp": false,
-    "require_name": true,
+    "require_name": false,
     "require_z": false
   }
 }
+
 ````
 
 
@@ -870,6 +872,7 @@ inline void CopyString(char (&destination)[N], const std::string& source) {
 
 #include <algorithm>
 #include <cerrno>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1000,12 +1003,18 @@ bool ReadString(const JsonValue& object, const char* key, std::string& destinati
     return true;
 }
 
-bool ParseValueType(const JsonValue& object, const char* key, ValueType& destination) {
+bool ParseValueType(const JsonValue& object, const char* key, ValueType& destination,
+                    bool allow_ascii) {
     std::string text;
     if (!ReadString(object, key, text)) return false;
-    if (text == "int32" || text == "Int32" || text == "INT32") destination = ValueType::Int32;
-    else if (text == "uint32" || text == "UInt32" || text == "UINT32") destination = ValueType::UInt32;
-    else if (text == "float32" || text == "Float32" || text == "FLOAT32" || text == "float") destination = ValueType::Float32;
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+
+    if (text == "int32") destination = ValueType::Int32;
+    else if (text == "uint32") destination = ValueType::UInt32;
+    else if (text == "float32" || text == "float") destination = ValueType::Float32;
+    else if (text == "ascii" && allow_ascii) destination = ValueType::Ascii;
     else return false;
     return true;
 }
@@ -1015,6 +1024,7 @@ const char* ValueTypeName(ValueType type) {
     case ValueType::Int32: return "int32";
     case ValueType::UInt32: return "uint32";
     case ValueType::Float32: return "float32";
+    case ValueType::Ascii: return "ascii";
     default: return "int32";
     }
 }
@@ -1109,9 +1119,9 @@ bool ParseCreature(const JsonValue& root, CreatureOffsets& creature, std::string
         !ReadBool(*value, "has_sp", creature.has_sp) ||
         !ReadBool(*value, "has_position", creature.has_position) ||
         !ReadBool(*value, "has_name", creature.has_name) ||
-        !ParseValueType(*value, "hp_type", creature.hp_type) ||
-        !ParseValueType(*value, "sp_type", creature.sp_type) ||
-        !ParseValueType(*value, "position_type", creature.position_type)) {
+        !ParseValueType(*value, "hp_type", creature.hp_type, true) ||
+        !ParseValueType(*value, "sp_type", creature.sp_type, true) ||
+        !ParseValueType(*value, "position_type", creature.position_type, false)) {
         error = "'creature' alanlarindan biri gecersiz";
         return false;
     }
@@ -3078,7 +3088,8 @@ namespace gmb {
 enum class ValueType : std::uint32_t {
     Int32 = 0,
     UInt32 = 1,
-    Float32 = 2
+    Float32 = 2,
+    Ascii = 3
 };
 
 // Tum alanlar config/offsets_default.json icinden okunur. Buradaki degerler
@@ -3122,6 +3133,123 @@ static_assert(std::is_trivially_copyable<RawCreature>::value, "RawCreature kopya
 ````
 
 
+## `src/dll/mapping/ascii_value_parser.h`
+
+````cpp
+#ifndef GMB_ASCII_VALUE_PARSER_H
+#define GMB_ASCII_VALUE_PARSER_H
+
+#include <cstddef>
+#include <cstdint>
+
+namespace gmb {
+
+// Tek bir ASCII sayi alaninin guvenli ayrisma sonucu.
+// "3337"        -> value=3337, maximum=3337, has_maximum=false
+// "3337/3337"   -> value=3337, maximum=3337, has_maximum=true
+// "3337 / 3337" -> value=3337, maximum=3337, has_maximum=true
+struct AsciiValue {
+    std::int32_t value = 0;
+    std::int32_t maximum = 0;
+    bool has_maximum = false;
+};
+
+namespace ascii_detail {
+
+inline bool IsDigit(char ch) {
+    return ch >= '0' && ch <= '9';
+}
+
+inline bool IsSpace(char ch) {
+    return ch == ' ' || ch == '\t';
+}
+
+inline void SkipSpaces(const char* text, std::size_t length, std::size_t& position) {
+    while (position < length && IsSpace(text[position])) {
+        ++position;
+    }
+}
+
+inline bool ParseNumber(const char* text, std::size_t length, std::size_t& position,
+                        std::int32_t& output) {
+    SkipSpaces(text, length, position);
+    if (position >= length || !IsDigit(text[position])) {
+        return false;
+    }
+
+    std::uint32_t value = 0;
+    while (position < length && IsDigit(text[position])) {
+        const std::uint32_t digit = static_cast<std::uint32_t>(text[position] - '0');
+        if (value > (2147483647u - digit) / 10u) {
+            return false;
+        }
+        value = value * 10u + digit;
+        ++position;
+    }
+    output = static_cast<std::int32_t>(value);
+    return true;
+}
+
+} // namespace ascii_detail
+
+// Uzunluk NUL terminatoru icermez. Yalnizca su bicimler kabul edilir:
+//   sayi
+//   sayi / sayi
+//   sayi sayi
+// Sayilarin onunde/arkasinda bosluk veya sekme bulunabilir. Baska her
+// karakter, tasma, bos metin ve eksik ikinci sayi gecersizdir.
+inline bool ParseAsciiValue(const char* text, std::size_t length, AsciiValue& output) {
+    output = AsciiValue{};
+    if (text == nullptr || length == 0) {
+        return false;
+    }
+
+    std::size_t position = 0;
+    std::int32_t current = 0;
+    if (!ascii_detail::ParseNumber(text, length, position, current)) {
+        return false;
+    }
+
+    output.value = current;
+    // Tek sayili metinlerde maksimum bilinmez. Current degerini guvenli bir
+    // alt sinir olarak kullanmak, validation'in bunu "hp > max_hp" diye
+    // elemesini onler; has_maximum false kalir.
+    output.maximum = current;
+
+    const std::size_t first_end = position;
+    ascii_detail::SkipSpaces(text, length, position);
+    if (position == length) {
+        return true;
+    }
+
+    if (text[position] == '/') {
+        ++position;
+    } else if (position == first_end) {
+        // Ilk sayidan sonra ayirici yok.
+        return false;
+    }
+    // Buraya yalnizca '/' veya en az bir bosluk ayiricisi ile gelinir.
+
+    std::int32_t maximum = 0;
+    if (!ascii_detail::ParseNumber(text, length, position, maximum)) {
+        return false;
+    }
+    ascii_detail::SkipSpaces(text, length, position);
+    if (position != length) {
+        return false;
+    }
+
+    output.maximum = maximum;
+    output.has_maximum = true;
+    return true;
+}
+
+} // namespace gmb
+
+#endif
+````
+
+
 ## `src/dll/mapping/data_mapper.h`
 
 ````cpp
@@ -3146,6 +3274,9 @@ public:
                                ValueType type, std::int32_t& output);
     static bool ReadFloatValue(MemoryReader& reader, std::uintptr_t address,
                                ValueType type, float& output);
+    static bool ReadAsciiValue(MemoryReader& reader, std::uintptr_t address,
+                               std::int32_t& current, std::int32_t& maximum,
+                               std::string& error);
 };
 
 } // namespace gmb
@@ -3166,8 +3297,12 @@ public:
 #include <limits>
 #include <string>
 
+#include "ascii_value_parser.h"
+
 namespace gmb {
 namespace {
+
+constexpr std::size_t kAsciiReadCapacity = 32;
 
 bool FieldAddress(std::uintptr_t base, std::uint32_t offset, std::size_t size,
                   std::uintptr_t& address) {
@@ -3224,6 +3359,11 @@ bool DataMapper::ReadInt32Value(MemoryReader& reader, std::uintptr_t address,
         output = static_cast<std::int32_t>(value);
         return true;
     }
+    case ValueType::Ascii: {
+        std::int32_t maximum = 0;
+        std::string error;
+        return ReadAsciiValue(reader, address, output, maximum, error);
+    }
     default:
         return false;
     }
@@ -3255,6 +3395,60 @@ bool DataMapper::ReadFloatValue(MemoryReader& reader, std::uintptr_t address,
     }
 }
 
+bool DataMapper::ReadAsciiValue(MemoryReader& reader, std::uintptr_t address,
+                                std::int32_t& current, std::int32_t& maximum,
+                                std::string& error) {
+    if (address == 0) {
+        error = "ASCII deger adresi sifir";
+        return false;
+    }
+
+    char buffer[kAsciiReadCapacity] = {};
+    std::size_t length = 0;
+    bool terminated = false;
+
+    // Her bayt MemoryReader tarafindan ayri ayri VirtualQueryEx ve tam-boyut
+    // ReadProcessMemory dogrulamasindan gecer. Boylece okunamayan bir sayfaya
+    // veya 32 bayt sinirinin disina asla tasma yapilmaz.
+    for (; length < kAsciiReadCapacity; ++length) {
+        std::uintptr_t cursor = 0;
+        if (!MemoryReader::AddOffset(address, static_cast<std::uint32_t>(length), cursor)) {
+            error = "ASCII deger adresi x86 sinirini asti";
+            return false;
+        }
+
+        unsigned char byte = 0;
+        if (!reader.Read(cursor, byte)) {
+            error = "ASCII deger bellekten okunamadi";
+            return false;
+        }
+        if (byte == 0) {
+            terminated = true;
+            break;
+        }
+        if (byte < 0x20 || byte > 0x7E) {
+            error = "ASCII deger gecersiz/okunamayan karakter iceriyor";
+            return false;
+        }
+        buffer[length] = static_cast<char>(byte);
+    }
+
+    if (!terminated) {
+        error = "ASCII deger 32 bayt icinde NUL ile sonlanmiyor";
+        return false;
+    }
+
+    AsciiValue parsed{};
+    if (!ParseAsciiValue(buffer, length, parsed)) {
+        error = "ASCII deger sayiya cevrilemedi";
+        return false;
+    }
+
+    current = parsed.value;
+    maximum = parsed.maximum;
+    return true;
+}
+
 bool DataMapper::ReadCreature(MemoryReader& reader, const CreatureOffsets& offsets,
                               std::uintptr_t final_address, RawCreature& output,
                               std::string& error) const {
@@ -3265,24 +3459,48 @@ bool DataMapper::ReadCreature(MemoryReader& reader, const CreatureOffsets& offse
     }
 
     std::uintptr_t address = 0;
-    if (!FieldAddress(final_address, offsets.hp, sizeof(std::int32_t), address) ||
-        !ReadInt32Value(reader, address, offsets.hp_type, output.hp)) {
-        error = "HP alani okunamadi";
-        return false;
-    }
-    if (!FieldAddress(final_address, offsets.max_hp, sizeof(std::int32_t), address) ||
-        !ReadInt32Value(reader, address, offsets.hp_type, output.max_hp)) {
-        error = "MaxHP alani okunamadi";
-        return false;
+    if (offsets.hp_type == ValueType::Ascii) {
+        // ASCII kipinde max_hp ayni metindeki '/' sonrasindan gelir;
+        // CreatureOffsets::max_hp bu kipte kullanilmaz.
+        if (!FieldAddress(final_address, offsets.hp, 1, address)) {
+            error = "ASCII HP adresi gecersiz";
+            return false;
+        }
+        if (!ReadAsciiValue(reader, address, output.hp, output.max_hp, error)) {
+            return false;
+        }
+    } else {
+        if (!FieldAddress(final_address, offsets.hp, sizeof(std::int32_t), address) ||
+            !ReadInt32Value(reader, address, offsets.hp_type, output.hp)) {
+            error = "HP alani okunamadi";
+            return false;
+        }
+        if (!FieldAddress(final_address, offsets.max_hp, sizeof(std::int32_t), address) ||
+            !ReadInt32Value(reader, address, offsets.hp_type, output.max_hp)) {
+            error = "MaxHP alani okunamadi";
+            return false;
+        }
     }
 
     if (offsets.has_sp != 0) {
-        if (!FieldAddress(final_address, offsets.sp, sizeof(std::int32_t), address) ||
-            !ReadInt32Value(reader, address, offsets.sp_type, output.sp) ||
-            !FieldAddress(final_address, offsets.max_sp, sizeof(std::int32_t), address) ||
-            !ReadInt32Value(reader, address, offsets.sp_type, output.max_sp)) {
-            error = "SP alanlari okunamadi";
-            return false;
+        if (offsets.sp_type == ValueType::Ascii) {
+            // ASCII kipinde max_sp ayni metindeki '/' sonrasindan gelir;
+            // CreatureOffsets::max_sp bu kipte kullanilmaz.
+            if (!FieldAddress(final_address, offsets.sp, 1, address)) {
+                error = "ASCII SP adresi gecersiz";
+                return false;
+            }
+            if (!ReadAsciiValue(reader, address, output.sp, output.max_sp, error)) {
+                return false;
+            }
+        } else {
+            if (!FieldAddress(final_address, offsets.sp, sizeof(std::int32_t), address) ||
+                !ReadInt32Value(reader, address, offsets.sp_type, output.sp) ||
+                !FieldAddress(final_address, offsets.max_sp, sizeof(std::int32_t), address) ||
+                !ReadInt32Value(reader, address, offsets.sp_type, output.max_sp)) {
+                error = "SP alanlari okunamadi";
+                return false;
+            }
         }
     }
 
@@ -5645,6 +5863,7 @@ void HealthMonitor::Run() {
 
 #include "../src/common/config.h"
 #include "../src/common/json.h"
+#include "../src/dll/mapping/ascii_value_parser.h"
 #include "../src/dll/validation/live_validator.h"
 #include "../src/dll/validation/retry_policy.h"
 
@@ -5695,6 +5914,46 @@ bool TestJson() {
     return true;
 }
 
+bool TestAsciiValueParser() {
+    gmb::AsciiValue parsed{};
+
+    CHECK(gmb::ParseAsciiValue("3337/3337", 9, parsed));
+    CHECK(parsed.value == 3337);
+    CHECK(parsed.maximum == 3337);
+    CHECK(parsed.has_maximum);
+
+    CHECK(gmb::ParseAsciiValue("3337 / 3337", 11, parsed));
+    CHECK(parsed.value == 3337);
+    CHECK(parsed.maximum == 3337);
+    CHECK(parsed.has_maximum);
+
+    CHECK(gmb::ParseAsciiValue("878/878", 7, parsed));
+    CHECK(parsed.value == 878);
+    CHECK(parsed.maximum == 878);
+
+    CHECK(gmb::ParseAsciiValue(" 640 640 ", 9, parsed));
+    CHECK(parsed.value == 640);
+    CHECK(parsed.maximum == 640);
+    CHECK(parsed.has_maximum);
+
+    CHECK(gmb::ParseAsciiValue("42", 2, parsed));
+    CHECK(parsed.value == 42);
+    CHECK(parsed.maximum == 42);
+    CHECK(!parsed.has_maximum);
+
+    CHECK(!gmb::ParseAsciiValue("", 0, parsed));
+    CHECK(!gmb::ParseAsciiValue("   ", 3, parsed));
+    CHECK(!gmb::ParseAsciiValue("abc", 3, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337/", 5, parsed));
+    CHECK(!gmb::ParseAsciiValue("/3337", 5, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337//3337", 10, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337/33x7", 9, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337,3337", 9, parsed));
+    CHECK(!gmb::ParseAsciiValue("3337 3337 1", 11, parsed));
+    CHECK(!gmb::ParseAsciiValue("2147483648", 10, parsed));
+    return true;
+}
+
 bool TestConfig(const std::string& config_path) {
     gmb::BridgeConfig config{};
     std::string error;
@@ -5703,6 +5962,29 @@ bool TestConfig(const std::string& config_path) {
     CHECK(config.creature.name_capacity == 32);
     CHECK(config.validation.max_name_length == 32);
     CHECK(config.runtime.poll_interval_ms >= 10);
+    CHECK(config.primary.enabled == 1);
+    CHECK(config.primary.base_rva == 0x7772D4);
+    CHECK(config.primary.offsets.size() == 1);
+    CHECK(config.primary.offsets[0] == 0x730);
+    CHECK(config.fallback.enabled == 1);
+    CHECK(config.fallback.base_rva == 0x2DD34C);
+    CHECK(config.creature.hp_type == gmb::ValueType::Ascii);
+    CHECK(config.creature.sp_type == gmb::ValueType::Ascii);
+    CHECK(config.creature.has_name == 0);
+    CHECK(config.validation.min_max_hp == 0);
+    CHECK(config.validation.max_hp_limit == 2000000000);
+    CHECK(config.validation.allow_hp_above_max == 1);
+
+    gmb::CreatureSnapshot ascii_snapshot{};
+    ascii_snapshot.hp = 3337;
+    ascii_snapshot.max_hp = 3337;
+    ascii_snapshot.sp = 878;
+    ascii_snapshot.max_sp = 878;
+    ascii_snapshot.x = 1.0F;
+    ascii_snapshot.y = 2.0F;
+    ascii_snapshot.valid = 1;
+    gmb::LiveValidator validator;
+    CHECK(validator.Validate(ascii_snapshot, config.validation).valid);
 
     config.runtime.poll_interval_ms = 250;
     config.primary.enabled = 1;
@@ -5716,15 +5998,33 @@ bool TestConfig(const std::string& config_path) {
     CHECK(loaded.runtime.poll_interval_ms == 250);
     CHECK(loaded.primary.offsets.size() == 3);
     CHECK(loaded.primary.offsets[1] == 0x20);
+    CHECK(loaded.creature.hp_type == gmb::ValueType::Ascii);
+    CHECK(loaded.creature.sp_type == gmb::ValueType::Ascii);
 
     const std::filesystem::path validation_path =
         std::filesystem::path(config_path).parent_path() / "validation_rules.json";
     gmb::ValidationRules standalone_rules{};
     CHECK(gmb::LoadValidationRulesFromFile(validation_path.string(), standalone_rules, error));
     CHECK(standalone_rules.max_name_length == 32);
+    CHECK(standalone_rules.min_max_hp == 0);
+    CHECK(standalone_rules.max_hp_limit == 2000000000);
+
+    const std::filesystem::path case_path =
+        std::filesystem::temp_directory_path() / "gmb_ascii_type_case.json";
+    {
+        std::ofstream case_stream(case_path, std::ios::binary | std::ios::trunc);
+        case_stream << "{\"creature\":{\"hp_type\":\"ASCII\","
+                       "\"sp_type\":\"AsCiI\",\"position_type\":\"FLOAT32\"}}";
+    }
+    gmb::BridgeConfig case_config{};
+    CHECK(gmb::LoadConfigFromFile(case_path.string(), case_config, error));
+    CHECK(case_config.creature.hp_type == gmb::ValueType::Ascii);
+    CHECK(case_config.creature.sp_type == gmb::ValueType::Ascii);
+    CHECK(case_config.creature.position_type == gmb::ValueType::Float32);
 
     std::error_code ec;
     std::filesystem::remove(temporary, ec);
+    std::filesystem::remove(case_path, ec);
     return true;
 }
 
@@ -5845,11 +6145,59 @@ bool TestWindowsIntegration(const std::string& config_path) {
 
     gmb::BridgeConfig config{};
     CHECK(gmb::LoadConfigFromFile(config_path, config, error));
-    gmb::RawCreature raw{};
     gmb::DataMapper mapper;
-    CHECK(mapper.ReadCreature(reader, config.creature, address, raw, error));
+
+    // Int32 alan esleme yolu icin varsayilan sayisal yerlesimi kullan.
+    gmb::CreatureOffsets numeric_offsets{};
+    gmb::RawCreature raw{};
+    CHECK(mapper.ReadCreature(reader, numeric_offsets, address, raw, error));
     CHECK(raw.hp == 75 && raw.max_hp == 100);
     CHECK(raw.sp == 30 && raw.max_sp == 60);
+
+    struct SimulatedAsciiValues {
+        char hp[32];
+        char sp[32];
+    } ascii_values{};
+    std::snprintf(ascii_values.hp, sizeof(ascii_values.hp), "3337 / 3337");
+    std::snprintf(ascii_values.sp, sizeof(ascii_values.sp), "878/878");
+
+    gmb::CreatureOffsets ascii_offsets{};
+    ascii_offsets.hp = 0;
+    ascii_offsets.sp = 32;
+    ascii_offsets.hp_type = gmb::ValueType::Ascii;
+    ascii_offsets.sp_type = gmb::ValueType::Ascii;
+    ascii_offsets.has_sp = 1;
+    ascii_offsets.has_position = 0;
+    ascii_offsets.has_name = 0;
+
+    gmb::RawCreature ascii_raw{};
+    CHECK(mapper.ReadCreature(reader, ascii_offsets,
+                              reinterpret_cast<std::uintptr_t>(&ascii_values),
+                              ascii_raw, error));
+    CHECK(ascii_raw.hp == 3337 && ascii_raw.max_hp == 3337);
+    CHECK(ascii_raw.sp == 878 && ascii_raw.max_sp == 878);
+
+    std::snprintf(ascii_values.hp, sizeof(ascii_values.hp), "456");
+    CHECK(mapper.ReadCreature(reader, ascii_offsets,
+                              reinterpret_cast<std::uintptr_t>(&ascii_values),
+                              ascii_raw, error));
+    CHECK(ascii_raw.hp == 456 && ascii_raw.max_hp == 456);
+
+    std::snprintf(ascii_values.hp, sizeof(ascii_values.hp), "12/xx");
+    CHECK(!mapper.ReadCreature(reader, ascii_offsets,
+                               reinterpret_cast<std::uintptr_t>(&ascii_values),
+                               ascii_raw, error));
+
+    char no_terminator[32];
+    for (std::size_t i = 0; i < sizeof(no_terminator); ++i) no_terminator[i] = '1';
+    gmb::CreatureOffsets no_terminator_offsets{};
+    no_terminator_offsets.hp_type = gmb::ValueType::Ascii;
+    no_terminator_offsets.has_sp = 0;
+    no_terminator_offsets.has_position = 0;
+    no_terminator_offsets.has_name = 0;
+    CHECK(!mapper.ReadCreature(reader, no_terminator_offsets,
+                               reinterpret_cast<std::uintptr_t>(no_terminator),
+                               ascii_raw, error));
 
     gmb::AdapterLayer adapter;
     const gmb::CreatureSnapshot snapshot = adapter.Adapt(raw, 1, 1234);
@@ -5961,6 +6309,7 @@ int main(int argc, char** argv) {
     };
 
     run("JSON", &TestJson);
+    run("ASCII deger parser", &TestAsciiValueParser);
     run("Validasyon", &TestValidation);
     run("RetryPolicy", &TestRetryPolicy);
 
@@ -6161,7 +6510,10 @@ final = cursor
 }
 ```
 
-- `*_type`: `int32`, `uint32`, `float32`.
+- `*_type`: `int32`, `uint32`, `float32`. `hp_type` ve `sp_type` ayrıca `ascii` kabul eder; yazım büyük/küçük harf duyarsızdır (`ASCII`, `Ascii` vb.).
+- `ascii` kipinde `hp` veya `sp` ofseti NUL ile sonlanan bir metni gösterir. Okuma en fazla **32 bayt** ile sınırlıdır; her bayt okunabilirlik kontrolünden geçer, yalnızca yazdırılabilir ASCII (`0x20`–`0x7E`) kabul edilir. Metin 32 bayt içinde NUL ile bitmiyorsa, boşsa veya bozuk karakter içeriyorsa örnek başarısız olur.
+- Desteklenen ASCII biçimleri: `3337`, `3337/3337`, `3337 / 3337`, `878/878` ve boşlukla ayrılmış `3337 3337`. İlk sayı mevcut değer, `/` (veya boşluk) sonrasındaki ikinci sayı maksimum değerdir. Tek sayıda maksimum, validation'ı gereksiz yere düşürmemek için mevcut değere eşitlenir.
+- ASCII kipinde `max_hp` / `max_sp` ofsetleri okunmaz; maksimum değer aynı metinden alınır. `hp_type=ascii`, `sp_type=int32` gibi bağımsız seçimler yapılabilir.
 - `has_sp`, `has_position`, `has_name` olmayan alanları okumayı kapatır.
 - `name_capacity` 1–63 aralığındadır. Okuma sabit kapasiteyle yapılır ve hedef snapshot her zaman `\0` ile sonlandırılır.
 - Offsetler **final adrese görecelidir**, process mutlak adresi değildir.
@@ -6184,6 +6536,8 @@ final = cursor
 | `require_z` | Z sonluluğu ve sınırı zorunlu mu |
 
 Ayrıca runtime'daki `required_valid_samples`, geçerli bir örneğin kaç ardışık validasyondan sonra yayınlanacağını belirler.
+
+ASCII HP/SP için önerilen validation sınırları `min_max_hp=0`, `max_hp_limit=2000000000`, `min_max_sp=0`, `max_sp_limit=2000000000` şeklindedir. Oyun içi gösterge `hp > max_hp` gibi geçici/uyumsuz değerler üretebiliyorsa `allow_hp_above_max=true` kullanılabilir. SP'nin validation'a dâhil edilmesi gerekiyorsa `require_sp=true` yapılmalıdır; okuma hatası `has_sp=true` iken zaten örneği geçersiz kılar.
 
 ### 5.5 Retry/fallback
 
@@ -6315,6 +6669,8 @@ kontrol eder. Heartbeat 3 saniyeyi aşarsa panel uyarı verir.
 
 - JSON parse/serialize ve Unicode escape
 - Config yükleme/kaydetme round-trip
+- ASCII HP/SP parser: `3337/3337`, `3337 / 3337`, tek sayı, bozuk metin ve taşma reddi
+- ASCII HP/SP bellek okuması: 32 bayt sınırı, NUL ve okunabilirlik kontrolü
 - HP/SP/pozisyon/isim validasyonu
 - Exponential retry ve fallback geçişi
 - x86 pointer/DWORD boyutları
@@ -6339,6 +6695,7 @@ Linux/macOS üzerinde yalnızca platform bağımsız JSON/config/validasyon/retr
 | `Pointer hedef sayfasi okunabilir degil` | Ara pointer bozuk/sıfır | Zincir sırasını ve x86 pointer genişliğini kontrol edin |
 | `Bellek okumasi basarisiz` | Alan sayfa sınırını aşıyor/erişim kapandı | Creature offset/kapasitesini küçültün/düzeltin |
 | Validasyon `HP` hatası | Tip veya offset yanlış | `hp_type`, `max_hp`, `allow_dead` ayarlarını kontrol edin |
+| ASCII HP/SP okunamıyor | Metin NUL ile bitmiyor, 32 bayttan uzun veya sayı formatı bozuk | `3337/3337` / `3337 / 3337` biçimini ve ilgili `hp`/`sp` ofsetini doğrulayın |
 | Validasyon `Name` hatası | İsim offset/kapasitesi yanlış | `name`, `name_capacity`, `require_name` ayarlarını kontrol edin |
 | `IPC bekleniyor` | DLL yüklenmedi veya monitor durdu | DLL yolunu/PID'yi kontrol edin; hostu yeniden başlatın |
 | Heartbeat zaman aşımı | DLL thread durdu/process kapandı | Süreci ve logu inceleyin; `F4` veya yeniden enjeksiyon |

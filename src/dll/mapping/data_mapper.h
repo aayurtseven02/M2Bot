@@ -19,6 +19,9 @@ public:
                                ValueType type, std::int32_t& output);
     static bool ReadFloatValue(MemoryReader& reader, std::uintptr_t address,
                                ValueType type, float& output);
+    static bool ReadAsciiValue(MemoryReader& reader, std::uintptr_t address,
+                               std::int32_t& current, std::int32_t& maximum,
+                               std::string& error);
 };
 
 } // namespace gmb

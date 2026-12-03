@@ -48,6 +48,8 @@ public:
     void AdjustAttackSpeed(float delta);
     void ToggleMoveSpeedBoost();
     void AdjustMoveSpeed(float delta);
+    void ToggleWalkBoost();
+    void PollCustomHotkeys();
 
     void SetBaseDirectory(const std::string& baseDirUtf8);
     void SetD3D11Device(void* d3d11Device);
@@ -820,6 +822,8 @@ private:
     std::unordered_map<uint16_t, uint64_t> m_lastKeyReleaseMs;
     bool m_pickupAltToggle = false;
     bool m_capturingPickupKey = false;
+    bool m_capturingWalkBoostKey = false;
+    bool m_wasWalkBoostKeyDown = false;
     std::vector<uint8_t> m_entityPtrBuffer;
     std::vector<uint8_t> m_entitySliceBuffer;
     std::vector<uint64_t> m_candidatePtrs;

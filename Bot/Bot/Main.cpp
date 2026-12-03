@@ -667,6 +667,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
         wasNumDivDown = numDivDown;
 
+        bot.PollCustomHotkeys();
+
         // Coklu istemci taramasi (1 saniyede bir)
         const std::wstring targetExeW = MemoryManager::Utf8ToWide(bot.GetOffsets().processName);
         if (nowTick - lastProcessScanTick >= 1000) {

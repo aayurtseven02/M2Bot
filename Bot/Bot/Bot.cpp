@@ -2309,36 +2309,59 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
 
     // Oto Balik Tutma (HP ofsetinden bagimsiz calisir; DWM takilmasini onlemek icin 75 ms aralikli ornekleme)
     if (m_fish.enabled && m_gameHwnd != nullptr && IsWindow(m_gameHwnd)) {
-        auto sampleFishLuma = [&]() -> int {
-            if (!IsWindowVisible(m_gameHwnd)) {
-                return 0;
+        auto sampleFishRegion = [&](int& outMaxLuma, int& outBrightCount) -> bool {
+            outMaxLuma = 0;
+            outBrightCount = 0;
+            if (!IsWindowVisible(m_gameHwnd) || IsIconic(m_gameHwnd)) {
+                return false;
             }
             int cx = m_fish.detectX;
             int cy = m_fish.detectY;
             if (cx == 0 && cy == 0) {
-                RECT rc{};
-                if (GetWindowRect(m_gameHwnd, &rc)) {
-                    cx = (rc.left + rc.right) / 2;
-                    cy = rc.top + static_cast<int>((rc.bottom - rc.top) * 0.36f);
+                RECT cr{};
+                POINT tl{ 0, 0 };
+                if (GetClientRect(m_gameHwnd, &cr) && ClientToScreen(m_gameHwnd, &tl)) {
+                    const int cw = cr.right - cr.left;
+                    const int ch = cr.bottom - cr.top;
+                    cx = tl.x + cw / 2;
+                    cy = tl.y + static_cast<int>(ch * 0.34f);
+                } else {
+                    RECT rc{};
+                    if (GetWindowRect(m_gameHwnd, &rc)) {
+                        cx = (rc.left + rc.right) / 2;
+                        cy = rc.top + static_cast<int>((rc.bottom - rc.top) * 0.36f);
+                    }
                 }
             }
             HDC hdc = GetDC(nullptr);
-            if (!hdc) return 0;
-            int maxLuma = 0;
-            for (int dy = -12; dy <= 12; dy += 6) {
-                for (int dx = -12; dx <= 12; dx += 6) {
+            if (!hdc) return false;
+            for (int dy = -18; dy <= 18; dy += 6) {
+                for (int dx = -18; dx <= 18; dx += 6) {
                     const COLORREF c = GetPixel(hdc, cx + dx, cy + dy);
                     if (c != CLR_INVALID) {
                         const int r = GetRValue(c);
                         const int g = GetGValue(c);
                         const int b = GetBValue(c);
                         const int luma = (r * 3 + g * 6 + b) / 10;
-                        if (luma > maxLuma) maxLuma = luma;
+                        if (luma > outMaxLuma) outMaxLuma = luma;
+                        if (luma >= m_fish.brightThreshold) ++outBrightCount;
                     }
                 }
             }
             ReleaseDC(nullptr, hdc);
-            return maxLuma;
+            return true;
+        };
+
+        auto resetFishCastState = [&]() {
+            m_fish.phase = 1;
+            m_fish.phaseStartedMs = nowMs;
+            m_fish.lastSampleMs = nowMs;
+            m_fish.lastMaxLuma = 0;
+            m_fish.baselineMaxLuma = 0;
+            m_fish.baselineBrightCount = 0;
+            m_fish.baselineSamples = 0;
+            m_fish.bubbleHits = 0;
+            m_fish.status = "Baloncuk bekleniyor...";
         };
 
         if (m_fish.phase == 0) {
@@ -2348,28 +2371,53 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
                 m_fish.status = "Yem takıldı — olta atılıyor...";
             }
         } else if (m_fish.phase == 4) {
-            if (nowMs - m_fish.phaseStartedMs >= 260ULL) {
+            const uint64_t castWait = (m_fish.catchCount == 0) ? 260ULL : static_cast<uint64_t>(std::max(250, m_fish.recastDelayMs));
+            if (nowMs - m_fish.phaseStartedMs >= castWait) {
                 if (PressKey(VK_SPACE, nowMs)) {
-                    m_fish.phase = 1;
-                    m_fish.phaseStartedMs = nowMs;
-                    m_fish.lastSampleMs = nowMs;
-                    m_fish.status = "Baloncuk bekleniyor...";
+                    resetFishCastState();
                 }
             }
         } else if (m_fish.phase == 1) {
-            if (nowMs - m_fish.phaseStartedMs >= 1500ULL) {
+            const uint64_t elapsed = nowMs - m_fish.phaseStartedMs;
+            if (elapsed >= 1200ULL && elapsed < 2000ULL) {
+                if (nowMs - m_fish.lastSampleMs >= 100ULL) {
+                    m_fish.lastSampleMs = nowMs;
+                    int luma = 0, bCnt = 0;
+                    if (sampleFishRegion(luma, bCnt)) {
+                        m_fish.lastMaxLuma = luma;
+                        if (luma > m_fish.baselineMaxLuma) m_fish.baselineMaxLuma = luma;
+                        if (bCnt > m_fish.baselineBrightCount) m_fish.baselineBrightCount = bCnt;
+                        ++m_fish.baselineSamples;
+                    }
+                }
+            } else if (elapsed >= 2000ULL) {
                 if (nowMs - m_fish.lastSampleMs >= 75ULL) {
                     m_fish.lastSampleMs = nowMs;
-                    m_fish.lastMaxLuma = sampleFishLuma();
+                    int luma = 0, bCnt = 0;
+                    if (sampleFishRegion(luma, bCnt)) {
+                        m_fish.lastMaxLuma = luma;
+                        const bool clusterSpike = M2BotLogic::IsFishBubbleDetected(
+                            elapsed,
+                            luma,
+                            bCnt,
+                            m_fish.brightThreshold,
+                            m_fish.baselineMaxLuma,
+                            m_fish.baselineBrightCount);
+                        if (clusterSpike) {
+                            ++m_fish.bubbleHits;
+                        } else {
+                            m_fish.bubbleHits = 0;
+                        }
+                    }
                 }
-                if (m_fish.lastMaxLuma >= m_fish.brightThreshold) {
+                if (m_fish.bubbleHits >= 2) {
                     m_fish.phase = 2;
                     m_fish.phaseStartedMs = nowMs;
-                    m_fish.status = "Baloncuk algılandı! Çekme gecikmesi bekleniyor...";
-                } else if (nowMs - m_fish.phaseStartedMs >= 22000ULL) {
+                    m_fish.status = "Baloncuk algılandı! Çekme bekleniyor...";
+                } else if (elapsed >= 22000ULL) {
                     m_fish.phase = 0;
                     m_fish.phaseStartedMs = nowMs;
-                    m_fish.status = "Zaman aşımı — olta tekrar atılıyor...";
+                    m_fish.status = "Zaman aşımı — yem takılıp olta tekrar atılıyor...";
                 }
             }
         } else if (m_fish.phase == 2) {
@@ -2378,13 +2426,17 @@ void GameAutomationEngine::Tick(MemoryManager& memory) {
                     ++m_fish.catchCount;
                     m_fish.phase = 3;
                     m_fish.phaseStartedMs = nowMs;
-                    m_fish.status = "Olta çekildi! Tekrar atış bekleniyor...";
+                    m_fish.status = "Olta çekildi! Hemen yem takılıyor...";
                 }
             }
         } else {
-            if (nowMs - m_fish.phaseStartedMs >= static_cast<uint64_t>(std::max(1000, m_fish.recastDelayMs))) {
-                m_fish.phase = 0;
-                m_fish.phaseStartedMs = nowMs;
+            // Cekme sonrasinda beklemeden hemen yem takip tekrar olta atma fazina gec
+            if (nowMs - m_fish.phaseStartedMs >= 350ULL) {
+                if (PressKey(GetOptionVk(kSlotKeyOptions, m_fish.baitKeyIndex), nowMs)) {
+                    m_fish.phase = 4;
+                    m_fish.phaseStartedMs = nowMs;
+                    m_fish.status = "Yem takıldı — olta tekrar atılıyor...";
+                }
             }
         }
     }
@@ -2768,26 +2820,40 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
             m_autoBind.status = msg;
             AddLog("[Otomatik Bağla] " + msg);
         };
-        if (nowMs >= m_autoBind.startedMs && (nowMs - m_autoBind.startedMs) > 240000ULL) {
+        if (nowMs >= m_autoBind.startedMs && (nowMs - m_autoBind.startedMs) > 360000ULL) {
             m_coordScan.autoWalkActive = false;
             m_coordScan.autoWalkStage = 0;
-            finishBind("Zaman aşımı (4 dk). Adımları Kolay Sihirbaz'dan elle deneyin.");
+            if (m_ptrScanner.scanning) ResetPointerScan();
+            if (m_elFinder.scanning) ResetEntityListScan();
+            finishBind("Zaman aşımı (6 dk). Adımları Kolay Sihirbaz'dan elle deneyin.");
             return;
         }
         if (m_autoBind.stage == 1) {
             const uint32_t maxHp = m_settings.autoBindMaxHp;
             const uint32_t maxSp = m_settings.autoBindMaxSp;
-            if (!AutoFindHpSpFromPlayerStatus(memory, maxHp, maxSp) || !m_offsets.HasHpOffsets()) {
-                finishBind("HP/SP bulunamadı: " + m_wizard.quickHpSpStatus);
+            bool hpFoundNow = m_offsets.HasHpOffsets();
+            if (!hpFoundNow) {
+                if (maxHp >= 50u && maxSp >= 20u) {
+                    hpFoundNow = AutoFindHpSpFromPlayerStatus(memory, maxHp, maxSp) && m_offsets.HasHpOffsets();
+                } else {
+                    hpFoundNow = AutoFindHpSpHeuristic(memory) && m_offsets.HasHpOffsets();
+                }
+            }
+            if (hpFoundNow) {
+                SaveOffsetsToFile(m_offsetsFilePath);
+                SaveClientProfile(memory);
+                m_wizard.quickHpSpHasPendingSave = false;
+                m_wizard.quickHpSpCollapsed = true;
+                AddLog("[Otomatik Bağla] HP/SP bağlandı. Konum aşamasına geçiliyor.");
+            } else {
+                AddLog("[Otomatik Bağla] HP/SP otomatik bulunamadı (şifreli olabilir); Konum & Canavar Listesi bağlanmaya devam ediyor.");
+            }
+            m_autoBind.stage = 2;
+            if (m_offsets.HasCoordOffsets() && GetPlayerCoordBase() != 0) {
+                m_autoBind.status = "(2/3) Konum zaten bağlı — Canavar Listesine geçiliyor...";
                 return;
             }
-            SaveOffsetsToFile(m_offsetsFilePath);
-            SaveClientProfile(memory);
-            m_wizard.quickHpSpHasPendingSave = false;
-            m_wizard.quickHpSpCollapsed = true;
-            m_autoBind.stage = 2;
             m_autoBind.status = "(2/3) Konum aranıyor — birkaç saniye içinde karakterle 2-3 adım yürüyün!";
-            AddLog("[Otomatik Bağla] HP/SP bağlandı. Konum taraması başlıyor.");
             StartAutonomousWalkDiscovery(memory);
             if (!m_coordScan.autoWalkActive) {
                 finishBind("Konum taraması başlatılamadı: " + m_coordScan.statusMessage);
@@ -2796,9 +2862,16 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
         }
         if (m_autoBind.stage == 2) {
             if (m_coordScan.autoWalkActive || m_coordScan.scanning || m_ptrScanner.scanning) {
-                m_autoBind.status = "(2/3) Konum: " + (m_wizard.diagStageSummary.empty()
-                    ? std::string("taranıyor...") : m_wizard.diagStageSummary);
-                // Otonom hat da EntityList taramasini kendi baslatabilir; bunu bu asamada biz yonetiyoruz
+                if (m_coordScan.scanning && m_coordScan.totalBytes > 0) {
+                    const int pct = static_cast<int>(std::min<uint64_t>(100ULL, (m_coordScan.bytesScanned * 100ULL) / m_coordScan.totalBytes));
+                    m_autoBind.status = "(2/3) Konum X/Y taranıyor (" + std::to_string(pct) + "%)...";
+                } else if (m_ptrScanner.scanning && m_ptrScanner.totalBytes > 0) {
+                    const int pct = static_cast<int>(std::min<uint64_t>(100ULL, (m_ptrScanner.bytesScanned * 100ULL) / m_ptrScanner.totalBytes));
+                    m_autoBind.status = "(2/3) Konum Pointer (" + m_ptrScanner.statusMessage + " " + std::to_string(pct) + "%)";
+                } else {
+                    m_autoBind.status = "(2/3) Konum: " + (m_wizard.diagStageSummary.empty()
+                        ? std::string("taranıyor...") : m_wizard.diagStageSummary);
+                }
                 return;
             }
             if (!m_offsets.HasCoordOffsets() || GetPlayerCoordBase() == 0) {
@@ -2824,6 +2897,10 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
         }
         if (m_autoBind.stage == 3) {
             if (m_elFinder.scanning) {
+                if (m_elFinder.totalScanBytes > 0) {
+                    const int pct = static_cast<int>(std::min<uint64_t>(100ULL, (m_elFinder.bytesScanned * 100ULL) / m_elFinder.totalScanBytes));
+                    m_autoBind.status = "(3/3) Canavar listesi taranıyor (" + std::to_string(pct) + "%)...";
+                }
                 return;
             }
             if (m_offsets.entityListBase != 0 && !m_elFinder.results.empty()) {
@@ -2831,7 +2908,9 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
                 SaveClientProfile(memory);
                 m_wizard.step3XyConfirmed = true;
                 m_wizard.wizardStage = 4;
-                finishBind("TAMAM: HP/SP, Konum ve Canavar Listesi bağlandı ve kaydedildi.");
+                finishBind(m_offsets.HasHpOffsets()
+                               ? "TAMAM: HP/SP, Konum ve Canavar Listesi bağlandı ve kaydedildi."
+                               : "TAMAM: Konum ve Canavar Listesi bağlandı! (HP/SP şifreli ise Sihirbaz Adım 1 kullanın.)");
             } else {
                 finishBind("Canavar listesi bulunamadı (etrafınızda canavar olmalı): " + m_elFinder.statusMessage);
             }
@@ -2907,8 +2986,18 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
                 m_wizard.diagStageSummary = m_coordScan.statusMessage;
                 return;
             }
+            std::sort(m_coordScan.candidates.begin(), m_coordScan.candidates.end(),
+                      [](const M2BotLogic::CoordPairCandidate& a, const M2BotLogic::CoordPairCandidate& b) {
+                          if (a.pairGap != b.pairGap) return a.pairGap < b.pairGap;
+                          const bool aAlign = ((a.address & 3ULL) == 0ULL);
+                          const bool bAlign = ((b.address & 3ULL) == 0ULL);
+                          if (aAlign != bAlign) return aAlign > bAlign;
+                          if (a.isStatic != b.isStatic) return a.isStatic > b.isStatic;
+                          return a.address < b.address;
+                      });
             std::vector<PointerTargetSpec> xyTargets;
-            const size_t lim = std::min<size_t>(m_coordScan.candidates.size(), 24);
+            const size_t maxXyTargets = (m_autoBind.stage != 0) ? 8u : 24u;
+            const size_t lim = std::min<size_t>(m_coordScan.candidates.size(), maxXyTargets);
             xyTargets.reserve(lim);
             for (size_t i = 0; i < lim; ++i) {
                 PointerTargetSpec spec{};
@@ -2951,7 +3040,7 @@ void GameAutomationEngine::StepAutonomousOrchestration(const MemoryManager& memo
                     RefreshStructInspector(memory, nowMs, true);
                     CaptureStructSnapshot(memory);
                 }
-                if (m_offsets.HasCoordOffsets() && m_offsets.entityListBase == 0 && !m_elFinder.scanning) {
+                if (m_autoBind.stage == 0 && m_offsets.HasCoordOffsets() && m_offsets.entityListBase == 0 && !m_elFinder.scanning) {
                     m_wizard.autoEntityQueued = true;
                     StartEntityListScan(memory);
                 }
@@ -3548,34 +3637,51 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
                 const bool bindBusy = (m_autoBind.stage != 0);
                 ImGui::BeginDisabled(bindBusy);
                 ImGui::SetNextItemWidth(90.0f);
-                ImGui::InputText("Maks HP##BindHp", s_bindHp, sizeof(s_bindHp), ImGuiInputTextFlags_CharsDecimal);
+                ImGui::InputTextWithHint("Maks HP (Ops.)##BindHp", "Boş = Oto", s_bindHp, sizeof(s_bindHp), ImGuiInputTextFlags_CharsDecimal);
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(90.0f);
-                ImGui::InputText("Maks SP##BindSp", s_bindSp, sizeof(s_bindSp), ImGuiInputTextFlags_CharsDecimal);
+                ImGui::InputTextWithHint("Maks SP (Ops.)##BindSp", "Boş = Oto", s_bindSp, sizeof(s_bindSp), ImGuiInputTextFlags_CharsDecimal);
                 ImGui::EndDisabled();
+                const float bindBtnW = bindBusy ? std::max(120.0f, fullW - 74.0f) : fullW;
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.32f, 0.08f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.42f, 0.10f, 1.0f));
                 ImGui::BeginDisabled(bindBusy || !memory.IsAttached());
-                if (ImGui::Button("HEPSİNİ OTOMATİK BAĞLA (HP/SP + Konum + Canavar Listesi)##AutoBindAll",
-                                  ImVec2(fullW, 28.0f))) {
+                if (ImGui::Button("HEPSİNİ OTOMATİK BAĞLA (Tek Tuşla Kurulum)##AutoBindAll",
+                                  ImVec2(bindBtnW, 28.0f))) {
                     size_t parsedHp = 0;
                     size_t parsedSp = 0;
-                    if (Metin2::ParseDecSize(s_bindHp, parsedHp) && Metin2::ParseDecSize(s_bindSp, parsedSp) &&
-                        parsedHp >= 50u && parsedSp >= 20u && parsedHp <= 200000000u && parsedSp <= 200000000u) {
+                    const bool hasCustomVals =
+                        Metin2::ParseDecSize(s_bindHp, parsedHp) && Metin2::ParseDecSize(s_bindSp, parsedSp) &&
+                        parsedHp >= 50u && parsedSp >= 20u && parsedHp <= 200000000u && parsedSp <= 200000000u;
+                    if (hasCustomVals) {
                         m_settings.autoBindMaxHp = static_cast<uint32_t>(parsedHp);
                         m_settings.autoBindMaxSp = static_cast<uint32_t>(parsedSp);
                         std::snprintf(m_wizard.quickMaxHpInput, sizeof(m_wizard.quickMaxHpInput), "%zu", parsedHp);
                         std::snprintf(m_wizard.quickMaxSpInput, sizeof(m_wizard.quickMaxSpInput), "%zu", parsedSp);
-                        m_autoBind.stage = 1;
-                        m_autoBind.startedMs = GetTickCount64();
-                        m_autoBind.status = "(1/3) HP/SP aranıyor...";
-                        AddLog("[Otomatik Bağla] Başlatıldı (HP/SP -> Konum -> Canavar Listesi).");
                     } else {
-                        m_autoBind.status = "Önce karakter ekranındaki Maks HP ve Maks SP sayılarını girin.";
+                        m_settings.autoBindMaxHp = 0;
+                        m_settings.autoBindMaxSp = 0;
                     }
+                    m_autoBind.stage = 1;
+                    m_autoBind.startedMs = GetTickCount64();
+                    m_autoBind.status = hasCustomVals ? "(1/3) HP/SP aranıyor..." : "(1/3) Değer girmeden otomatik taranıyor...";
+                    AddLog("[Otomatik Bağla] Başlatıldı (HP/SP -> Konum -> Canavar Listesi).");
                 }
                 ImGui::EndDisabled();
                 ImGui::PopStyleColor(2);
+                if (bindBusy) {
+                    ImGui::SameLine();
+                    if (ImGui::Button("İptal##CancelAutoBind", ImVec2(68.0f, 28.0f))) {
+                        m_autoBind.stage = 0;
+                        m_autoBind.status = "İptal edildi.";
+                        m_coordScan.autoWalkActive = false;
+                        m_coordScan.autoWalkStage = 0;
+                        if (m_coordScan.scanning) ResetCoordPairScan();
+                        if (m_ptrScanner.scanning) ResetPointerScan();
+                        if (m_elFinder.scanning) ResetEntityListScan();
+                        AddLog("[Otomatik Bağla] Kullanıcı tarafından iptal edildi.");
+                    }
+                }
                 ImGui::TextColored(bindBusy ? ImVec4(1.0f, 0.82f, 0.30f, 1.0f) : ImVec4(0.55f, 0.85f, 0.95f, 1.0f),
                                    "%s", m_autoBind.status.c_str());
                 ImGui::Spacing();
@@ -4257,12 +4363,18 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
             if (ImGui::Checkbox("Oto Balık Tutma Aktif##AutoFishEn", &m_fish.enabled)) {
                 m_fish.phase = 0;
                 m_fish.phaseStartedMs = GetTickCount64();
+                m_fish.lastSampleMs = m_fish.phaseStartedMs;
+                m_fish.lastMaxLuma = 0;
+                m_fish.baselineMaxLuma = 0;
+                m_fish.baselineBrightCount = 0;
+                m_fish.baselineSamples = 0;
+                m_fish.bubbleHits = 0;
                 m_fish.status = m_fish.enabled ? "Başlatıldı — Yem + Olta atılıyor..." : "Durduruldu";
                 AddLog(m_fish.enabled ? "[Oto Balık] Başlatıldı." : "[Oto Balık] Durduruldu.");
             }
             RenderKeyCombo("Yem Tuşu", kSlotKeyOptions, m_fish.baitKeyIndex);
-            ImGui::SliderInt("Çekme Gecikmesi (ms)##FishPull", &m_fish.pullDelayMs, 1500, 4000);
-            ImGui::SliderInt("Tekrar Atış Beklemesi (ms)##FishRecast", &m_fish.recastDelayMs, 1500, 5000);
+            ImGui::SliderInt("Çekme Gecikmesi (ms)##FishPull", &m_fish.pullDelayMs, 500, 4000);
+            ImGui::SliderInt("Yem Sonrası Atış (ms)##FishRecast", &m_fish.recastDelayMs, 300, 3000);
             ImGui::SliderInt("Baloncuk Parlaklık Eşiği##FishLuma", &m_fish.brightThreshold, 170, 250);
 
             const uint64_t nowTick = GetTickCount64();
@@ -7805,7 +7917,7 @@ void GameAutomationEngine::StartMultiPointerScan(const MemoryManager& memory,
     m_ptrScanner.maxStructOffset = 0x4000;
     m_ptrScanner.maxChainOffset = 0x1000;
     m_ptrScanner.maxDepth = std::clamp(preservedMaxDepth, 1, 5);
-    m_ptrScanner.activeDepth = m_ptrScanner.maxDepth;
+    m_ptrScanner.activeDepth = (m_autoBind.stage != 0) ? std::min(m_ptrScanner.maxDepth, 3) : m_ptrScanner.maxDepth;
     m_ptrScanner.includeGameDlls = preservedDlls;
     m_ptrScanner.targetSpecs = std::move(targets);
     m_ptrScanner.targetAddress = m_ptrScanner.targetSpecs[0].address;
@@ -7822,6 +7934,15 @@ void GameAutomationEngine::StartMultiPointerScan(const MemoryManager& memory,
     }
     if (m_ptrScanner.regions.empty()) {
         m_ptrScanner.regions = memory.QueryReadableRegions(false);
+    }
+    if (m_autoBind.stage != 0) {
+        std::erase_if(m_ptrScanner.regions, [&](const MemoryRegion& reg) {
+            return reg.size > (128u * 1024u * 1024u);
+        });
+        std::sort(m_ptrScanner.regions.begin(), m_ptrScanner.regions.end(),
+                  [](const MemoryRegion& a, const MemoryRegion& b) {
+                      return a.size < b.size;
+                  });
     }
     if (m_ptrScanner.regions.empty()) {
         m_ptrScanner.statusMessage = "Okunabilir bellek bölgesi bulunamadı.";
@@ -7937,7 +8058,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
     }
 
     const ULONGLONG startTick = GetTickCount64();
-    constexpr ULONGLONG kFrameBudgetMs = 24;
+    const ULONGLONG kFrameBudgetMs = (m_autoBind.stage != 0) ? 45ULL : 24ULL;
 
     const size_t ptrSize = memory.GetPointerSize();
     const uint64_t modBase = memory.GetModuleBase();
@@ -8539,7 +8660,7 @@ void GameAutomationEngine::StepPointerScan(const MemoryManager& memory, uint64_t
             m_ptrScanner.statusMessage = "Seviye 4'te [SABİT] yok - Seviye 5 derin zincirler taranıyor...";
             return true;
         }
-        if (m_ptrScanner.maxStructOffset < 0x10000) {
+        if (m_autoBind.stage == 0 && m_ptrScanner.maxStructOffset < 0x10000) {
             const int nextMaxStruct = (m_ptrScanner.maxStructOffset < 0x8000) ? 0x8000 : 0x10000;
             m_ptrScanner.autoExpandedOffset = true;
             m_ptrScanner.maxStructOffset = nextMaxStruct;
@@ -9781,11 +9902,19 @@ void GameAutomationEngine::StartCoordPairFirstScan(const MemoryManager& memory) 
         m_coordScan.regions = memory.QueryReadableRegions(false);
     }
     std::erase_if(m_coordScan.regions, [&](const MemoryRegion& reg) {
-        return memory.IsAddressInSystemModule(reg.baseAddress);
+        if (memory.IsAddressInSystemModule(reg.baseAddress)) return true;
+        if (m_autoBind.stage != 0 && reg.size > (128u * 1024u * 1024u)) return true;
+        return false;
     });
     if (m_coordScan.regions.empty()) {
         m_coordScan.statusMessage = "Okunabilir bellek bölgesi bulunamadı.";
         return;
+    }
+    if (m_autoBind.stage != 0) {
+        std::sort(m_coordScan.regions.begin(), m_coordScan.regions.end(),
+                  [](const MemoryRegion& a, const MemoryRegion& b) {
+                      return a.size < b.size;
+                  });
     }
 
     for (const auto& reg : m_coordScan.regions) {
@@ -9824,7 +9953,7 @@ void GameAutomationEngine::StepCoordPairScan(const MemoryManager& memory, uint64
     }
 
     const ULONGLONG startTick = GetTickCount64();
-    constexpr ULONGLONG kFrameBudgetMs = 12;
+    const ULONGLONG kFrameBudgetMs = (m_autoBind.stage != 0 || m_coordScan.autoWalkActive) ? 28ULL : 12ULL;
 
     if (m_coordScan.phase == CoordScanState::Phase::Initial) {
         while (m_coordScan.regionIdx < m_coordScan.regions.size()) {
@@ -11137,6 +11266,205 @@ bool GameAutomationEngine::AutoFindHpSpFromPlayerStatus(
     return false;
 }
 
+bool GameAutomationEngine::AutoFindHpSpHeuristic(const MemoryManager& memory) {
+    if (!memory.IsAttached()) {
+        return false;
+    }
+    const uint64_t modBase = memory.GetModuleBase();
+    const uint32_t modSize = memory.GetModuleSize();
+    const size_t ptrSize = memory.GetPointerSize();
+    if (modBase == 0 || modSize == 0 || (ptrSize != 4 && ptrSize != 8)) {
+        return false;
+    }
+
+    const auto allReadable = memory.QueryReadableRegions(false);
+    std::vector<EntityListFinderState::ReadableRange> readableRanges;
+    readableRanges.reserve(allReadable.size());
+    for (const auto& r : allReadable) {
+        if (r.size > 0 && r.baseAddress >= 0x10000ULL) {
+            readableRanges.push_back({ r.baseAddress, r.baseAddress + static_cast<uint64_t>(r.size) });
+        }
+    }
+    std::sort(
+        readableRanges.begin(),
+        readableRanges.end(),
+        [](const EntityListFinderState::ReadableRange& a, const EntityListFinderState::ReadableRange& b) {
+            return a.start < b.start;
+        });
+    if (!readableRanges.empty()) {
+        size_t w = 0;
+        for (size_t i = 1; i < readableRanges.size(); ++i) {
+            if (readableRanges[i].start <= readableRanges[w].end) {
+                readableRanges[w].end = std::max(readableRanges[w].end, readableRanges[i].end);
+            } else {
+                ++w;
+                readableRanges[w] = readableRanges[i];
+            }
+        }
+        readableRanges.resize(w + 1);
+    }
+
+    auto readableLenAt = [&](uint64_t addr) -> size_t {
+        if (readableRanges.empty()) return 0;
+        auto it = std::upper_bound(
+            readableRanges.begin(),
+            readableRanges.end(),
+            addr,
+            [](uint64_t key, const EntityListFinderState::ReadableRange& r) { return key < r.start; });
+        if (it == readableRanges.begin()) return 0;
+        --it;
+        if (addr >= it->start && addr < it->end) {
+            return static_cast<size_t>(it->end - addr);
+        }
+        return 0;
+    };
+
+    auto modRegions = memory.QueryStaticModuleRegions(false, false);
+    bool hasWritableSection = false;
+    for (const auto& r : modRegions) {
+        if (r.isWritable) {
+            hasWritableSection = true;
+            break;
+        }
+    }
+    if (!hasWritableSection) {
+        modRegions = memory.QueryStaticModuleRegions(false, true);
+    }
+
+    struct MgrCand {
+        uint64_t rva = 0;
+        uint64_t ptr = 0;
+    };
+    std::vector<MgrCand> mgrCandidates;
+    std::unordered_set<uint64_t> seenMgrPtrs;
+
+    const uint64_t modEnd = modBase + static_cast<uint64_t>(modSize);
+    for (const auto& reg : modRegions) {
+        const uint64_t rStart = std::max(reg.baseAddress, modBase);
+        const uint64_t rEnd = std::min(reg.baseAddress + static_cast<uint64_t>(reg.size), modEnd);
+        if (rEnd <= rStart) continue;
+        if (hasWritableSection && !reg.isWritable) continue;
+
+        const size_t sliceSize = static_cast<size_t>(rEnd - rStart);
+        std::vector<uint8_t> buf(sliceSize, 0);
+        if (!memory.ReadBytes(rStart, buf.data(), buf.size())) {
+            constexpr size_t kPage = 4096;
+            for (size_t off = 0; off < sliceSize; off += kPage) {
+                const size_t len = std::min(kPage, sliceSize - off);
+                memory.ReadBytes(rStart + off, buf.data() + off, len);
+            }
+        }
+        for (size_t off = 0; off + ptrSize <= buf.size(); off += ptrSize) {
+            uint64_t v = 0;
+            if (ptrSize == 4) {
+                uint32_t v32 = 0;
+                std::memcpy(&v32, buf.data() + off, 4);
+                v = static_cast<uint64_t>(v32);
+            } else {
+                std::memcpy(&v, buf.data() + off, 8);
+            }
+            if (v >= 0x10000ULL && (v & (ptrSize - 1)) == 0 &&
+                readableLenAt(v) >= 0x40u && seenMgrPtrs.insert(v).second) {
+                mgrCandidates.push_back({ (rStart - modBase) + static_cast<uint64_t>(off), v });
+            }
+        }
+    }
+
+    struct HeurMatch {
+        int score = 0;
+        uint64_t rva = 0;
+        uint64_t offHP = 0;
+        uint64_t offMaxHP = 0;
+        uint64_t offMP = 0;
+        uint64_t offMaxMP = 0;
+        uint32_t curHp = 0;
+        uint32_t maxHp = 0;
+        uint32_t curSp = 0;
+        uint32_t maxSp = 0;
+    } best;
+
+    std::vector<uint8_t> mgrBuf;
+    for (const auto& mc : mgrCandidates) {
+        const size_t avail = readableLenAt(mc.ptr);
+        const size_t readLen = std::min<size_t>(avail, 0x8000u);
+        if (readLen < 0x40u) continue;
+        mgrBuf.resize(readLen);
+        if (!memory.ReadBytes(mc.ptr, mgrBuf.data(), readLen)) continue;
+
+        for (size_t off = 16u; off + 32u <= readLen; off += 4u) {
+            uint32_t curHp = 0, maxHp = 0, curSp = 0, maxSp = 0;
+            std::memcpy(&curHp, mgrBuf.data() + off, 4);
+            std::memcpy(&maxHp, mgrBuf.data() + off + 4u, 4);
+            std::memcpy(&curSp, mgrBuf.data() + off + 8u, 4);
+            std::memcpy(&maxSp, mgrBuf.data() + off + 12u, 4);
+
+            if (maxHp < 300u || maxHp > 5000000u || curHp < 1u || curHp > maxHp) continue;
+            if (maxSp < 80u || maxSp > 2000000u || curSp < 1u || curSp > maxSp) continue;
+            if (maxHp < maxSp) continue;
+
+            uint32_t lvl = 0, nextExp = 0, stam = 0, maxStam = 0;
+            std::memcpy(&lvl, mgrBuf.data() + off - 16u, 4);
+            std::memcpy(&nextExp, mgrBuf.data() + off - 4u, 4);
+            std::memcpy(&stam, mgrBuf.data() + off + 16u, 4);
+            std::memcpy(&maxStam, mgrBuf.data() + off + 20u, 4);
+
+            uint32_t atkSpd = 0, movSpd = 0;
+            if (off + 60u <= readLen) {
+                std::memcpy(&atkSpd, mgrBuf.data() + off + 48u, 4);
+                std::memcpy(&movSpd, mgrBuf.data() + off + 56u, 4);
+            }
+            const int sc = M2BotLogic::ScoreMetin2HpSpQuad(
+                curHp, maxHp, curSp, maxSp,
+                lvl, nextExp, stam, maxStam, atkSpd, movSpd);
+            if (sc >= 450 && sc > best.score) {
+                best = { sc, mc.rva,
+                         static_cast<uint64_t>(off),
+                         static_cast<uint64_t>(off + 4u),
+                         static_cast<uint64_t>(off + 8u),
+                         static_cast<uint64_t>(off + 12u),
+                         curHp, maxHp, curSp, maxSp };
+            }
+        }
+    }
+
+    if (best.score < 450) {
+        return false;
+    }
+
+    m_offsets.localPlayer = best.rva;
+    m_offsets.localPlayerModule.clear();
+    m_offsets.playerChain.clear();
+    m_offsets.offHP = best.offHP;
+    m_offsets.offMaxHP = best.offMaxHP;
+    m_offsets.manaBase = 0;
+    m_offsets.manaBaseModule.clear();
+    m_offsets.manaChain.clear();
+    m_offsets.offMP = best.offMP;
+    m_offsets.offMaxMP = best.offMaxMP;
+    m_offsets.hpValueType = 0;
+    m_offsets.mpValueType = -1;
+
+    m_playerBaseAddress = 0;
+    m_manaBaseAddress = 0;
+    m_observedMaxHp = best.maxHp;
+    m_observedMaxMp = best.maxSp;
+    ResetTelemetryStabilityStats();
+
+    SyncWizardStageFromOffsets();
+    m_wizard.quickHpSpCollapsed = false;
+    m_wizard.quickHpSpHasPendingSave = true;
+    SyncOffsetBuffersFromConfig();
+
+    char lbuf[240]{};
+    std::snprintf(lbuf, sizeof(lbuf),
+        "[OtoHP/SP-Sezgisel] Bulundu! RVA=0x%llX OffHP=0x%llX HP=%u/%u SP=%u/%u",
+        static_cast<unsigned long long>(best.rva),
+        static_cast<unsigned long long>(best.offHP),
+        best.curHp, best.maxHp, best.curSp, best.maxSp);
+    AddLog(lbuf);
+    return true;
+}
+
 void GameAutomationEngine::StartEntityListScan(const MemoryManager& memory) {
     if (!memory.IsAttached()) {
         m_elFinder.statusMessage = "Önce oyuna bağlanın.";
@@ -11291,7 +11619,7 @@ void GameAutomationEngine::StepEntityListScan(const MemoryManager& memory) {
     }
 
     const ULONGLONG startTick = GetTickCount64();
-    constexpr ULONGLONG kFrameBudgetMs = 15;
+    const ULONGLONG kFrameBudgetMs = (m_autoBind.stage != 0) ? 32ULL : 15ULL;
 
     const size_t ptrSize = memory.GetPointerSize();
     const size_t minHeadSize = 4 * ptrSize;

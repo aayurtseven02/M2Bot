@@ -2728,9 +2728,9 @@ void TestAsciiTextHpEncoding() {
 
 void TestV210AuditFixes() {
     // 1. Version constants
-    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 3);
-    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.3");
-    assert(std::string(M2BOT_VERSION_STRING) == "2.7.3");
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 4);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.4");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.4");
 
     // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {
@@ -3066,6 +3066,35 @@ void TestAntiKickSafeLimits() {
     std::filesystem::remove(setIni, ec);
 }
 
+void TestFishBubbleAndAutoBindHelpers() {
+    // Fish bubble must NOT trigger before 2000 ms even on bright glare
+    assert(!M2BotLogic::IsFishBubbleDetected(1500ULL, 240, 5, 225, 110, 0));
+    // Single bright pixel glint is rejected (requires bright cluster >= 2)
+    assert(!M2BotLogic::IsFishBubbleDetected(2600ULL, 240, 1, 225, 110, 0));
+    // Static bright background without jump is rejected
+    assert(!M2BotLogic::IsFishBubbleDetected(2600ULL, 232, 3, 225, 228, 3));
+    // Calm water + real white bubble cluster triggers reliably
+    assert(M2BotLogic::IsFishBubbleDetected(2600ULL, 238, 3, 225, 120, 0));
+    // Brighter water + clear cluster spike triggers reliably
+    assert(M2BotLogic::IsFishBubbleDetected(2600ULL, 242, 6, 225, 226, 2));
+
+    // Metin2 zero-input heuristic scorer
+    const int realScore = M2BotLogic::ScoreMetin2HpSpQuad(
+        4800u, 4800u, 1500u, 1500u,
+        55u, 1250000u, 800u, 800u, 130u, 145u);
+    assert(realScore >= 450);
+
+    // Random noise without Metin2 neighbors must stay below threshold
+    const int bogusScore = M2BotLogic::ScoreMetin2HpSpQuad(
+        4800u, 4800u, 1500u, 1500u,
+        0u, 0u, 0u, 0u, 0u, 0u);
+    assert(bogusScore < 450);
+
+    // Impossible HP > MaxHP or MaxSP > MaxHP must return 0
+    assert(M2BotLogic::ScoreMetin2HpSpQuad(5000u, 4000u, 1000u, 1000u, 55u, 1000u, 800u, 800u, 120u, 120u) == 0);
+    assert(M2BotLogic::ScoreMetin2HpSpQuad(1000u, 2000u, 3000u, 4000u, 55u, 1000u, 800u, 800u, 120u, 120u) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -3100,6 +3129,7 @@ int main() {
     TestV210AuditFixes();
     TestV272RegressionFixes();
     TestAntiKickSafeLimits();
+    TestFishBubbleAndAutoBindHelpers();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

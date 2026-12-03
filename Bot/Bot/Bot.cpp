@@ -2303,7 +2303,7 @@ void GameAutomationEngine::ProcessAutomation(MemoryManager& memory, uint64_t now
         m_pickupSweep.active = false;
     }
 
-    // 5. Coklu Skill Rotasyonu (4 Slot)
+    // 5. Coklu Skill Rotasyonu (5 Slot)
     if (m_settings.autoSkill && !m_telemetry.isDead && !m_telemetry.combatPaused && !m_telemetry.outOfPots) {
         for (size_t i = 0; i < m_settings.skillSlots.size(); ++i) {
             const auto& slot = m_settings.skillSlots[i];
@@ -3979,7 +3979,7 @@ void GameAutomationEngine::RenderControlTab(MemoryManager& memory,
                 ImGui::Unindent();
             }
 
-            ImGui::Checkbox("Çoklu Skill Rotasyonu (4 Slot)", &m_settings.autoSkill);
+            ImGui::Checkbox("Çoklu Skill Rotasyonu (5 Slot)", &m_settings.autoSkill);
             if (m_settings.autoSkill) {
                 ImGui::Indent();
                 for (size_t s = 0; s < m_settings.skillSlots.size(); ++s) {

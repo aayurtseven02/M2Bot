@@ -2728,9 +2728,9 @@ void TestAsciiTextHpEncoding() {
 
 void TestV210AuditFixes() {
     // 1. Version constants
-    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 6);
-    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.6");
-    assert(std::string(M2BOT_VERSION_STRING) == "2.7.6");
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 7);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.7");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.7");
 
     // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {
@@ -3138,6 +3138,37 @@ void TestTwoMapPointerIntersection() {
     assert(common[1].moduleRva == 0x222222 && common[1].structOffset == 0x1800);
 }
 
+void TestCustomPickupKeyBinding() {
+    assert(!M2BotLogic::IsAssignableKeyVk(0));
+    assert(!M2BotLogic::IsAssignableKeyVk(0x1Bu)); // ESC
+    assert(!M2BotLogic::IsAssignableKeyVk(0x10u)); // Shift
+    assert(!M2BotLogic::IsAssignableKeyVk(0x11u)); // Ctrl
+    assert(M2BotLogic::IsAssignableKeyVk('Q'));
+    assert(M2BotLogic::IsAssignableKeyVk(0x20u));  // Space
+    assert(M2BotLogic::IsAssignableKeyVk(0x74u));  // F5
+
+    assert(M2BotLogic::FormatVirtualKeyName('Q') == "Q");
+    assert(M2BotLogic::FormatVirtualKeyName(0x20u) == "Space");
+    assert(M2BotLogic::FormatVirtualKeyName(0x74u) == "F5");
+
+    M2BotLogic::BotSettings s{};
+    s.pickupKeyIndex = 5;
+    s.customPickupVk = 'Q';
+    const auto iniPath = std::filesystem::temp_directory_path() / "m2bot_test_pickup_key.ini";
+    assert(M2BotLogic::SaveBotSettingsIni(Metin2::Utf8FromPath(iniPath), s, false, false, 90));
+
+    M2BotLogic::BotSettings loaded{};
+    bool ov = false, top = false;
+    int op = 90;
+    std::string err;
+    assert(M2BotLogic::LoadBotSettingsIni(Metin2::Utf8FromPath(iniPath), loaded, ov, top, op, &err));
+    assert(loaded.pickupKeyIndex == 5);
+    assert(loaded.customPickupVk == 'Q');
+
+    std::error_code ec;
+    std::filesystem::remove(iniPath, ec);
+}
+
 } // namespace
 
 int main() {
@@ -3174,6 +3205,7 @@ int main() {
     TestAntiKickSafeLimits();
     TestFishBubbleAndAutoBindHelpers();
     TestTwoMapPointerIntersection();
+    TestCustomPickupKeyBinding();
     std::puts("All M2Bot logic tests passed!");
     return 0;
 }

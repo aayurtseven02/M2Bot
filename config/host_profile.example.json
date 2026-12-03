@@ -1,0 +1,66 @@
+{
+  "host": {
+    "process_name": "metin2client.bin",
+    "sp_dynamic_scan": true,
+    "sp_aob": "",
+    "sp_aob_offset": "0x00000000",
+    "sp_aob_relative": false,
+    "identity": {
+      "has_name": false,
+      "name_offset": "0x00000000",
+      "name_capacity": 32,
+      "has_level": false,
+      "level_offset": "0x00000000",
+      "has_job": false,
+      "job_offset": "0x00000000"
+    },
+    "movement_speed": {
+      "configured": false,
+      "chain": { "enabled": false, "base_rva": "0x00000000", "offsets": [] },
+      "value_offset": "0x00000000",
+      "value_type": "float32",
+      "normal_value": 1.0
+    },
+    "attack_speed": {
+      "configured": false,
+      "chain": { "enabled": false, "base_rva": "0x00000000", "offsets": [] },
+      "value_offset": "0x00000000",
+      "value_type": "float32",
+      "normal_value": 1.0
+    },
+    "wallhack": {
+      "configured": false,
+      "chain": { "enabled": false, "base_rva": "0x00000000", "offsets": [] },
+      "value_offset": "0x00000000",
+      "on_value": 1,
+      "off_value": 0
+    },
+    "no_knockback": {
+      "configured": false,
+      "chain": { "enabled": false, "base_rva": "0x00000000", "offsets": [] },
+      "value_offset": "0x00000000",
+      "on_value": 1,
+      "off_value": 0
+    },
+    "entities": {
+      "enabled": false,
+      "list_chain": { "enabled": false, "base_rva": "0x00000000", "offsets": [] },
+      "count": 0,
+      "stride": 4,
+      "slot_offset": 0,
+      "vid_offset": 0,
+      "type_offset": 0,
+      "name_offset": 0,
+      "name_capacity": 24,
+      "hp_offset": 0,
+      "max_hp_offset": 0,
+      "x_offset": 0,
+      "y_offset": 0,
+      "monster_type": 0,
+      "metin_type": 2,
+      "boss_type": 1,
+      "npc_type": 3,
+      "player_type": 6
+    }
+  }
+}

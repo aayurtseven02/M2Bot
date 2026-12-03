@@ -6,6 +6,8 @@
 ![Graphics](https://img.shields.io/badge/Overlay-DirectX%2011%20%2B%20ImGui%201.93-green)
 ![Architecture](https://img.shields.io/badge/Mode-External%20Memory-red)
 
+> **GameMemoryBridge Suite (C++17 / Win32 x86) — Dear ImGui + DirectX 11 kontrol merkezi:** `GameMemoryBridgeHost.exe` artık konsol yerine Türkçe koyu lacivert bir masaüstü uygulamasıdır. `.bin` modül tabanını ve PID'yi otomatik çözer, tek istemciye kendiliğinden bağlanır, oyun kapanınca watchdog ile yeniden bağlanır; HP/SP/konum okumasını, dinamik SP keşfini ve otomasyonu ayrı worker thread'de yürütür. Arayüzde canlı oyuncu kartı, radar, ışınlanma haritası, karakter modülleri, HP/SP–skill–kasma–toplama–balık–mesaj otomasyonu, `Kasma.json`/`Balik.json` profilleri, arka plan inputu ve **F10 acil durdurma** bulunur. Derleme: `scripts\build_x86.bat` veya `cmake -S . -B build -G "Visual Studio 17 2022" -A Win32`; ayrıntılar: **[docs/runbook.md](docs/runbook.md)**. HP/SP için `int32`, `uint32`, `float32` ve sınırlı NUL-sonlu ASCII (`3337/3337`, `3337 / 3337`) desteklenir. Entity/kimlik/hız/wallhack ofsetleri hedefe özeldir ve doğrulanmadan yazma yapılmaz; test PID'si, base veya geçici SP heap adresleri koda gömülmez.
+>
 > **v2.6.0 Güncellemesi:** **Bölgesel Alan Toplama (Çevre Süpürme)** eklendi — toplu çekme sırasında belirlenen yarıçaptaki (`250–2500`) 8 noktayı dolaşıp uzakta kalan tüm yang ve itemleri toplar ve merkeze geri döner.
 >
 > **v2.5.1 Güncellemesi:** `Harita & Işınlan` sekmesine 20 bölge profili ve 18 gerçek Metin2 harita görseli (1./2. Köyler, Ork Vadisi, Çöl, Sohan, Doyyumhwan, Hwang Tapınağı, Yılan Vadisi, Devler Diyarı, Jungrang, Hayalet/Kızıl Orman, Sürgün 1-2) entegre edildi.

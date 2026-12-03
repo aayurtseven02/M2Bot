@@ -708,6 +708,7 @@ private:
     uint64_t m_currentTargetSinceMs = 0;
     std::unordered_map<uint64_t, uint64_t> m_ignoredEntitiesUntilMs;
     std::vector<M2BotLogic::PointerChainCandidate> m_savedCoordPtrSnapshot;
+    std::vector<M2BotLogic::PointerChainCandidate> m_savedAdvPtrSnapshot;
     uint64_t m_respawnCaptureAtMs = 0;
     bool m_walkBoostEnabled = false;
     float m_walkBoostStep = 260.0f;

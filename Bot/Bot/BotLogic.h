@@ -140,11 +140,12 @@ struct BotSettings {
     uint32_t customPickupVk = 0;
     uint32_t walkBoostToggleVk = 0;
 
-    std::array<SkillSlotSettings, 4> skillSlots = {{
+    std::array<SkillSlotSettings, 5> skillSlots = {{
         { true, 2, 12000 },
         { false, 3, 25000 },
         { false, 4, 45000 },
-        { false, 5, 60000 }
+        { false, 5, 60000 },
+        { false, 6, 75000 }
     }};
 
     InputMethod inputMethod = InputMethod::BackgroundPostMessage;

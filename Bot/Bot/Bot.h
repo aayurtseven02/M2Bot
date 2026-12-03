@@ -774,7 +774,7 @@ private:
     M2BotLogic::CooldownTimer m_attackTimer;
     M2BotLogic::CooldownTimer m_pickupTimer;
     M2BotLogic::CooldownTimer m_approachTimer;
-    std::array<M2BotLogic::CooldownTimer, 4> m_skillSlotTimers;
+    std::array<M2BotLogic::CooldownTimer, 5> m_skillSlotTimers;
 
     M2BotLogic::PotionDepletionTracker m_potDepletion;
     M2BotLogic::DeathRecoveryTracker m_deathRecovery;

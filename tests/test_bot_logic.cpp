@@ -2404,6 +2404,7 @@ void TestSettingsIniRoundTripAndAuditFixes() {
     saved.chatMessage = "Test\nMesaji\rTurkce";
     saved.skillSlots[0] = { true, 3, 14500 };
     saved.skillSlots[2] = { true, 6, 38000 };
+    saved.skillSlots[4] = { true, 7, 52000 };
 
     const bool writeOk = M2BotLogic::SaveBotSettingsIni(
         Metin2::Utf8FromPath(tmpPath), saved, true, true, 78);
@@ -2446,6 +2447,8 @@ void TestSettingsIniRoundTripAndAuditFixes() {
     assert(loaded.chatMessage == "Test Mesaji Turkce");
     assert(loaded.skillSlots[0].enabled && loaded.skillSlots[0].keyIndex == 3 && loaded.skillSlots[0].cooldownMs == 14500);
     assert(loaded.skillSlots[2].enabled && loaded.skillSlots[2].keyIndex == 6 && loaded.skillSlots[2].cooldownMs == 38000);
+    assert(loaded.skillSlots.size() == 5);
+    assert(loaded.skillSlots[4].enabled && loaded.skillSlots[4].keyIndex == 7 && loaded.skillSlots[4].cooldownMs == 52000);
     assert(overlay);
     assert(alwaysOnTop);
     assert(opacity == 78);
@@ -2728,9 +2731,9 @@ void TestAsciiTextHpEncoding() {
 
 void TestV210AuditFixes() {
     // 1. Version constants
-    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 9);
-    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.9");
-    assert(std::string(M2BOT_VERSION_STRING) == "2.7.9");
+    static_assert(M2BOT_VERSION_MAJOR == 2 && M2BOT_VERSION_MINOR == 7 && M2BOT_VERSION_PATCH == 10);
+    assert(std::string(M2BOT_VERSION_TAG) == "v2.7.10");
+    assert(std::string(M2BOT_VERSION_STRING) == "2.7.10");
 
     // 1b. Auto-farm should not swing at empty air when target is far away on radar
     {

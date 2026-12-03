@@ -1,0 +1,16 @@
+{
+  "validation": {
+    "min_max_hp": 1,
+    "max_hp_limit": 100000000,
+    "min_max_sp": 0,
+    "max_sp_limit": 100000000,
+    "max_abs_coordinate": 1000000.0,
+    "min_name_length": 1,
+    "max_name_length": 32,
+    "allow_dead": true,
+    "allow_hp_above_max": false,
+    "require_sp": false,
+    "require_name": true,
+    "require_z": false
+  }
+}

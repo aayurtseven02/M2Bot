@@ -1,0 +1,67 @@
+{
+  "module": {
+    "name": "metin2client.bin",
+    "base_rva": "0x00000000",
+    "pattern": "",
+    "pattern_offset": "0x00000000",
+    "dereference_pattern": false
+  },
+  "primary_chain": {
+    "name": "primary",
+    "enabled": false,
+    "base_rva": "0x00000000",
+    "offsets": [
+      "0x00000000"
+    ]
+  },
+  "fallback_chain": {
+    "name": "fallback",
+    "enabled": false,
+    "base_rva": "0x00000000",
+    "offsets": [
+      "0x00000000"
+    ]
+  },
+  "creature": {
+    "hp": "0x00000000",
+    "max_hp": "0x00000004",
+    "sp": "0x00000008",
+    "max_sp": "0x0000000C",
+    "position_x": "0x00000010",
+    "position_y": "0x00000014",
+    "position_z": "0x00000018",
+    "name": "0x00000020",
+    "name_capacity": 32,
+    "hp_type": "int32",
+    "sp_type": "int32",
+    "position_type": "float32",
+    "has_sp": true,
+    "has_position": true,
+    "has_name": true
+  },
+  "validation": {
+    "min_max_hp": 1,
+    "max_hp_limit": 100000000,
+    "min_max_sp": 0,
+    "max_sp_limit": 100000000,
+    "max_abs_coordinate": 1000000.0,
+    "min_name_length": 1,
+    "max_name_length": 32,
+    "allow_dead": true,
+    "allow_hp_above_max": false,
+    "require_sp": false,
+    "require_name": true,
+    "require_z": false
+  },
+  "runtime": {
+    "poll_interval_ms": 100,
+    "retry_base_delay_ms": 100,
+    "retry_max_delay_ms": 5000,
+    "failures_before_fallback": 3,
+    "max_retries_before_error": 12,
+    "required_valid_samples": 1,
+    "live_log_tail": true,
+    "autostart": true
+  },
+  "log_path": "GameMemoryBridge.log"
+}

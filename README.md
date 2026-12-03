@@ -6,6 +6,8 @@
 ![Graphics](https://img.shields.io/badge/Overlay-DirectX%2011%20%2B%20ImGui%201.93-green)
 ![Architecture](https://img.shields.io/badge/Mode-External%20Memory-red)
 
+> **Yeni alt proje — GameMemoryBridge Suite (C++17 / Win32 x86):** Bu depoda artık `src/`, `config/`, `tests/simulation_tests.cpp` ve `docs/runbook.md` altında, `.bin` modül tabanı + çok seviyeli pointer zinciri + canlı validasyon + akıllı retry/fallback + paylaşımlı bellek IPC + kontrollü konsol paneli içeren ayrı bir x86 köprü paketi bulunur. Derleme: `scripts\build_x86.bat`; çalıştırma ve tüm kontrol tuşları: **[docs/runbook.md](docs/runbook.md)**. Varsayılan zincirler güvenlik gereği kapalıdır ve kullanıcıya ait gerçek RVA/ofsetlerin girilmesi gerekir.
+>
 > **v2.6.0 Güncellemesi:** **Bölgesel Alan Toplama (Çevre Süpürme)** eklendi — toplu çekme sırasında belirlenen yarıçaptaki (`250–2500`) 8 noktayı dolaşıp uzakta kalan tüm yang ve itemleri toplar ve merkeze geri döner.
 >
 > **v2.5.1 Güncellemesi:** `Harita & Işınlan` sekmesine 20 bölge profili ve 18 gerçek Metin2 harita görseli (1./2. Köyler, Ork Vadisi, Çöl, Sohan, Doyyumhwan, Hwang Tapınağı, Yılan Vadisi, Devler Diyarı, Jungrang, Hayalet/Kızıl Orman, Sürgün 1-2) entegre edildi.

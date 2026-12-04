@@ -1,0 +1,269 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    GMB Radar Statik Onarim - oturumlar arasi SABIT kalan radar blogunu devreye alir.
+
+.DESCRIPTION
+    KANIT (C:\GMB dokumunden, varsayim yok):
+
+      1) OTURUM 1 kodu : src\host\bridge\external_bridge.cpp.bak_radar_live_v2 (2.785 satir)
+         OTURUM 2 kodu : src\host\bridge\external_bridge.cpp          (3.991 satir)
+         Iki dosyadaki CANLI RADAR BLOGU birebir ayni: 272 satir, diff = 0.
+         => "Statik radar kodu" bu bloktur (oturum degisince degismeyen tek blok).
+
+      2) Bu statik blok entity agacini sabit ofsetlerle okur:
+           0x54 / 0x58  -> int32 X / Y
+           0x34         -> tur bayti   0x14/0x24/0x28 -> isim isaretcisi/uzunluk/kapasite
+           0xC4?        -> self (C4L4NTOR) bulununca koordinat hizalama (GMB_RADAR_COORDINATE_FIX_V2)
+
+      3) AKTIF dosyada bu blogun ONUNDE "GMB_VTABLE_RADAR_V1" deneysel blogu var ve
+         kosul saglandiginda `return;` ediyor. Bu yuzden statik blok HIC CALISMIYOR.
+         (Kanit: radar_debug.txt / radar_nodes.txt ciktilari deneysel taramadan geliyor,
+          statik blok kapali oldugu icin entity'ler x=0.000 y=-4.000 gibi cop deger tasiyor.)
+
+    YAPILAN ISLEM
+      - GMB_VTABLE_RADAR_V1 guard'i  ->  if (false && ...)  yapilir. KOD SILINMEZ, geri alinabilir.
+      - KOORDINAT KODUNA DOKUNULMAZ: position_chain 0x7E9FB0 ve 0xF4/0xF8/0xFC ofsetleri,
+        position_x_offset/position_y_offset alanlari hic degistirilmez.
+      - Once zaman damgali yedek alinir, sonra dosya notepad'de acilir, sonra derlenir.
+
+.PARAMETER Kaynak
+    Yamalanacak kaynak dosya. Varsayilan: C:\GMB\src\host\bridge\external_bridge.cpp
+
+.PARAMETER BuildDizini
+    CMake build klasoru. Varsayilan: C:\GMB\build
+
+.PARAMETER GeriAl
+    Yamayi geri alir (if (false && ...) -> if (...)), yedegi de bildirir.
+
+.PARAMETER Manuel
+    Dosyaya YAZMAZ; sadece dogru satirda notepad acar (elle duzenleme icin).
+
+.PARAMETER DerlemeYok
+    Derlemeyi atlar.
+
+.PARAMETER Rapor
+    Sadece kanit/karsilastirma raporunu yazar, dosyaya dokunmaz.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\RadarStatikOnarim.ps1 -Rapor
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\RadarStatikOnarim.ps1 -Mod Statik
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\RadarStatikOnarim.ps1 -Mod V2
+#>
+[CmdletBinding()]
+param(
+    [string]$Kaynak = 'C:\GMB\src\host\bridge\external_bridge.cpp',
+    [string]$Config = 'C:\GMB\config\offsets_default.json',
+    [string]$BuildDizini = 'C:\GMB\build',
+    [ValidateSet('Statik', 'V2')]
+    [string]$Mod = 'Statik',
+    [switch]$GeriAl,
+    [switch]$Manuel,
+    [switch]$DerlemeYok,
+    [switch]$Rapor
+)
+
+if ($GeriAl) { $Mod = 'V2' }
+
+$ErrorActionPreference = 'Stop'
+
+$marker        = '// GMB_VTABLE_RADAR_V1'
+$guard         = 'if (profile_.entities.slot_offset == 0x18 && profile_.entities.stride == 0xA4)'
+$guardPatched  = 'if (false && profile_.entities.slot_offset == 0x18 && profile_.entities.stride == 0xA4)'
+$staticHint    = 'GMB_RADAR_COORDINATE_FIX_V2'
+$posChainHint  = '0x7E9FB0'   # stabil calisan statik koordinat zinciri - DOKUNULMAZ
+
+function Write-Baslik($metin) {
+    Write-Host ''
+    Write-Host ('=' * 72) -ForegroundColor DarkCyan
+    Write-Host " $metin" -ForegroundColor Cyan
+    Write-Host ('=' * 72) -ForegroundColor DarkCyan
+}
+
+function Get-SatirNo([string]$text, [int]$index) {
+    if ($index -le 0) { return 1 }
+    return (($text.Substring(0, $index) -split "`n").Count)
+}
+
+function Show-Rapor([string]$text) {
+    $markerIndex = $text.IndexOf($marker)
+    $graduCount  = ([regex]::Matches($text, [regex]::Escape($guard))).Count
+    $patchedCount = ([regex]::Matches($text, [regex]::Escape($guardPatched))).Count
+    $staticCount = ([regex]::Matches($text, [regex]::Escape($staticHint))).Count
+    $read54      = ([regex]::Matches($text, 'ru\(0x54\)')).Count
+    $read58      = ([regex]::Matches($text, 'ru\(0x58\)')).Count
+
+    # Koordinat zinciri kaynak kodda degil, config dosyasinda durur.
+    $cfgOk = 'config yok'
+    if (Test-Path -LiteralPath $Config) {
+        $cfg = [System.IO.File]::ReadAllText($Config)
+        $cfgOk = 'HAYIR'
+        $hasChain = $cfg.Contains($posChainHint)
+        $hasX     = $cfg -match '"position_x_offset"\s*:\s*244'
+        $hasY     = $cfg -match '"position_y_offset"\s*:\s*248'
+        if ($hasChain -and $hasX -and $hasY) { $cfgOk = 'EVET (0x7E9FB0 + 0xF4/0xF8/0xFC)' }
+    }
+
+    Write-Host ("  Statik radar blok isareti (GMB_RADAR_COORDINATE_FIX_V2) : {0}" -f $staticCount)
+    Write-Host ("  Entity X/Y okuma  ru(0x54)={0}  ru(0x58)={1}" -f $read54, $read58)
+    Write-Host ("  GMB_VTABLE_RADAR_V1 blogu var mi                     : {0}" -f ($markerIndex -ge 0))
+    if ($markerIndex -ge 0) {
+        Write-Host ("  ... satiri                                           : {0}" -f (Get-SatirNo $text $markerIndex))
+    }
+    Write-Host ("  Entity guard sayisi (tek satir)                      : {0}" -f $graduCount)
+    Write-Host ("  FALSE'a cevrilmis (yama uygulanmis) guard sayisi      : {0}" -f $patchedCount)
+    Write-Host ("  Koordinat zinciri bozulmamis mi (config)             : {0}" -f $cfgOk) -ForegroundColor Green
+    Write-Host ''
+    if ($patchedCount -gt 0) {
+        Write-Host '  DURUM: Statik radar blogu DEVREDE (deneysel blok devre disi).' -ForegroundColor Green
+    } else {
+        Write-Host '  DURUM: Deneysel blok hala erken return ediyor; statik radar KAPALI.' -ForegroundColor Yellow
+    }
+}
+
+# ------------------------------------------------------------------ kontroller
+if (-not (Test-Path -LiteralPath $Kaynak)) {
+    throw "Kaynak dosya bulunamadi: $Kaynak"
+}
+
+$text = [System.IO.File]::ReadAllText($Kaynak)
+
+Write-Baslik 'GMB RADAR STATIK ONARIM'
+Write-Host "  Kaynak : $Kaynak"
+Write-Host ("  Boyut  : {0:N0} bayt" -f (Get-Item -LiteralPath $Kaynak).Length)
+Show-Rapor $text
+
+if ($Rapor) {
+    Write-Host '  (-Rapor) Dosyaya dokunulmadi.' -ForegroundColor DarkGray
+    return
+}
+
+# ------------------------------------------------------------------- yamalama
+$markerIndex = $text.IndexOf($marker)
+if ($markerIndex -lt 0) {
+    throw "Isaret bulunamadi: '$marker'. Dosya beklenen surum degil, islem yapilmadi."
+}
+
+$guardIndex = $text.IndexOf($guard, $markerIndex)
+$patchedIndex = $text.IndexOf($guardPatched, $markerIndex)
+
+if ($Manuel) {
+    $satir = Get-SatirNo $text $markerIndex
+    Write-Baslik 'MANUEL DUZENLEME'
+    Write-Host "  Notepad aciliyor. Git -> satir: $satir" -ForegroundColor Yellow
+    Write-Host "  Yapilacak: 'if (profile_.entities...' satirini 'if (false && profile_.entities...' yap." -ForegroundColor Yellow
+    Start-Process notepad.exe -ArgumentList "`"$Kaynak`""
+    return
+}
+
+$degisti = $false
+
+if ($Mod -eq 'V2') {
+    # Deneysel vtable blogu (+0x04) yeniden etkin olsun.
+    if ($patchedIndex -lt 0) {
+        Write-Host '  Dosya zaten V2 modunda; degisiklik gerekmedi.' -ForegroundColor DarkGray
+        return
+    }
+    $yedek = "$Kaynak.bak_radar_v2_" + (Get-Date -Format 'yyyyMMdd_HHmmss')
+    Copy-Item -LiteralPath $Kaynak -Destination $yedek -Force
+    Write-Host "  Yedek alindi: $yedek"
+    # 'if (false && ' -> 'if (' : 'if (' sonrasi 4. karakterden itibaren 9 karakter silinir
+    $text = $text.Remove($patchedIndex + 4, 'false && '.Length)
+    $degisti = $true
+    Write-Host '  V2 moduna donuldu: deneysel blok etkin, statik blok kapali.' -ForegroundColor Yellow
+}
+elseif ($patchedIndex -ge 0) {
+    Write-Host '  Statik mod zaten uygulanmis, tekrar yazilmiyor.' -ForegroundColor DarkGray
+}
+else {
+    if ($guardIndex -lt 0) {
+        throw 'Statik guard satiri bulunamadi. Dosya elle degistirilmis olabilir.'
+    }
+    $yedek = "$Kaynak.bak_radar_statik_" + (Get-Date -Format 'yyyyMMdd_HHmmss')
+    Copy-Item -LiteralPath $Kaynak -Destination $yedek -Force
+    Write-Host "  Yedek alindi: $yedek" -ForegroundColor Green
+
+    # 'if (' -> 'if (false && '  (guardIndex + 4 = '(' sonrasi)
+    $text = $text.Insert($guardIndex + 4, 'false && ')
+    $degisti = $true
+    Write-Host ("  Statik mod uygulandi: satir {0} -> if (false && ...)" -f (Get-SatirNo $text $guardIndex)) -ForegroundColor Green
+}
+
+if ($degisti) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Kaynak, $text, $utf8NoBom)
+    $text = [System.IO.File]::ReadAllText($Kaynak)
+    Write-Baslik 'YAMA SONRASI DURUM'
+    Show-Rapor $text
+
+    $satir = Get-SatirNo $text ($text.IndexOf($marker))
+    Write-Host "  Notepad'de aciliyor (Git -> satir $satir)..." -ForegroundColor Yellow
+    Start-Process notepad.exe -ArgumentList "`"$Kaynak`""
+    Write-Host '  Kontrol ettikten sonra bu pencereye donup ENTER`a basin.' -ForegroundColor Yellow
+    Read-Host '  Devam etmek icin ENTER' | Out-Null
+}
+
+# --------------------------------------------------------------------- derleme
+if ($DerlemeYok) {
+    Write-Host '  (-DerlemeYok) Derleme atlandi.' -ForegroundColor DarkGray
+    return
+}
+
+if (-not (Test-Path -LiteralPath $BuildDizini)) {
+    Write-Host "  Build klasoru yok: $BuildDizini (derleme atlandi)" -ForegroundColor Yellow
+    return
+}
+
+Write-Baslik 'DERLEME'
+$exe = Join-Path $BuildDizini 'bin\GameMemoryBridgeHost.exe'
+$oncekiTarih = if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).LastWriteTimeUtc } else { [datetime]::MinValue }
+$derlendi = $false
+
+Push-Location -LiteralPath $BuildDizini
+try {
+    foreach ($cfg in @('Release', 'Debug')) {
+        Write-Host ("  cmake --build $BuildDizini --config $cfg") -ForegroundColor DarkGray
+        & cmake --build $BuildDizini --config $cfg
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host ("  {0} derlemesi basarisiz (kod {1})." -f $cfg, $LASTEXITCODE) -ForegroundColor Yellow
+            continue
+        }
+        if (Test-Path -LiteralPath $exe) {
+            $yeniTarih = (Get-Item -LiteralPath $exe).LastWriteTimeUtc
+            if ($yeniTarih -gt $oncekiTarih) {
+                $derlendi = $true
+                Write-Host ("  Derleme tamam: {0} yapilandirmasi." -f $cfg) -ForegroundColor Green
+                break
+            }
+        }
+    }
+}
+finally {
+    Pop-Location
+}
+
+if (-not $derlendi) {
+    Write-Host '  UYARI: EXE yenilenmedi. CMake yapilandirmasini kontrol edin;' -ForegroundColor Yellow
+    Write-Host '         gerekirse yedegi geri yukleyin: .\RadarStatikOnarim.ps1 -GeriAl' -ForegroundColor Yellow
+}
+
+if (Test-Path -LiteralPath $exe) {
+    $info = Get-Item -LiteralPath $exe
+    Write-Host ''
+    Write-Host ("  EXE     : {0}" -f $info.FullName) -ForegroundColor Green
+    Write-Host ("  Tarih   : {0}" -f $info.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')) -ForegroundColor Green
+}
+
+Write-Baslik 'BITTI'
+Write-Host ("  Aktif mod: {0}" -f $Mod) -ForegroundColor Cyan
+Write-Host '  Test: oyunu ac, botu calistir, C:\GMB\radar_debug.txt dosyasina bak.' -ForegroundColor Cyan
+Write-Host '  Beklenen (Statik mod): has_self=1, x/y 40000-60000, isimler Canavar/Metin/OKCU gibi.' -ForegroundColor Cyan
+Write-Host '  Not (V2 mod): radar_debug.txt GUNCELLENMEZ; debug yazici statik blogun icindedir.' -ForegroundColor Cyan
+Write-Host '' -ForegroundColor Cyan
+Write-Host '  Mod degistirmek icin:' -ForegroundColor Cyan
+Write-Host '    .\RadarStatikOnarim.ps1 -Mod V2        (deneysel +0x04 yolu)' -ForegroundColor Cyan
+Write-Host '    .\RadarStatikOnarim.ps1 -Mod Statik    (oturumlar arasi sabit blok)' -ForegroundColor Cyan

@@ -1,0 +1,243 @@
+    // GMB_KIMLIK_V1
+    // 1) ISIM: pencere basligina GEREK YOK. Varlik nesneleri uzerinde ofset oylamasi:
+    //    her ofset icin kac varlikta gecerli isim cikiyor ve kac farkli isim var.
+    // 2) SEVIYE: paneldeki HP degeri bellekte DWORD (ve float) olarak aranir;
+    //    adayin 16 bayt gerisi LEVEL olmali (1..130) ve +4'u MAX_HP olmali (>= HP).
+    // 3) SINIF: oyuncu nesnesindeki irk alani; varliklarin irki buyuktur olcutu.
+    // Durum satiri ust baslikta gorunur (N/L/R ofsetleri).
+    {
+        static int k_try = 0;
+        static std::uint64_t k_next = 0;
+        static std::uintptr_t k_level_addr = 0;
+        static int k_level_mode = 0;
+        static std::uint32_t k_name_off = 0;
+        static std::uint32_t k_race_off = 0;
+        static int k_hp_hits = 0;
+
+        auto k_name_read = [&](std::uintptr_t object, std::uint32_t off, char* out) -> bool {
+            out[0] = 0;
+            char buf[40] = {};
+            if (reader_.ReadBytes(object + static_cast<std::uintptr_t>(off), buf, 36)) {
+                std::size_t len = 0;
+                while (len < 35 && buf[len] != 0) ++len;
+                if (len >= 3 && len <= 24) {
+                    const unsigned char first = static_cast<unsigned char>(buf[0]);
+                    int letters = 0;
+                    bool ok = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') ||
+                              first >= 0xC0;
+                    for (std::size_t i = 0; ok && i < len; ++i) {
+                        const unsigned char ch = static_cast<unsigned char>(buf[i]);
+                        if (ch < 0x20 || ch == 0x7F) ok = false;
+                        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) ++letters;
+                    }
+                    if (ok && letters >= 2) {
+                        std::memcpy(out, buf, len);
+                        out[len] = 0;
+                        return true;
+                    }
+                }
+            }
+            std::uint32_t pointer = 0;
+            if (!reader_.Read(object + static_cast<std::uintptr_t>(off), pointer)) return false;
+            if (pointer < 0x10000 || pointer >= 0x7FFE0000u) return false;
+            char buf2[40] = {};
+            if (!reader_.ReadBytes(static_cast<std::uintptr_t>(pointer), buf2, 36)) return false;
+            std::size_t len2 = 0;
+            while (len2 < 35 && buf2[len2] != 0) ++len2;
+            if (len2 < 3 || len2 > 24) return false;
+            const unsigned char f2 = static_cast<unsigned char>(buf2[0]);
+            int letters2 = 0;
+            bool ok2 = (f2 >= 'A' && f2 <= 'Z') || (f2 >= 'a' && f2 <= 'z') || f2 >= 0xC0;
+            for (std::size_t i = 0; ok2 && i < len2; ++i) {
+                const unsigned char ch = static_cast<unsigned char>(buf2[i]);
+                if (ch < 0x20 || ch == 0x7F) ok2 = false;
+                if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) ++letters2;
+            }
+            if (!ok2 || letters2 < 2) return false;
+            std::memcpy(out, buf2, len2);
+            out[len2] = 0;
+            return true;
+        };
+
+        if (k_name_off == 0 && position_base_ != 0 && frame.entities.size() >= 5) {
+            std::vector<std::uintptr_t> objs;
+            for (const Entity& e : frame.entities) {
+                if (e.address != 0 && objs.size() < 24) objs.push_back(e.address);
+            }
+            int best_off = -1;
+            int best_hit = 0;
+            int best_distinct = 0;
+            for (std::uint32_t off = 0x10; off + 4 <= 0x600; off += 4) {
+                int hit = 0;
+                int distinct = 0;
+                char seen[24][32] = {};
+                for (std::size_t i = 0; i < objs.size(); ++i) {
+                    char nm[36] = {};
+                    if (!k_name_read(objs[i], off, nm)) continue;
+                    ++hit;
+                    bool dup = false;
+                    for (int q = 0; q < distinct; ++q) {
+                        if (std::strcmp(seen[q], nm) == 0) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup && distinct < 24) {
+                        std::strncpy(seen[distinct], nm, 31);
+                        seen[distinct][31] = 0;
+                        ++distinct;
+                    }
+                }
+                if (hit * 10 < static_cast<int>(objs.size()) * 8) continue;
+                if (distinct < 3) continue;
+                if (hit > best_hit || (hit == best_hit && distinct > best_distinct)) {
+                    best_hit = hit;
+                    best_distinct = distinct;
+                    best_off = static_cast<int>(off);
+                }
+            }
+            if (best_off > 0) k_name_off = static_cast<std::uint32_t>(best_off);
+        }
+
+        if (k_name_off != 0) {
+            char nm[36] = {};
+            if (k_name_read(position_base_, k_name_off, nm) && nm[0] != 0) {
+                player.name = std::string(nm);
+                player.identity_valid = true;
+            }
+            Gm().name_off = k_name_off;
+        }
+
+        const std::uint64_t now = TickMs();
+        if (k_level_addr == 0 && k_try < 8 && now >= k_next && player.hp_valid &&
+            player.hp > 0) {
+            ++k_try;
+            k_next = now + 6000;
+            const std::uint32_t want_hp = static_cast<std::uint32_t>(player.hp);
+            const float want_hp_f = static_cast<float>(player.hp);
+            const std::uint64_t start = TickMs();
+            std::vector<std::uint8_t> buf(0x10000, 0);
+            std::uintptr_t cur = 0x10000;
+            int hits = 0;
+            while (cur < 0x7FFE0000u && k_level_addr == 0 && (TickMs() - start) < 5000) {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(cur), &mbi,
+                                   sizeof(mbi)) != sizeof(mbi)) {
+                    break;
+                }
+                const std::uintptr_t rb = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+                const std::size_t rs = static_cast<std::size_t>(mbi.RegionSize);
+                if (rs == 0) break;
+                const std::uintptr_t re = rb + rs;
+                if (re <= cur) break;
+                const bool okp = (mbi.State == MEM_COMMIT) &&
+                                 ((mbi.Protect & PAGE_GUARD) == 0) &&
+                                 ((mbi.Protect & PAGE_NOACCESS) == 0) &&
+                                 MemoryReader::IsWritableProtection(mbi.Protect);
+                if (okp) {
+                    std::uintptr_t c = rb;
+                    while (c + 4 <= re && k_level_addr == 0 && (TickMs() - start) < 5000) {
+                        if (!reader_.ReadBytes(c, buf.data(), buf.size())) break;
+                        for (std::size_t i = 0; i + 16 <= buf.size(); i += 4) {
+                            std::uint32_t v0 = 0;
+                            float f0 = 0.0F;
+                            std::memcpy(&v0, buf.data() + i, 4);
+                            std::memcpy(&f0, buf.data() + i, 4);
+                            const bool is_dword = (v0 == want_hp);
+                            const bool is_float = (f0 == want_hp_f);
+                            if (!is_dword && !is_float) continue;
+                            if (c + i < 0x20) continue;
+                            std::uint32_t lvl = 0;
+                            if (!reader_.Read(c + i - 16, lvl)) continue;
+                            if (lvl < 1 || lvl > 130) continue;
+                            std::uint32_t mhp = 0;
+                            float mhp_f = 0.0F;
+                            if (!reader_.Read(c + i + 4, mhp)) continue;
+                            std::memcpy(&mhp_f, &mhp, 4);
+                            const bool max_ok = is_dword ? (mhp >= want_hp && mhp <= want_hp * 200u)
+                                                         : (mhp_f >= want_hp_f &&
+                                                            mhp_f <= want_hp_f * 200.0F);
+                            ++hits;
+                            if (!max_ok) continue;
+                            k_level_addr = c + i - 16;
+                            k_level_mode = is_dword ? 1 : 2;
+                            break;
+                        }
+                        c += buf.size();
+                    }
+                }
+                cur = re;
+            }
+            k_hp_hits = hits;
+        }
+
+        if (k_race_off == 0 && position_base_ != 0 && frame.entities.size() >= 8) {
+            std::vector<std::uint8_t> pbuf(0x600, 0);
+            if (reader_.ReadBytes(position_base_, pbuf.data(), pbuf.size())) {
+                int best = -1;
+                int best_score = -1000000;
+                const int total = static_cast<int>(frame.entities.size());
+                for (std::uint32_t off = 0x10; off + 4 <= 0x600; off += 4) {
+                    std::uint32_t pv = 0;
+                    std::memcpy(&pv, pbuf.data() + off, 4);
+                    if (pv > 8) continue;
+                    int big = 0;
+                    std::uint32_t distinct[24] = {};
+                    int distinct_count = 0;
+                    bool read_ok = true;
+                    for (const Entity& e : frame.entities) {
+                        std::uint32_t ev = 0;
+                        if (e.address == 0 ||
+                            !reader_.Read(e.address + static_cast<std::uintptr_t>(off), ev)) {
+                            read_ok = false;
+                            break;
+                        }
+                        if (ev > 8) {
+                            ++big;
+                            bool seen = false;
+                            for (int q = 0; q < distinct_count; ++q) {
+                                if (distinct[q] == ev) {
+                                    seen = true;
+                                    break;
+                                }
+                            }
+                            if (!seen && distinct_count < 24) {
+                                distinct[distinct_count] = ev;
+                                ++distinct_count;
+                            }
+                        }
+                    }
+                    if (!read_ok) continue;
+                    if (big * 2 < total) continue;
+                    if (distinct_count < 2) continue;
+                    const int score = big * 4 - distinct_count * 3;
+                    if (score > best_score) {
+                        best_score = score;
+                        best = static_cast<int>(off);
+                    }
+                }
+                if (best >= 0) k_race_off = static_cast<std::uint32_t>(best);
+            }
+        }
+
+        if (k_level_addr != 0) {
+            std::uint32_t lv = 0;
+            if (reader_.Read(k_level_addr, lv) && lv >= 1 && lv <= 130) player.level = lv;
+        }
+        if (k_race_off != 0) {
+            std::uint32_t race = 0;
+            if (reader_.Read(position_base_ + static_cast<std::uintptr_t>(k_race_off), race) &&
+                race <= 8) {
+                static const char* kJobs[5] = {"Savasci", "Ninja", "Sura", "Saman", "Lycan"};
+                player.job = (race == 8) ? kJobs[4] : kJobs[race % 4];
+            }
+        }
+
+        {
+            char status[160] = {};
+            std::snprintf(status, sizeof(status), " | N:0x%X L:0x%X(m%d,h%d) R:0x%X hp:%d",
+                          k_name_off, static_cast<unsigned int>(k_level_addr), k_level_mode,
+                          k_hp_hits, k_race_off, player.hp);
+            frame.connection_text = std::string("Bagli") + status;
+        }
+    }

@@ -47,7 +47,7 @@
                     std::uintptr_t v1_c = v1_rb;
                     while (v1_c + 4 <= v1_re && v1_obj.size() < 400 &&
                            v1_scanned < v1_budget && (TickMs() - v1_t0) < 9000) {
-                        std::size_t v1_n = 0;
+                        SIZE_T v1_n = 0;
                         if (!ReadProcessMemory(v1_h, reinterpret_cast<LPCVOID>(v1_c),
                                                v1_chunk.data(), 0x10000, &v1_n) ||
                             v1_n < 4) {
@@ -132,7 +132,7 @@
             std::vector<std::uintptr_t> v1_kept;
             for (std::size_t v1_o = 0; v1_o < v1_obj.size(); ++v1_o) {
                 std::vector<std::uint8_t> v1_ob(v1_objsz, 0);
-                std::size_t v1_got = 0;
+                SIZE_T v1_got = 0;
                 if (!ReadProcessMemory(v1_h, reinterpret_cast<LPCVOID>(v1_obj[v1_o]),
                                        v1_ob.data(), v1_objsz, &v1_got) ||
                     v1_got < v1_objsz) {
@@ -147,7 +147,7 @@
             std::vector<std::uintptr_t> v1_pkept;
             for (std::size_t v1_o = 0; v1_o < v1_ply.size(); ++v1_o) {
                 std::vector<std::uint8_t> v1_ob(v1_objsz, 0);
-                std::size_t v1_got = 0;
+                SIZE_T v1_got = 0;
                 if (!ReadProcessMemory(v1_h, reinterpret_cast<LPCVOID>(v1_ply[v1_o]),
                                        v1_ob.data(), v1_objsz, &v1_got) ||
                     v1_got < v1_objsz) {
@@ -165,7 +165,7 @@
                 if (v1_chk(v1_b + v1_off, v1_objsz - v1_off, v1_out)) return true;
                 const std::uint32_t v1_pv = v1_u32(v1_b + v1_off);
                 if (v1_pv < 0x10000u || v1_pv >= 0x7FFF0000u) return false;
-                std::size_t v1_g2 = 0;
+                SIZE_T v1_g2 = 0;
                 if (!ReadProcessMemory(v1_h,
                         reinterpret_cast<LPCVOID>(static_cast<std::uintptr_t>(v1_pv)),
                         v1_one.data(), 0x40, &v1_g2) || v1_g2 < 8) {

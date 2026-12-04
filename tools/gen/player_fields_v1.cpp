@@ -84,7 +84,7 @@
                     std::uintptr_t v1_c = v1_rb;
                     while (v1_c + 4 <= v1_re && v1_obj == 0 &&
                            (TickMs() - v1_s0) < 9000) {
-                        std::size_t v1_n = 0;
+                        SIZE_T v1_n = 0;
                         if (!ReadProcessMemory(v1_h, reinterpret_cast<LPCVOID>(v1_c),
                                                v1_chunk.data(), 0x10000, &v1_n) || v1_n < 4) {
                             break;
@@ -98,7 +98,7 @@
                                 (static_cast<std::uint32_t>(v1_chunk[v1_i + 3]) << 24);
                             if (v1_w != v1_pvt) continue;
                             const std::uintptr_t v1_cand = v1_c + v1_i;
-                            std::size_t v1_g = 0;
+                            SIZE_T v1_g = 0;
                             std::vector<std::uint8_t> v1_ob(v1_objsz, 0);
                             if (!ReadProcessMemory(v1_h,
                                     reinterpret_cast<LPCVOID>(v1_cand),
@@ -134,7 +134,7 @@
                                     if (v1_nf) break;
                                     const std::uint32_t v1_pv = v1_u32(v1_p);
                                     if (v1_pv < 0x10000u || v1_pv >= 0x7FFF0000u) continue;
-                                    std::size_t v1_g2 = 0;
+                                    SIZE_T v1_g2 = 0;
                                     if (!ReadProcessMemory(v1_h,
                                             reinterpret_cast<LPCVOID>(
                                                 static_cast<std::uintptr_t>(v1_pv)),
@@ -196,7 +196,7 @@
             }
         } else if (v1_phase == 1 && v1_obj != 0) {
             if (TickMs() >= v1_t0) {
-                std::size_t v1_g = 0;
+                SIZE_T v1_g = 0;
                 if (ReadProcessMemory(v1_h, reinterpret_cast<LPCVOID>(v1_obj),
                                       v1_buf.data(), v1_objsz, &v1_g) && v1_g >= v1_objsz) {
                     for (int v1_k = 0; v1_k < v1_noff; ++v1_k) {
@@ -351,7 +351,7 @@
                     std::uintptr_t v1b_c = v1b_rb;
                     while (v1b_c + 4 <= v1b_re && v1b_hit.size() < 64 &&
                            (TickMs() - v1b_t0) < 9000) {
-                        std::size_t v1b_n = 0;
+                        SIZE_T v1b_n = 0;
                         if (!ReadProcessMemory(v1_h, reinterpret_cast<LPCVOID>(v1b_c),
                                                v1b_chunk.data(), 0x10000, &v1b_n) || v1b_n < 4) {
                             break;

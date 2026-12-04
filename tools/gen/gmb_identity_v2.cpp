@@ -17,6 +17,8 @@
         static int k_cal_try = 0;
         static int k_cal_found = 0;
         static bool k_cal_done = false;
+        static int k_level_off = -1;
+        static std::uint64_t k_lvl_next = 0;
         static std::uint64_t k_cal_next = 0;
         static std::uint32_t k_probe[12] = {};
         static int k_probe_n = 0;
@@ -179,6 +181,31 @@
         }
 
         const std::uint64_t now = TickMs();
+
+        // SEVIYE KALIBRASYONU: oyuncu nesnesinde degeri 31 olan DWORD; +16/+20/+24 baytinda
+        // panel HP'si varsa LEVEL'dir (spec: LEVEL ... HP arasi 4 DWORD = 16 bayt).
+        if (k_level_off < 0 && k_level_addr == 0 && position_base_ != 0 && player.hp_valid &&
+            player.hp > 0 && now >= k_lvl_next) {
+            k_lvl_next = now + 3000;
+            std::vector<std::uint8_t> lbuf(0x4000, 0);
+            if (reader_.ReadBytes(position_base_, lbuf.data(), lbuf.size())) {
+                static const std::uint32_t kKnownLevel = 31;
+                static const std::uint32_t kGap[3] = {16, 20, 24};
+                for (std::uint32_t off = 0x10; off + 4 <= 0x4000 && k_level_off < 0; off += 4) {
+                    std::uint32_t v = 0;
+                    std::memcpy(&v, lbuf.data() + off, 4);
+                    if (v != kKnownLevel) continue;
+                    for (int q = 0; q < 3; ++q) {
+                        std::uint32_t hv = 0;
+                        if (!reader_.Read(position_base_ + static_cast<std::uintptr_t>(off + kGap[q]), hv)) break;
+                        if (hv == static_cast<std::uint32_t>(player.hp)) {
+                            k_level_off = static_cast<int>(off);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if (k_level_addr == 0 && k_try < 8 && now >= k_next && player.hp_valid &&
             player.hp > 0) {
             ++k_try;
@@ -321,7 +348,13 @@
             }
         }
 
-        if (k_level_addr != 0) {
+        if (k_level_off >= 0) {
+            std::uint32_t lv = 0;
+            if (reader_.Read(position_base_ + static_cast<std::uintptr_t>(k_level_off), lv) &&
+                lv >= 1 && lv <= 130) {
+                player.level = lv;
+            }
+        } else if (k_level_addr != 0) {
             std::uint32_t lv = 0;
             if (reader_.Read(k_level_addr, lv) && lv >= 1 && lv <= 130) player.level = lv;
         }
@@ -334,7 +367,7 @@
             }
         }
 
-        if ((k_name_off == 0 || k_level_addr == 0) && !frame.entities.empty()) {
+        if ((k_name_off == 0 || (k_level_addr == 0 && k_level_off < 0)) && !frame.entities.empty()) {
             char probe[128] = {};
             int used = 0;
             if (k_name_off != 0) {
@@ -345,6 +378,8 @@
                                       "N%X L%X h%d R%X P%X", k_name_off,
                                       static_cast<unsigned int>(k_level_addr), k_hp_hits,
                                       k_race_off, static_cast<unsigned int>(k_self_hp_off));
+                used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
+                                      " V%X", static_cast<unsigned int>(k_level_off));
             } else {
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       "N%X L%X h%d R%X", k_name_off,

@@ -15,6 +15,10 @@
         static int k_hp_hits = 0;
         static std::uintptr_t k_fb_addr = 0;
         static std::uintptr_t k_semi_addr = 0;
+        static int k_hpfix_try = 0;
+        static std::uint64_t k_hpfix_next = 0;
+        static int k_hp_seen = 0;
+        static int k_sp_near = 0;
         static int k_self_hp_off = -1;
         static int k_cal_try = 0;
         static int k_shape_hits = 0;
@@ -238,6 +242,87 @@
         }
 
         const std::uint64_t now = TickMs();
+
+        // KESIN YOL (varsayimsiz): oyuncu durumu tek yapidadir -> HP ile SP yakindir.
+        //   1) bellekte dword == HP (panel) bul
+        //   2) +-0x200 bayt icinde dword == SP (panel) ara
+        //   3) ikisinin arasindaki bolgede dword == LEVEL ankraji (31) ara
+        // Alan sirasi VARSAYILMAZ; sadece "ayni yerde olmalari" kullanilir.
+        if (k_level_addr == 0 && k_level_off < 0 && k_hpfix_try < 4 && now >= k_hpfix_next &&
+            player.hp_valid && player.hp > 0 && player.sp_valid && player.sp > 0) {
+            ++k_hpfix_try;
+            k_hpfix_next = now + 6000;
+            const std::uint32_t want_hp2 = static_cast<std::uint32_t>(player.hp);
+            const std::uint32_t want_sp2 = static_cast<std::uint32_t>(player.sp);
+            const std::uint64_t hstart = TickMs();
+            std::vector<std::uint8_t> hbuf(0x10000, 0);
+            std::uintptr_t hpos = 0x10000;
+            int hp_seen = 0, sp_ok = 0;
+            while (hpos < 0x7FFE0000u && k_level_addr == 0 && (TickMs() - hstart) < 5000) {
+                MEMORY_BASIC_INFORMATION hmbi{};
+                if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(hpos), &hmbi,
+                                   sizeof(hmbi)) != sizeof(hmbi)) {
+                    break;
+                }
+                const std::uintptr_t hrb = reinterpret_cast<std::uintptr_t>(hmbi.BaseAddress);
+                const std::size_t hrs = static_cast<std::size_t>(hmbi.RegionSize);
+                if (hrs == 0) break;
+                const std::uintptr_t hre = hrb + hrs;
+                if (hre <= hpos) break;
+                const bool hok = (hmbi.State == MEM_COMMIT) && ((hmbi.Protect & PAGE_GUARD) == 0) &&
+                                 ((hmbi.Protect & PAGE_NOACCESS) == 0) &&
+                                 MemoryReader::IsWritableProtection(hmbi.Protect);
+                if (hok) {
+                    std::uintptr_t hc = hrb;
+                    while (hc + 4 <= hre && k_level_addr == 0 && (TickMs() - hstart) < 5000) {
+                        if (!reader_.ReadBytes(hc, hbuf.data(), hbuf.size())) break;
+                        for (std::size_t i = 0; i + 4 <= hbuf.size(); i += 4) {
+                            std::uint32_t hv = 0;
+                            std::memcpy(&hv, hbuf.data() + i, 4);
+                            if (hv != want_hp2) continue;
+                            ++hp_seen;
+                            const std::uintptr_t H = hc + i;
+                            // 2) cevresinde SP ara
+                            long sp_off = 0;
+                            bool sp_found = false;
+                            for (long off = -0x400; off <= 0x400; off += 4) {
+                                if (off == 0) continue;
+                                std::uint32_t sv = 0;
+                                const long long a2 = static_cast<long long>(H) + off;
+                                if (a2 < 0x10000) continue;
+                                if (!reader_.Read(static_cast<std::uintptr_t>(a2), sv)) continue;
+                                if (sv == want_sp2) {
+                                    sp_found = true;
+                                    sp_off = off;
+                                    break;
+                                }
+                            }
+                            if (!sp_found) continue;
+                            ++sp_ok;
+                            // 3) HP ile SP arasindaki bolgede (+biraz) LEVEL ankraji
+                            const long lo = (sp_off < 0 ? sp_off : 0) - 0x60;
+                            const long hi = (sp_off > 0 ? sp_off : 0) + 0x60;
+                            for (long off = lo; off <= hi; off += 4) {
+                                std::uint32_t lv2 = 0;
+                                const long long a3 = static_cast<long long>(H) + off;
+                                if (a3 < 0x10000) continue;
+                                if (!reader_.Read(static_cast<std::uintptr_t>(a3), lv2)) continue;
+                                if (lv2 != k_anchor_lvl) continue;
+                                k_level_addr = static_cast<std::uintptr_t>(a3);
+                                k_level_read = 0;
+                                k_level_mode = 3;
+                                break;
+                            }
+                            if (k_level_addr != 0) break;
+                        }
+                        hc += hbuf.size();
+                    }
+                }
+                hpos = hre;
+            }
+            k_hp_seen = hp_seen;
+            k_sp_near = sp_ok;
+        }
 
         // SEVIYE: DURUM DIZISI IMZASI (oncelik sirasi)
         //  Dizi: [LEVEL][EXP][NEXT_EXP][HP][MAX_HP][SP][MAX_SP]
@@ -646,8 +731,8 @@
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       " V%X", static_cast<unsigned int>(k_level_off));
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
-                                      " S%d/%d/%d E%d", k_shape_hits, k_anchor_hits, k_near_hits,
-                                      k_encoding);
+                                      " S%d/%d/%d E%d H%d/%d", k_shape_hits, k_anchor_hits, k_near_hits,
+                                      k_encoding, k_hp_seen, k_sp_near);
             } else {
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       "N%X L%X h%d R%X", k_name_off,

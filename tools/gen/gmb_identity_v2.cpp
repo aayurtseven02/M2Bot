@@ -18,6 +18,8 @@
         static int k_hpfix_try = 0;
         static std::uint64_t k_hpfix_next = 0;
         static int k_hp_seen = 0;
+        static long k_lvl_delta = 0;
+        static bool k_delta_done = false;
         static int k_diff_phase = 0;
         static std::uint32_t k_diff_hp = 0;
         static std::vector<std::uintptr_t> k_diff_cand;
@@ -68,6 +70,14 @@
                 if (ReadFile(hf, cb, 255, &rd, nullptr) && rd > 0) {
                     const char* p1 = std::strstr(cb, "name=");
                     if (p1 != nullptr) k_name_off = static_cast<std::uint32_t>(k_hex(p1 + 5));
+                    const char* p5 = std::strstr(cb, "lvldelta=");
+                    if (p5 != nullptr) {
+                        const char* q5 = p5 + 9;
+                        bool neg = false;
+                        if (*q5 == '-') { neg = true; ++q5; }
+                        const unsigned long dv = k_hex(q5);
+                        k_lvl_delta = neg ? -static_cast<long>(dv) : static_cast<long>(dv);
+                    }
                     const char* p4 = std::strstr(cb, "nexp=");
                     if (p4 != nullptr) {
                         const unsigned long ne = k_hex(p4 + 5);
@@ -283,6 +293,66 @@
 
         const std::uint64_t now = TickMs();
 
+        // HIZLI YOL: onceki acilista olculen "seviye - HP" farki varsa,
+        // HP degerini tasiyan adresler bulunup fark uygulanir. HP degisimi GEREKMEZ.
+        if (k_level_addr == 0 && k_level_off < 0 && k_lvl_delta != 0 && !k_delta_done &&
+            player.hp_valid && player.hp > 0) {
+            k_delta_done = true;
+            const std::uint32_t hp_now3 = static_cast<std::uint32_t>(player.hp);
+            const std::uint64_t fstart = TickMs();
+            std::vector<std::uint8_t> fbuf(0x10000, 0);
+            std::uintptr_t fpos = 0x10000;
+            std::uintptr_t best = 0;
+            bool best_is_anchor = false;
+            while (fpos < 0x7FFE0000u && (TickMs() - fstart) < 5000) {
+                MEMORY_BASIC_INFORMATION fmbi{};
+                if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(fpos), &fmbi,
+                                   sizeof(fmbi)) != sizeof(fmbi)) {
+                    break;
+                }
+                const std::uintptr_t frb = reinterpret_cast<std::uintptr_t>(fmbi.BaseAddress);
+                const std::size_t frs = static_cast<std::size_t>(fmbi.RegionSize);
+                if (frs == 0) break;
+                const std::uintptr_t fre = frb + frs;
+                if (fre <= fpos) break;
+                const bool fok = (fmbi.State == MEM_COMMIT) && ((fmbi.Protect & PAGE_GUARD) == 0) &&
+                                 ((fmbi.Protect & PAGE_NOACCESS) == 0) &&
+                                 MemoryReader::IsWritableProtection(fmbi.Protect);
+                if (fok) {
+                    std::uintptr_t fc = frb;
+                    while (fc + 4 <= fre && (TickMs() - fstart) < 5000) {
+                        if (!reader_.ReadBytes(fc, fbuf.data(), fbuf.size())) break;
+                        for (std::size_t i = 0; i + 4 <= fbuf.size(); i += 4) {
+                            std::uint32_t hv = 0;
+                            std::memcpy(&hv, fbuf.data() + i, 4);
+                            if (hv != hp_now3) continue;
+                            const long long lv_addr =
+                                static_cast<long long>(fc + i) + static_cast<long long>(k_lvl_delta);
+                            if (lv_addr < 0x10000) continue;
+                            std::uint32_t lv = 0;
+                            if (!reader_.Read(static_cast<std::uintptr_t>(lv_addr), lv)) continue;
+                            if (lv < 1u || lv > 130u) continue;
+                            if (lv == k_anchor_lvl) {
+                                best = static_cast<std::uintptr_t>(lv_addr);
+                                best_is_anchor = true;
+                                break;
+                            }
+                            if (best == 0) best = static_cast<std::uintptr_t>(lv_addr);
+                        }
+                        if (best_is_anchor) break;
+                        fc += fbuf.size();
+                    }
+                }
+                if (best_is_anchor) break;
+                fpos = fre;
+            }
+            if (best != 0) {
+                k_level_addr = best;
+                k_level_read = 0;
+                k_level_mode = 7;
+            }
+        }
+
         // KESIN OLCUM (Cheat Engine mantigi): panel HP'si degistiginde, bellekte
         // degeri onunla BIRLIKTE degisen adresler gercek HP alanidir. Seviye o alanin
         // +-0x100 baytindadir. Hicbir alan sirasi varsayilmaz.
@@ -350,6 +420,9 @@
                             k_level_addr = static_cast<std::uintptr_t>(a2);
                             k_level_read = 0;
                             k_level_mode = 6;
+                            k_lvl_delta = static_cast<long>(static_cast<long long>(a2) -
+                                                            static_cast<long long>(hpaddr));
+                            k_cfg_saved = false;
                             break;
                         }
                     }
@@ -881,14 +954,16 @@
             }
             k_cfg_saved = false;
         }
-        if (!k_cfg_saved && (k_name_off != 0 || k_level_off >= 0)) {
+        if (!k_cfg_saved && (k_name_off != 0 || k_level_off >= 0 || k_lvl_delta != 0)) {
             k_cfg_saved = true;
             HANDLE hw = CreateFileA(kCfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
             if (hw != INVALID_HANDLE_VALUE) {
                 char cb[128] = {};
-                const int n = std::snprintf(cb, sizeof(cb), "name=%X\nlvl=%X\nlvlv=%X\nnexp=%X\n", k_name_off,
+                const int n = std::snprintf(cb, sizeof(cb), "name=%X\nlvl=%X\nlvlv=%X\nnexp=%X\nlvldelta=%s%lX\n", k_name_off,
                                             static_cast<unsigned int>(k_level_off < 0 ? 0 : k_level_off),
-                                            k_anchor_lvl, k_anchor_nexp);
+                                            k_anchor_lvl, k_anchor_nexp,
+                                            (k_lvl_delta < 0 ? "-" : ""),
+                                            static_cast<unsigned long>(k_lvl_delta < 0 ? -k_lvl_delta : k_lvl_delta));
                 DWORD wr = 0;
                 if (n > 0) WriteFile(hw, cb, static_cast<DWORD>(n), &wr, nullptr);
                 CloseHandle(hw);

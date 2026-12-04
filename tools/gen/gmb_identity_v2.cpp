@@ -105,7 +105,13 @@
                 player.name = std::string(nm);
                 player.identity_valid = true;
             }
-            Gm().name_off = k_name_off;
+            for (Entity& e : frame.entities) {
+                if (e.address == 0 || e.address == position_base_) continue;
+                char en[36] = {};
+                if (k_name_read(e.address, k_name_off, en) && en[0] != 0) {
+                    e.name = std::string(en);
+                }
+            }
         }
 
         const std::uint64_t now = TickMs();

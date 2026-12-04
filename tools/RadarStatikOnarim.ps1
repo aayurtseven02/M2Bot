@@ -66,6 +66,7 @@ param(
     [switch]$TaniKapat,
     [switch]$TaniAcik,
     [switch]$DerlemeYok,
+    [switch]$BaslatmaYok,
     [switch]$Rapor
 )
 
@@ -282,49 +283,100 @@ if ($DerlemeYok) {
     return
 }
 
-if (-not (Test-Path -LiteralPath $BuildDizini)) {
-    Write-Host "  Build klasoru yok: $BuildDizini (derleme atlandi)" -ForegroundColor Yellow
-    return
+# cmake.exe genelde PATH'te olmaz; C:\GMB\build_radar_fix.ps1 ile ayni mantik:
+# once CMakeCache.txt icindeki CMAKE_COMMAND, sonra bilinen kurulum yollari.
+function Find-CMake {
+    $Candidates = @()
+
+    $Command = Get-Command cmake.exe -ErrorAction SilentlyContinue
+    if ($Command -and $Command.Source) {
+        $Candidates += $Command.Source
+    }
+
+    $Cache = Join-Path $BuildDizini 'CMakeCache.txt'
+    if (Test-Path -LiteralPath $Cache) {
+        $CommandEntry = Select-String -Path $Cache -Pattern '^CMAKE_COMMAND:INTERNAL=(.+)$' | Select-Object -First 1
+        if ($CommandEntry) {
+            $Candidates += $CommandEntry.Matches[0].Groups[1].Value.Trim()
+        }
+        $RootEntry = Select-String -Path $Cache -Pattern '^CMAKE_ROOT:INTERNAL=(.+)$' | Select-Object -First 1
+        if ($RootEntry) {
+            $CMakeRoot = $RootEntry.Matches[0].Groups[1].Value.Trim()
+            $Candidates += Join-Path (Split-Path -Parent (Split-Path -Parent $CMakeRoot)) 'bin\cmake.exe'
+        }
+    }
+
+    $Candidates += "$env:ProgramFiles\CMake\bin\cmake.exe"
+    $Candidates += "${env:ProgramFiles(x86)}\CMake\bin\cmake.exe"
+    $Candidates += "$env:LOCALAPPDATA\Programs\CMake\bin\cmake.exe"
+    $Candidates += 'C:\GMB\cmake\bin\cmake.exe'
+    $Candidates += 'C:\GMB\tools\cmake\bin\cmake.exe'
+
+    foreach ($Candidate in $Candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($Candidate) -and
+            (Test-Path -LiteralPath $Candidate -PathType Leaf)) {
+            return $Candidate
+        }
+    }
+
+    $VsPatterns = @(
+        "$env:ProgramFiles\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe",
+        "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    )
+    foreach ($Pattern in $VsPatterns) {
+        $Found = Get-ChildItem -Path $Pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($Found) { return $Found.FullName }
+    }
+
+    return $null
 }
 
 Write-Baslik 'DERLEME'
+
+if (-not (Test-Path -LiteralPath $BuildDizini)) {
+    Write-Host "  HATA: Build klasoru yok: $BuildDizini" -ForegroundColor Red
+    Write-Host '        Kaynak dosya yamalandi ama derlenmedi.' -ForegroundColor Red
+    return
+}
+
+$CMake = Find-CMake
+if (-not $CMake) {
+    Write-Host '  HATA: cmake.exe bulunamadi.' -ForegroundColor Red
+    Write-Host ('  Aranan yer: {0}\CMakeCache.txt icindeki CMAKE_COMMAND satiri' -f $BuildDizini) -ForegroundColor Yellow
+    Write-Host '  Cozum: C:\GMB\build_radar_fix.ps1 dosyasini kullanin (cmake yolunu kendisi bulur).' -ForegroundColor Yellow
+    return
+}
+Write-Host "  CMake : $CMake" -ForegroundColor DarkGray
+
+# Calisan uygulama EXE'yi kilitler; derleme oncesi kapatilir.
+$calisan = Get-Process -Name 'GameMemoryBridgeHost' -ErrorAction SilentlyContinue
+if ($calisan) {
+    Write-Host '  GameMemoryBridgeHost kapatiliyor...' -ForegroundColor DarkGray
+    $calisan | Stop-Process -Force
+    Start-Sleep -Milliseconds 700
+}
+
+Write-Host "  Derleniyor: --build `"$BuildDizini`" --target GameMemoryBridgeHost --config Release" -ForegroundColor DarkGray
+& $CMake --build $BuildDizini --target GameMemoryBridgeHost --config Release
+if ($LASTEXITCODE -ne 0) {
+    Write-Host ("  HATA: Derleme basarisiz (cikis kodu {0})." -f $LASTEXITCODE) -ForegroundColor Red
+    Write-Host '  Geri almak icin: .\RadarStatikOnarim.ps1 -GeriAl' -ForegroundColor Yellow
+    return
+}
+
 $exe = Join-Path $BuildDizini 'bin\GameMemoryBridgeHost.exe'
-$oncekiTarih = if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).LastWriteTimeUtc } else { [datetime]::MinValue }
-$derlendi = $false
-
-Push-Location -LiteralPath $BuildDizini
-try {
-    foreach ($cfg in @('Release', 'Debug')) {
-        Write-Host ("  cmake --build $BuildDizini --config $cfg") -ForegroundColor DarkGray
-        & cmake --build $BuildDizini --config $cfg
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host ("  {0} derlemesi basarisiz (kod {1})." -f $cfg, $LASTEXITCODE) -ForegroundColor Yellow
-            continue
-        }
-        if (Test-Path -LiteralPath $exe) {
-            $yeniTarih = (Get-Item -LiteralPath $exe).LastWriteTimeUtc
-            if ($yeniTarih -gt $oncekiTarih) {
-                $derlendi = $true
-                Write-Host ("  Derleme tamam: {0} yapilandirmasi." -f $cfg) -ForegroundColor Green
-                break
-            }
-        }
-    }
-}
-finally {
-    Pop-Location
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    Write-Host "  HATA: Derleme bitti ama EXE yok: $exe" -ForegroundColor Red
+    return
 }
 
-if (-not $derlendi) {
-    Write-Host '  UYARI: EXE yenilenmedi. CMake yapilandirmasini kontrol edin;' -ForegroundColor Yellow
-    Write-Host '         gerekirse yedegi geri yukleyin: .\RadarStatikOnarim.ps1 -GeriAl' -ForegroundColor Yellow
-}
+$info = Get-Item -LiteralPath $exe
+Write-Host ("  EXE   : {0}" -f $info.FullName) -ForegroundColor Green
+Write-Host ("  Tarih : {0}" -f $info.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')) -ForegroundColor Green
 
-if (Test-Path -LiteralPath $exe) {
-    $info = Get-Item -LiteralPath $exe
-    Write-Host ''
-    Write-Host ("  EXE     : {0}" -f $info.FullName) -ForegroundColor Green
-    Write-Host ("  Tarih   : {0}" -f $info.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')) -ForegroundColor Green
+if (-not $BaslatmaYok) {
+    Write-Host "  Baslatiliyor: $exe" -ForegroundColor Green
+    Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe)
 }
 
 Write-Baslik 'BITTI'

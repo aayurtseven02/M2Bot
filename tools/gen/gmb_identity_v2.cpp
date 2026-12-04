@@ -88,8 +88,8 @@
                         ++distinct;
                     }
                 }
-                if (hit * 10 < static_cast<int>(objs.size()) * 8) continue;
-                if (distinct < 3) continue;
+                if (hit < 2 || distinct < 2) continue;
+                if (hit * 10 < static_cast<int>(objs.size()) * 5) continue;
                 if (hit > best_hit || (hit == best_hit && distinct > best_distinct)) {
                     best_hit = hit;
                     best_distinct = distinct;
@@ -155,7 +155,22 @@
                             if (c + i < 0x20) continue;
                             std::uint32_t lvl = 0;
                             if (!reader_.Read(c + i - 16, lvl)) continue;
-                            if (lvl < 1 || lvl > 130) continue;
+                            bool lvl_ok = (lvl >= 1 && lvl <= 130);
+                            std::uintptr_t lvl_addr = c + i - 16;
+                            if (!lvl_ok) {
+                                static const int kBack[2] = {-12, -20};
+                                for (int q = 0; q < 2; ++q) {
+                                    const long long a2 = static_cast<long long>(c + i) + kBack[q];
+                                    if (a2 < 0x10000) continue;
+                                    if (!reader_.Read(static_cast<std::uintptr_t>(a2), lvl)) continue;
+                                    if (lvl >= 1 && lvl <= 130) {
+                                        lvl_ok = true;
+                                        lvl_addr = static_cast<std::uintptr_t>(a2);
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!lvl_ok) continue;
                             std::uint32_t mhp = 0;
                             float mhp_f = 0.0F;
                             if (!reader_.Read(c + i + 4, mhp)) continue;
@@ -165,7 +180,7 @@
                                                             mhp_f <= want_hp_f * 200.0F);
                             ++hits;
                             if (!max_ok) continue;
-                            k_level_addr = c + i - 16;
+                            k_level_addr = lvl_addr;
                             k_level_mode = is_dword ? 1 : 2;
                             break;
                         }
@@ -237,6 +252,13 @@
                 static const char* kJobs[5] = {"Savasci", "Ninja", "Sura", "Saman", "Lycan"};
                 player.job = (race == 8) ? kJobs[4] : kJobs[race % 4];
             }
+        }
+
+        if ((k_name_off == 0 || k_level_addr == 0) && !frame.entities.empty()) {
+            char probe[64] = {};
+            std::snprintf(probe, sizeof(probe), "N%X L%X h%d R%X", k_name_off,
+                          static_cast<unsigned int>(k_level_addr), k_hp_hits, k_race_off);
+            player.name = std::string(probe);
         }
 
         {

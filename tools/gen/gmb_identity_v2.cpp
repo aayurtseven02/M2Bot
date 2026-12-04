@@ -21,6 +21,7 @@
         static std::uint64_t k_cal_next = 0;
         static int k_level_off = -1;
         static std::uint64_t k_lvl_next = 0;
+        static std::uint32_t k_anchor_lvl = 31;
         static bool k_cfg_loaded = false;
         static bool k_cfg_saved = false;
         static const char* kCfgPath = "C:\\GMB\\kimlik_off.txt";
@@ -49,6 +50,11 @@
                 if (ReadFile(hf, cb, 255, &rd, nullptr) && rd > 0) {
                     const char* p1 = std::strstr(cb, "name=");
                     if (p1 != nullptr) k_name_off = static_cast<std::uint32_t>(k_hex(p1 + 5));
+                    const char* p3 = std::strstr(cb, "lvlv=");
+                    if (p3 != nullptr) {
+                        const unsigned long lv = k_hex(p3 + 5);
+                        if (lv >= 1ul && lv <= 130ul) k_anchor_lvl = static_cast<std::uint32_t>(lv);
+                    }
                     const char* p2 = std::strstr(cb, "lvl=");
                     if (p2 != nullptr) {
                         const unsigned long v = k_hex(p2 + 4);
@@ -221,95 +227,91 @@
 
         const std::uint64_t now = TickMs();
 
-        // SEVIYE: HP'den BAGIMSIZ. Iki yol:
-        //  A) seviye capasi (31) + 8..48 bayt sonrasinda HP -> nesne ici ofset
-        //  B) tum bellekte 31 + "iki ardisik esit sayi (HP/MAX_HP, 100..200000)" sekli
+        // SEVIYE: ANKRAJ (son bilinen deger) + DURUM DIZISI IMZASI
+        //  Imza: [LEVEL][EXP][NEXT_EXP][HP][MAX_HP][SP][MAX_SP]
+        //        -> LEVEL'den 12 ve 20 bayt sonra IKI ARDISIK ESIT sayi.
+        //  A) deger == ankraj (varsayilan 31) + imza  -> kesin
+        //  B) A yoksa: imza yalnizca OYUNCU NESNESI icinde (yanlis pozitif azalir)
         if (k_level_off < 0 && k_level_addr == 0 && TickMs() >= k_lvl_next) {
             k_lvl_next = TickMs() + 5000;
-            static const std::uint32_t kKnownLevel = 31;  // sadece ipucu (puan)
-            const std::uint32_t want_hp =
-                (player.hp_valid && player.hp > 0) ? static_cast<std::uint32_t>(player.hp) : 0u;
-            if (position_base_ != 0) {
-                std::vector<std::uint8_t> lbuf(0x4000, 0);
-                if (reader_.ReadBytes(position_base_, lbuf.data(), lbuf.size())) {
-                    for (std::uint32_t off = 0x10; off + 4 <= 0x4000 && k_level_off < 0; off += 4) {
-                        std::uint32_t v = 0;
-                        std::memcpy(&v, lbuf.data() + off, 4);
-                        if (v != kKnownLevel) continue;
-                        if (want_hp == 0) continue;
-                        for (int d = 8; d <= 48; d += 4) {
-                            std::uint32_t hv = 0;
-                            if (!reader_.Read(position_base_ + static_cast<std::uintptr_t>(off + d), hv)) break;
-                            if (hv == want_hp) {
-                                k_level_off = static_cast<int>(off);
-                                break;
+            const std::uint32_t want_lvl = k_anchor_lvl;
+            auto shape_ok = [](const std::uint8_t* q, std::uint32_t& v0, std::uint32_t& v1) -> bool {
+                std::memcpy(&v0, q, 4);
+                std::memcpy(&v1, q + 4, 4);
+                std::uint32_t v2 = 0, hp1 = 0, hp2 = 0, sp1 = 0, sp2 = 0;
+                std::memcpy(&v2, q + 8, 4);
+                std::memcpy(&hp1, q + 12, 4);
+                std::memcpy(&hp2, q + 16, 4);
+                std::memcpy(&sp1, q + 20, 4);
+                std::memcpy(&sp2, q + 24, 4);
+                if (v0 < 1u || v0 > 130u) return false;
+                if (hp1 != hp2 || hp1 < 100u || hp1 > 2000000u) return false;
+                if (sp1 != sp2 || sp1 < 10u || sp1 > 1000000u) return false;
+                if (v2 != 0 && v2 < v1) return false;
+                return true;
+            };
+
+            // --- A) tum bellekte: deger == ankraj + imza ---
+            const std::uint64_t sstart = TickMs();
+            std::vector<std::uint8_t> sbuf(0x10000, 0);
+            std::uintptr_t spos = 0x10000;
+            int anchor_hits = 0;
+            int best_score = -1000000;
+            std::uintptr_t best_addr = 0;
+            while (spos < 0x7FFE0000u && (TickMs() - sstart) < 5000) {
+                MEMORY_BASIC_INFORMATION smbi{};
+                if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(spos), &smbi,
+                                   sizeof(smbi)) != sizeof(smbi)) {
+                    break;
+                }
+                const std::uintptr_t srb = reinterpret_cast<std::uintptr_t>(smbi.BaseAddress);
+                const std::size_t srs = static_cast<std::size_t>(smbi.RegionSize);
+                if (srs == 0) break;
+                const std::uintptr_t sre = srb + srs;
+                if (sre <= spos) break;
+                const bool sok = (smbi.State == MEM_COMMIT) && ((smbi.Protect & PAGE_GUARD) == 0) &&
+                                 ((smbi.Protect & PAGE_NOACCESS) == 0) &&
+                                 MemoryReader::IsWritableProtection(smbi.Protect);
+                if (sok) {
+                    std::uintptr_t sc = srb;
+                    while (sc + 4 <= sre && (TickMs() - sstart) < 5000) {
+                        if (!reader_.ReadBytes(sc, sbuf.data(), sbuf.size())) break;
+                        for (std::size_t i = 0; i + 32 <= sbuf.size(); i += 4) {
+                            std::uint32_t v0 = 0, v1 = 0;
+                            if (!shape_ok(sbuf.data() + i, v0, v1)) continue;
+                            // ankraj +-5: uygulama kapaliyken birkac seviye atlanmis olabilir
+                            if (v0 + 5u < want_lvl || v0 > want_lvl + 5u) continue;
+                            ++anchor_hits;
+                            int score = (v0 == want_lvl) ? 20 : 0;
+                            const long long a_ll = static_cast<long long>(sc + i);
+                            const long long b_ll = static_cast<long long>(position_base_);
+                            if (b_ll > 0 && a_ll >= b_ll && a_ll < b_ll + 0x20000) score += 100;
+                            if (v1 >= 1000u) score += 10;
+                            if (score > best_score) {
+                                best_score = score;
+                                best_addr = sc + i;
                             }
                         }
+                        sc += sbuf.size();
                     }
                 }
+                spos = sre;
             }
-            if (k_level_off < 0 && k_level_addr == 0 && k_try < 8) {
-                ++k_try;
-                // CAPASIZ IMZA: [LEVEL 1..130][EXP][NEXT_EXP][HP][MAX_HP][SP][MAX_SP]
-                //   -> LEVEL'den 12 ve 20 bayt sonra IKI ARDISIK ESIT sayi cifti.
-                // Seviye atlayinca da calisir; "31" bilgisine ihtiyac yok.
-                const std::uint64_t sstart = TickMs();
-                std::vector<std::uint8_t> sbuf(0x10000, 0);
-                std::uintptr_t spos = 0x10000;
-                int shape = 0;
-                int best_score = -1000000;
-                std::uintptr_t best_addr = 0;
-                while (spos < 0x7FFE0000u && (TickMs() - sstart) < 5000) {
-                    MEMORY_BASIC_INFORMATION smbi{};
-                    if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(spos), &smbi,
-                                       sizeof(smbi)) != sizeof(smbi)) {
+            if (best_addr != 0) k_level_addr = best_addr;
+
+            // --- B) yedek: imza sadece oyuncu nesnesi icinde ---
+            if (k_level_addr == 0 && k_level_off < 0 && position_base_ != 0) {
+                std::vector<std::uint8_t> obuf(0x20000, 0);
+                if (reader_.ReadBytes(position_base_, obuf.data(), obuf.size())) {
+                    for (std::size_t i = 0x10; i + 32 <= obuf.size(); i += 4) {
+                        std::uint32_t v0 = 0, v1 = 0;
+                        if (!shape_ok(obuf.data() + i, v0, v1)) continue;
+                        k_level_off = static_cast<int>(i);
                         break;
                     }
-                    const std::uintptr_t srb = reinterpret_cast<std::uintptr_t>(smbi.BaseAddress);
-                    const std::size_t srs = static_cast<std::size_t>(smbi.RegionSize);
-                    if (srs == 0) break;
-                    const std::uintptr_t sre = srb + srs;
-                    if (sre <= spos) break;
-                    const bool sok = (smbi.State == MEM_COMMIT) && ((smbi.Protect & PAGE_GUARD) == 0) &&
-                                     ((smbi.Protect & PAGE_NOACCESS) == 0) &&
-                                     MemoryReader::IsWritableProtection(smbi.Protect);
-                    if (sok) {
-                        std::uintptr_t sc = srb;
-                        while (sc + 4 <= sre && (TickMs() - sstart) < 5000) {
-                            if (!reader_.ReadBytes(sc, sbuf.data(), sbuf.size())) break;
-                            for (std::size_t i = 0; i + 32 <= sbuf.size(); i += 4) {
-                                std::uint32_t v0 = 0, v1 = 0, v2 = 0, hp1 = 0, hp2 = 0, sp1 = 0, sp2 = 0;
-                                std::memcpy(&v0, sbuf.data() + i, 4);
-                                if (v0 < 1u || v0 > 130u) continue;
-                                std::memcpy(&v1, sbuf.data() + i + 4, 4);
-                                std::memcpy(&v2, sbuf.data() + i + 8, 4);
-                                std::memcpy(&hp1, sbuf.data() + i + 12, 4);
-                                std::memcpy(&hp2, sbuf.data() + i + 16, 4);
-                                std::memcpy(&sp1, sbuf.data() + i + 20, 4);
-                                std::memcpy(&sp2, sbuf.data() + i + 24, 4);
-                                if (hp1 != hp2 || hp1 < 100u || hp1 > 2000000u) continue;
-                                if (sp1 != sp2 || sp1 < 10u || sp1 > 1000000u) continue;
-                                if (v2 != 0 && v2 < v1) continue;
-                                ++shape;
-                                int score = 0;
-                                const long long a_ll = static_cast<long long>(sc + i);
-                                const long long b_ll = static_cast<long long>(position_base_);
-                                if (b_ll > 0 && a_ll >= b_ll && a_ll < b_ll + 0x8000) score += 100;
-                                if (v1 >= 1000u) score += 10;
-                                if (v0 == kKnownLevel) score += 5;
-                                if (score > best_score) {
-                                    best_score = score;
-                                    best_addr = sc + i;
-                                }
-                            }
-                            sc += sbuf.size();
-                        }
-                    }
-                    spos = sre;
                 }
-                if (best_addr != 0) k_level_addr = best_addr;
-                k_shape_hits = shape;
             }
+            k_shape_hits = anchor_hits;
         }
 
         if (k_level_addr == 0 && k_try < 8 && now >= k_next && player.hp_valid &&
@@ -501,13 +503,18 @@
             player.name = std::string(probe);
         }
 
+        if (player.level >= 1 && player.level != k_anchor_lvl) {
+            k_anchor_lvl = player.level;
+            k_cfg_saved = false;
+        }
         if (!k_cfg_saved && (k_name_off != 0 || k_level_off >= 0)) {
             k_cfg_saved = true;
             HANDLE hw = CreateFileA(kCfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
             if (hw != INVALID_HANDLE_VALUE) {
                 char cb[128] = {};
-                const int n = std::snprintf(cb, sizeof(cb), "name=%X\nlvl=%X\n", k_name_off,
-                                            static_cast<unsigned int>(k_level_off < 0 ? 0 : k_level_off));
+                const int n = std::snprintf(cb, sizeof(cb), "name=%X\nlvl=%X\nlvlv=%X\n", k_name_off,
+                                            static_cast<unsigned int>(k_level_off < 0 ? 0 : k_level_off),
+                                            k_anchor_lvl);
                 DWORD wr = 0;
                 if (n > 0) WriteFile(hw, cb, static_cast<DWORD>(n), &wr, nullptr);
                 CloseHandle(hw);

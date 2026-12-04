@@ -325,8 +325,8 @@
 
                             if (v < 1u || v > 130u) continue;
                             const bool exact = (v == want_lvl);
-                            const bool near = (v + 5u >= want_lvl && v <= want_lvl + 5u);
-                            if (!exact && !near) continue;
+                            const bool lvl_near = (v + 5u >= want_lvl && v <= want_lvl + 5u);
+                            if (!exact && !lvl_near) continue;
                             const int base = exact ? 200 : 0;
                             const int sc1 = score_at(sbuf.data() + i, base);
                             if (sc1 <= -1000000) continue;

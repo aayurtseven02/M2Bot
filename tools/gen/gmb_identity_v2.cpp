@@ -13,6 +13,9 @@
         static std::uint32_t k_name_off = 0;
         static std::uint32_t k_race_off = 0;
         static int k_hp_hits = 0;
+        static int k_self_hp_off = -1;
+        static std::uint32_t k_probe[12] = {};
+        static int k_probe_n = 0;
 
         auto k_name_read = [&](std::uintptr_t object, std::uint32_t off, char* out) -> bool {
             out[0] = 0;
@@ -67,7 +70,7 @@
             int best_off = -1;
             int best_hit = 0;
             int best_distinct = 0;
-            for (std::uint32_t off = 0x10; off + 4 <= 0x600; off += 4) {
+            for (std::uint32_t off = 0x10; off + 4 <= 0x1400; off += 4) {
                 int hit = 0;
                 int distinct = 0;
                 char seen[24][32] = {};
@@ -179,7 +182,23 @@
                                                          : (mhp_f >= want_hp_f &&
                                                             mhp_f <= want_hp_f * 200.0F);
                             ++hits;
-                            if (!max_ok) continue;
+                            const long long k_base_ll = static_cast<long long>(position_base_);
+                            const long long k_a_ll = static_cast<long long>(c + i);
+                            const bool k_self_hit = (k_base_ll > 0 && k_a_ll >= k_base_ll &&
+                                                     k_a_ll < k_base_ll + 0x4000);
+                            if (k_self_hit) k_self_hp_off = static_cast<int>(k_a_ll - k_base_ll);
+                            if (hits <= 2) {
+                                const long long base_ll = k_base_ll;
+                                const long long a_ll = k_a_ll;
+                                for (int q = 0; q < 6 && k_probe_n < 12; ++q) {
+                                    static const int kRel[6] = {-16, -12, -8, -4, 4, 8};
+                                    std::uint32_t pv = 0;
+                                    if (reader_.Read(static_cast<std::uintptr_t>(a_ll + kRel[q]), pv)) {
+                                        k_probe[k_probe_n++] = pv;
+                                    }
+                                }
+                            }
+                            if (!max_ok && !k_self_hit) continue;
                             k_level_addr = lvl_addr;
                             k_level_mode = is_dword ? 1 : 2;
                             break;
@@ -193,12 +212,12 @@
         }
 
         if (k_race_off == 0 && position_base_ != 0 && frame.entities.size() >= 8) {
-            std::vector<std::uint8_t> pbuf(0x600, 0);
+            std::vector<std::uint8_t> pbuf(0x1400, 0);
             if (reader_.ReadBytes(position_base_, pbuf.data(), pbuf.size())) {
                 int best = -1;
                 int best_score = -1000000;
                 const int total = static_cast<int>(frame.entities.size());
-                for (std::uint32_t off = 0x10; off + 4 <= 0x600; off += 4) {
+                for (std::uint32_t off = 0x10; off + 4 <= 0x1400; off += 4) {
                     std::uint32_t pv = 0;
                     std::memcpy(&pv, pbuf.data() + off, 4);
                     if (pv > 8) continue;
@@ -255,9 +274,26 @@
         }
 
         if ((k_name_off == 0 || k_level_addr == 0) && !frame.entities.empty()) {
-            char probe[64] = {};
-            std::snprintf(probe, sizeof(probe), "N%X L%X h%d R%X", k_name_off,
-                          static_cast<unsigned int>(k_level_addr), k_hp_hits, k_race_off);
+            char probe[128] = {};
+            int used = 0;
+            if (k_name_off != 0) {
+                used = std::snprintf(probe, sizeof(probe), "%s ", player.name.c_str());
+            }
+            if (k_self_hp_off >= 0) {
+                used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
+                                      "N%X L%X h%d R%X P%X", k_name_off,
+                                      static_cast<unsigned int>(k_level_addr), k_hp_hits,
+                                      k_race_off, static_cast<unsigned int>(k_self_hp_off));
+            } else {
+                used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
+                                      "N%X L%X h%d R%X", k_name_off,
+                                      static_cast<unsigned int>(k_level_addr), k_hp_hits,
+                                      k_race_off);
+            }
+            for (int q = 0; q < k_probe_n && used < 96; ++q) {
+                used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
+                                      " %u", k_probe[q] < 100000u ? k_probe[q] : 0u);
+            }
             player.name = std::string(probe);
         }
 

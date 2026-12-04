@@ -15,12 +15,50 @@
         static int k_hp_hits = 0;
         static int k_self_hp_off = -1;
         static int k_cal_try = 0;
+        static int k_shape_hits = 0;
         static int k_cal_found = 0;
         static bool k_cal_done = false;
+        static std::uint64_t k_cal_next = 0;
         static int k_level_off = -1;
         static std::uint64_t k_lvl_next = 0;
-        static int k_shape_hits = 0;
-        static std::uint64_t k_cal_next = 0;
+        static bool k_cfg_loaded = false;
+        static bool k_cfg_saved = false;
+        static const char* kCfgPath = "C:\\GMB\\kimlik_off.txt";
+
+        auto k_hex = [](const char* t) -> unsigned long {
+            unsigned long v = 0;
+            while (*t) {
+                const char c = *t++;
+                int d = -1;
+                if (c >= '0' && c <= '9') d = c - '0';
+                else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+                else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+                if (d < 0) break;
+                v = v * 16ul + static_cast<unsigned long>(d);
+            }
+            return v;
+        };
+
+        // Onceki acilista olculen ofsetler: varsa arama yapilmaz.
+        if (!k_cfg_loaded) {
+            k_cfg_loaded = true;
+            HANDLE hf = CreateFileA(kCfgPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (hf != INVALID_HANDLE_VALUE) {
+                char cb[256] = {};
+                DWORD rd = 0;
+                if (ReadFile(hf, cb, 255, &rd, nullptr) && rd > 0) {
+                    const char* p1 = std::strstr(cb, "name=");
+                    if (p1 != nullptr) k_name_off = static_cast<std::uint32_t>(k_hex(p1 + 5));
+                    const char* p2 = std::strstr(cb, "lvl=");
+                    if (p2 != nullptr) {
+                        const unsigned long v = k_hex(p2 + 4);
+                        if (v != 0ul) k_level_off = static_cast<int>(v);
+                    }
+                    if (k_name_off != 0) k_cal_done = true;
+                }
+                CloseHandle(hf);
+            }
+        }
         static std::uint32_t k_probe[12] = {};
         static int k_probe_n = 0;
 
@@ -188,7 +226,7 @@
         //  B) tum bellekte 31 + "iki ardisik esit sayi (HP/MAX_HP, 100..200000)" sekli
         if (k_level_off < 0 && k_level_addr == 0 && TickMs() >= k_lvl_next) {
             k_lvl_next = TickMs() + 5000;
-            static const std::uint32_t kKnownLevel = 31;
+            static const std::uint32_t kKnownLevel = 31;  // sadece ipucu (puan)
             const std::uint32_t want_hp =
                 (player.hp_valid && player.hp > 0) ? static_cast<std::uint32_t>(player.hp) : 0u;
             if (position_base_ != 0) {
@@ -212,11 +250,16 @@
             }
             if (k_level_off < 0 && k_level_addr == 0 && k_try < 8) {
                 ++k_try;
+                // CAPASIZ IMZA: [LEVEL 1..130][EXP][NEXT_EXP][HP][MAX_HP][SP][MAX_SP]
+                //   -> LEVEL'den 12 ve 20 bayt sonra IKI ARDISIK ESIT sayi cifti.
+                // Seviye atlayinca da calisir; "31" bilgisine ihtiyac yok.
                 const std::uint64_t sstart = TickMs();
                 std::vector<std::uint8_t> sbuf(0x10000, 0);
                 std::uintptr_t spos = 0x10000;
                 int shape = 0;
-                while (spos < 0x7FFE0000u && k_level_addr == 0 && (TickMs() - sstart) < 5000) {
+                int best_score = -1000000;
+                std::uintptr_t best_addr = 0;
+                while (spos < 0x7FFE0000u && (TickMs() - sstart) < 5000) {
                     MEMORY_BASIC_INFORMATION smbi{};
                     if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(spos), &smbi,
                                        sizeof(smbi)) != sizeof(smbi)) {
@@ -232,33 +275,39 @@
                                      MemoryReader::IsWritableProtection(smbi.Protect);
                     if (sok) {
                         std::uintptr_t sc = srb;
-                        while (sc + 4 <= sre && k_level_addr == 0 && (TickMs() - sstart) < 5000) {
+                        while (sc + 4 <= sre && (TickMs() - sstart) < 5000) {
                             if (!reader_.ReadBytes(sc, sbuf.data(), sbuf.size())) break;
-                            for (std::size_t i = 0; i + 48 <= sbuf.size(); i += 4) {
-                                std::uint32_t v0 = 0;
+                            for (std::size_t i = 0; i + 32 <= sbuf.size(); i += 4) {
+                                std::uint32_t v0 = 0, v1 = 0, v2 = 0, hp1 = 0, hp2 = 0, sp1 = 0, sp2 = 0;
                                 std::memcpy(&v0, sbuf.data() + i, 4);
-                                if (v0 != kKnownLevel) continue;
-                                std::uint32_t a = 0;
-                                std::uint32_t b = 0;
-                                bool both = false;
-                                for (std::size_t q = 4; q + 8 <= 48; q += 4) {
-                                    std::memcpy(&a, sbuf.data() + i + q, 4);
-                                    std::memcpy(&b, sbuf.data() + i + q + 4, 4);
-                                    if (a == b && a >= 100u && a <= 200000u) {
-                                        both = true;
-                                        break;
-                                    }
-                                }
-                                if (!both) continue;
+                                if (v0 < 1u || v0 > 130u) continue;
+                                std::memcpy(&v1, sbuf.data() + i + 4, 4);
+                                std::memcpy(&v2, sbuf.data() + i + 8, 4);
+                                std::memcpy(&hp1, sbuf.data() + i + 12, 4);
+                                std::memcpy(&hp2, sbuf.data() + i + 16, 4);
+                                std::memcpy(&sp1, sbuf.data() + i + 20, 4);
+                                std::memcpy(&sp2, sbuf.data() + i + 24, 4);
+                                if (hp1 != hp2 || hp1 < 100u || hp1 > 2000000u) continue;
+                                if (sp1 != sp2 || sp1 < 10u || sp1 > 1000000u) continue;
+                                if (v2 != 0 && v2 < v1) continue;
                                 ++shape;
-                                k_level_addr = sc + i;
-                                break;
+                                int score = 0;
+                                const long long a_ll = static_cast<long long>(sc + i);
+                                const long long b_ll = static_cast<long long>(position_base_);
+                                if (b_ll > 0 && a_ll >= b_ll && a_ll < b_ll + 0x8000) score += 100;
+                                if (v1 >= 1000u) score += 10;
+                                if (v0 == kKnownLevel) score += 5;
+                                if (score > best_score) {
+                                    best_score = score;
+                                    best_addr = sc + i;
+                                }
                             }
                             sc += sbuf.size();
                         }
                     }
                     spos = sre;
                 }
+                if (best_addr != 0) k_level_addr = best_addr;
                 k_shape_hits = shape;
             }
         }
@@ -450,6 +499,19 @@
                                       " %u", k_probe[q] < 100000u ? k_probe[q] : 0u);
             }
             player.name = std::string(probe);
+        }
+
+        if (!k_cfg_saved && (k_name_off != 0 || k_level_off >= 0)) {
+            k_cfg_saved = true;
+            HANDLE hw = CreateFileA(kCfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+            if (hw != INVALID_HANDLE_VALUE) {
+                char cb[128] = {};
+                const int n = std::snprintf(cb, sizeof(cb), "name=%X\nlvl=%X\n", k_name_off,
+                                            static_cast<unsigned int>(k_level_off < 0 ? 0 : k_level_off));
+                DWORD wr = 0;
+                if (n > 0) WriteFile(hw, cb, static_cast<DWORD>(n), &wr, nullptr);
+                CloseHandle(hw);
+            }
         }
 
         {

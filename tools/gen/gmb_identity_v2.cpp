@@ -22,6 +22,9 @@
         static int k_level_off = -1;
         static std::uint64_t k_lvl_next = 0;
         static std::uint32_t k_anchor_lvl = 31;
+        static std::uint32_t k_anchor_nexp = 2288914u;
+        static int k_anchor_hits = 0;
+        static int k_near_hits = 0;
         static bool k_cfg_loaded = false;
         static bool k_cfg_saved = false;
         static const char* kCfgPath = "C:\\GMB\\kimlik_off.txt";
@@ -50,6 +53,11 @@
                 if (ReadFile(hf, cb, 255, &rd, nullptr) && rd > 0) {
                     const char* p1 = std::strstr(cb, "name=");
                     if (p1 != nullptr) k_name_off = static_cast<std::uint32_t>(k_hex(p1 + 5));
+                    const char* p4 = std::strstr(cb, "nexp=");
+                    if (p4 != nullptr) {
+                        const unsigned long ne = k_hex(p4 + 5);
+                        if (ne >= 1000ul) k_anchor_nexp = static_cast<std::uint32_t>(ne);
+                    }
                     const char* p3 = std::strstr(cb, "lvlv=");
                     if (p3 != nullptr) {
                         const unsigned long lv = k_hex(p3 + 5);
@@ -227,37 +235,59 @@
 
         const std::uint64_t now = TickMs();
 
-        // SEVIYE: ANKRAJ (son bilinen deger) + DURUM DIZISI IMZASI
-        //  Imza: [LEVEL][EXP][NEXT_EXP][HP][MAX_HP][SP][MAX_SP]
-        //        -> LEVEL'den 12 ve 20 bayt sonra IKI ARDISIK ESIT sayi.
-        //  A) deger == ankraj (varsayilan 31) + imza  -> kesin
-        //  B) A yoksa: imza yalnizca OYUNCU NESNESI icinde (yanlis pozitif azalir)
+        // SEVIYE: DURUM DIZISI IMZASI (oncelik sirasi)
+        //  Dizi: [LEVEL][EXP][NEXT_EXP][HP][MAX_HP][SP][MAX_SP]
+        //  H1: Gerekli EXP degeri bulunur (nadir 7 hane) -> -8 bayt LEVEL, -4 bayt EXP
+        //  H2: LEVEL ankraji (tam) + esit HP/SP ciftleri
+        //  H3: LEVEL ankraji +-5 (kapaliyken seviye atlanmissa) - en son care
         if (k_level_off < 0 && k_level_addr == 0 && TickMs() >= k_lvl_next) {
             k_lvl_next = TickMs() + 5000;
             const std::uint32_t want_lvl = k_anchor_lvl;
-            auto shape_ok = [](const std::uint8_t* q, std::uint32_t& v0, std::uint32_t& v1) -> bool {
-                std::memcpy(&v0, q, 4);
-                std::memcpy(&v1, q + 4, 4);
-                std::uint32_t v2 = 0, hp1 = 0, hp2 = 0, sp1 = 0, sp2 = 0;
-                std::memcpy(&v2, q + 8, 4);
+            const std::uint32_t want_nexp = k_anchor_nexp;
+            auto pair_ok = [](const std::uint8_t* q) -> bool {
+                std::uint32_t hp1 = 0, hp2 = 0, sp1 = 0, sp2 = 0;
                 std::memcpy(&hp1, q + 12, 4);
                 std::memcpy(&hp2, q + 16, 4);
                 std::memcpy(&sp1, q + 20, 4);
                 std::memcpy(&sp2, q + 24, 4);
-                if (v0 < 1u || v0 > 130u) return false;
                 if (hp1 != hp2 || hp1 < 100u || hp1 > 2000000u) return false;
                 if (sp1 != sp2 || sp1 < 10u || sp1 > 1000000u) return false;
-                if (v2 != 0 && v2 < v1) return false;
                 return true;
             };
 
-            // --- A) tum bellekte: deger == ankraj + imza ---
             const std::uint64_t sstart = TickMs();
+            const std::uint32_t want_hp =
+                (player.hp_valid && player.hp > 0) ? static_cast<std::uint32_t>(player.hp) : 0u;
+            const std::uint32_t want_sp =
+                (player.sp_valid && player.sp > 0) ? static_cast<std::uint32_t>(player.sp) : 0u;
             std::vector<std::uint8_t> sbuf(0x10000, 0);
             std::uintptr_t spos = 0x10000;
-            int anchor_hits = 0;
+            int hits1 = 0, hits2 = 0, hits3 = 0;
             int best_score = -1000000;
             std::uintptr_t best_addr = 0;
+
+            // Bir aday diziyi puanla: panel HP/SP eslesmesi en agir kanit.
+            auto score_at = [&](const std::uint8_t* q, int base_score) -> int {
+                std::uint32_t lv = 0, ex = 0, nx = 0, hp1 = 0, hp2 = 0, sp1 = 0, sp2 = 0;
+                std::memcpy(&lv, q, 4);
+                std::memcpy(&ex, q + 4, 4);
+                std::memcpy(&nx, q + 8, 4);
+                std::memcpy(&hp1, q + 12, 4);
+                std::memcpy(&hp2, q + 16, 4);
+                std::memcpy(&sp1, q + 20, 4);
+                std::memcpy(&sp2, q + 24, 4);
+                if (lv < 1u || lv > 130u) return -1000000;
+                if (hp1 != hp2 || hp1 < 100u || hp1 > 2000000u) return -1000000;
+                if (sp1 != sp2 || sp1 < 10u || sp1 > 1000000u) return -1000000;
+                if (nx != 0u && nx < ex) return -1000000;
+                int sc = base_score;
+                if (want_hp != 0u && hp1 == want_hp) sc += 1000;
+                if (want_sp != 0u && sp1 == want_sp) sc += 500;
+                if (ex >= 1000u) sc += 50;
+                if (nx > ex) sc += 20;
+                return sc;
+            };
+
             while (spos < 0x7FFE0000u && (TickMs() - sstart) < 5000) {
                 MEMORY_BASIC_INFORMATION smbi{};
                 if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(spos), &smbi,
@@ -276,21 +306,36 @@
                     std::uintptr_t sc = srb;
                     while (sc + 4 <= sre && (TickMs() - sstart) < 5000) {
                         if (!reader_.ReadBytes(sc, sbuf.data(), sbuf.size())) break;
-                        for (std::size_t i = 0; i + 32 <= sbuf.size(); i += 4) {
-                            std::uint32_t v0 = 0, v1 = 0;
-                            if (!shape_ok(sbuf.data() + i, v0, v1)) continue;
-                            // ankraj +-5: uygulama kapaliyken birkac seviye atlanmis olabilir
-                            if (v0 + 5u < want_lvl || v0 > want_lvl + 5u) continue;
-                            ++anchor_hits;
-                            int score = (v0 == want_lvl) ? 20 : 0;
+                        for (std::size_t i = 8; i + 32 <= sbuf.size(); i += 4) {
+                            std::uint32_t v = 0;
+                            std::memcpy(&v, sbuf.data() + i, 4);
+
+                            // H1: Gerekli EXP (nadir) -> dizi basi i-8
+                            if (want_nexp != 0u && v == want_nexp) {
+                                const int sc1 = score_at(sbuf.data() + i - 8, 400);
+                                if (sc1 > -1000000) {
+                                    ++hits1;
+                                    const long long a_ll = static_cast<long long>(sc + i - 8);
+                                    const long long b_ll = static_cast<long long>(position_base_);
+                                    int sc2 = sc1;
+                                    if (b_ll > 0 && a_ll >= b_ll && a_ll < b_ll + 0x20000) sc2 += 30;
+                                    if (sc2 > best_score) { best_score = sc2; best_addr = sc + i - 8; }
+                                }
+                            }
+
+                            if (v < 1u || v > 130u) continue;
+                            const bool exact = (v == want_lvl);
+                            const bool near = (v + 5u >= want_lvl && v <= want_lvl + 5u);
+                            if (!exact && !near) continue;
+                            const int base = exact ? 200 : 0;
+                            const int sc1 = score_at(sbuf.data() + i, base);
+                            if (sc1 <= -1000000) continue;
+                            if (exact) ++hits2; else ++hits3;
                             const long long a_ll = static_cast<long long>(sc + i);
                             const long long b_ll = static_cast<long long>(position_base_);
-                            if (b_ll > 0 && a_ll >= b_ll && a_ll < b_ll + 0x20000) score += 100;
-                            if (v1 >= 1000u) score += 10;
-                            if (score > best_score) {
-                                best_score = score;
-                                best_addr = sc + i;
-                            }
+                            int sc2 = sc1;
+                            if (b_ll > 0 && a_ll >= b_ll && a_ll < b_ll + 0x20000) sc2 += 30;
+                            if (sc2 > best_score) { best_score = sc2; best_addr = sc + i; }
                         }
                         sc += sbuf.size();
                     }
@@ -298,20 +343,9 @@
                 spos = sre;
             }
             if (best_addr != 0) k_level_addr = best_addr;
-
-            // --- B) yedek: imza sadece oyuncu nesnesi icinde ---
-            if (k_level_addr == 0 && k_level_off < 0 && position_base_ != 0) {
-                std::vector<std::uint8_t> obuf(0x20000, 0);
-                if (reader_.ReadBytes(position_base_, obuf.data(), obuf.size())) {
-                    for (std::size_t i = 0x10; i + 32 <= obuf.size(); i += 4) {
-                        std::uint32_t v0 = 0, v1 = 0;
-                        if (!shape_ok(obuf.data() + i, v0, v1)) continue;
-                        k_level_off = static_cast<int>(i);
-                        break;
-                    }
-                }
-            }
-            k_shape_hits = anchor_hits;
+            k_shape_hits = hits1;
+            k_anchor_hits = hits2;
+            k_near_hits = hits3;
         }
 
         if (k_level_addr == 0 && k_try < 8 && now >= k_next && player.hp_valid &&
@@ -489,7 +523,7 @@
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       " V%X", static_cast<unsigned int>(k_level_off));
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
-                                      " S%d", k_shape_hits);
+                                      " S%d/%d/%d", k_shape_hits, k_anchor_hits, k_near_hits);
             } else {
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       "N%X L%X h%d R%X", k_name_off,
@@ -505,6 +539,15 @@
 
         if (player.level >= 1 && player.level != k_anchor_lvl) {
             k_anchor_lvl = player.level;
+            // yeni Gerekli EXP degerini de ankraj yap (level atlayinca degisir)
+            std::uint32_t nexp = 0;
+            const std::uintptr_t lvl_addr = (k_level_off >= 0)
+                ? position_base_ + static_cast<std::uintptr_t>(k_level_off)
+                : k_level_addr;
+            if (lvl_addr != 0 && reader_.Read(lvl_addr + 8, nexp) && nexp >= 1000u &&
+                nexp <= 2000000000u) {
+                k_anchor_nexp = nexp;
+            }
             k_cfg_saved = false;
         }
         if (!k_cfg_saved && (k_name_off != 0 || k_level_off >= 0)) {
@@ -512,9 +555,9 @@
             HANDLE hw = CreateFileA(kCfgPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
             if (hw != INVALID_HANDLE_VALUE) {
                 char cb[128] = {};
-                const int n = std::snprintf(cb, sizeof(cb), "name=%X\nlvl=%X\nlvlv=%X\n", k_name_off,
+                const int n = std::snprintf(cb, sizeof(cb), "name=%X\nlvl=%X\nlvlv=%X\nnexp=%X\n", k_name_off,
                                             static_cast<unsigned int>(k_level_off < 0 ? 0 : k_level_off),
-                                            k_anchor_lvl);
+                                            k_anchor_lvl, k_anchor_nexp);
                 DWORD wr = 0;
                 if (n > 0) WriteFile(hw, cb, static_cast<DWORD>(n), &wr, nullptr);
                 CloseHandle(hw);

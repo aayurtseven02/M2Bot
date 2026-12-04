@@ -25,6 +25,8 @@
         static std::uint32_t k_anchor_nexp = 2288914u;
         static int k_anchor_hits = 0;
         static int k_near_hits = 0;
+        static int k_level_read = 0;   // 0=dword, 1=uint64, 2=float
+        static int k_encoding = 0;     // teshis: 1..4
         static bool k_cfg_loaded = false;
         static bool k_cfg_saved = false;
         static const char* kCfgPath = "C:\\GMB\\kimlik_off.txt";
@@ -342,7 +344,85 @@
                 }
                 spos = sre;
             }
-            if (best_addr != 0) k_level_addr = best_addr;
+            // KODLAMA TARAMASI: Gerekli EXP / HP / SP degerleri farkli tiplerde olabilir.
+            // Bulunan kodlamaya gore LEVEL adresi ve okuma bicimi belirlenir.
+            if (k_level_addr == 0 && k_level_off < 0 && k_anchor_nexp != 0u) {
+                const float want_nexp_f = static_cast<float>(k_anchor_nexp);
+                const float want_hp_f = (want_hp != 0u) ? static_cast<float>(want_hp) : 0.0F;
+                std::vector<std::uint8_t> ebuf(0x10000, 0);
+                std::uintptr_t epos = 0x10000;
+                const std::uint64_t estart = TickMs();
+                while (epos < 0x7FFE0000u && k_level_addr == 0 && (TickMs() - estart) < 4000) {
+                    MEMORY_BASIC_INFORMATION embi{};
+                    if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(epos), &embi,
+                                       sizeof(embi)) != sizeof(embi)) {
+                        break;
+                    }
+                    const std::uintptr_t erb = reinterpret_cast<std::uintptr_t>(embi.BaseAddress);
+                    const std::size_t ers = static_cast<std::size_t>(embi.RegionSize);
+                    if (ers == 0) break;
+                    const std::uintptr_t ere = erb + ers;
+                    if (ere <= epos) break;
+                    const bool eok = (embi.State == MEM_COMMIT) && ((embi.Protect & PAGE_GUARD) == 0) &&
+                                     ((embi.Protect & PAGE_NOACCESS) == 0) &&
+                                     MemoryReader::IsWritableProtection(embi.Protect);
+                    if (eok) {
+                        std::uintptr_t ec = erb;
+                        while (ec + 4 <= ere && k_level_addr == 0 && (TickMs() - estart) < 4000) {
+                            if (!reader_.ReadBytes(ec, ebuf.data(), ebuf.size())) break;
+                            for (std::size_t i = 16; i + 16 <= ebuf.size(); i += 4) {
+                                std::uint32_t u = 0;
+                                float f = 0.0F;
+                                std::uint64_t u64 = 0;
+                                std::memcpy(&u, ebuf.data() + i, 4);
+                                std::memcpy(&f, ebuf.data() + i, 4);
+                                std::memcpy(&u64, ebuf.data() + i - 8, 8);
+
+                                const bool is_nexp32 = (u == k_anchor_nexp);
+                                const bool is_nexpf = (want_nexp_f > 0.0F && f == want_nexp_f);
+                                const bool is_nexp64 = (u64 == static_cast<std::uint64_t>(k_anchor_nexp));
+                                if (is_nexp32 || is_nexpf) {
+                                    // LEVEL 8 bayt geride, ayni kodlamada
+                                    std::uint32_t lu = 0;
+                                    float lf = 0.0F;
+                                    std::memcpy(&lu, ebuf.data() + i - 8, 4);
+                                    std::memcpy(&lf, ebuf.data() + i - 8, 4);
+                                    const std::uint32_t lv = is_nexp32 ? lu
+                                                        : ((lf >= 1.0F && lf <= 130.0F && lf == static_cast<float>(static_cast<int>(lf)))
+                                                               ? static_cast<std::uint32_t>(lf) : 0u);
+                                    if (lv >= 1u && lv <= 130u) {
+                                        k_level_addr = ec + i - 8;
+                                        k_level_read = is_nexp32 ? 0 : 2;
+                                        k_encoding = is_nexp32 ? 1 : 2;
+                                    }
+                                }
+                                if (k_level_addr == 0 && is_nexp64) {
+                                    std::uint32_t lu = 0;
+                                    std::memcpy(&lu, ebuf.data() + i - 16, 4);
+                                    if (lu >= 1u && lu <= 130u) {
+                                        k_level_addr = ec + i - 16;
+                                        k_level_read = 1;
+                                        k_encoding = 3;
+                                    }
+                                }
+                                if (k_level_addr == 0 && want_hp_f > 0.0F && f == want_hp_f) {
+                                    std::uint32_t lu = 0;
+                                    std::memcpy(&lu, ebuf.data() + i - 12, 4);
+                                    if (lu >= 1u && lu <= 130u) {
+                                        k_level_addr = ec + i - 12;
+                                        k_level_read = 0;
+                                        k_encoding = 4;
+                                    }
+                                }
+                            }
+                            ec += ebuf.size();
+                        }
+                    }
+                    epos = ere;
+                }
+            }
+            // Yedek: kodlama taramasi bos donduyse puanlamaya don (yeterli kanit sart)
+            if (k_level_addr == 0 && best_addr != 0 && best_score >= 50) k_level_addr = best_addr;
             k_shape_hits = hits1;
             k_anchor_hits = hits2;
             k_near_hits = hits3;
@@ -498,7 +578,20 @@
             }
         } else if (k_level_addr != 0) {
             std::uint32_t lv = 0;
-            if (reader_.Read(k_level_addr, lv) && lv >= 1 && lv <= 130) player.level = lv;
+            if (k_level_read == 2) {
+                float lf = 0.0F;
+                if (reader_.Read(k_level_addr, lf) && lf >= 1.0F && lf <= 130.0F) {
+                    lv = static_cast<std::uint32_t>(lf);
+                }
+            } else if (k_level_read == 1) {
+                std::uint64_t l64 = 0;
+                if (reader_.Read(k_level_addr, l64) && l64 >= 1 && l64 <= 130) {
+                    lv = static_cast<std::uint32_t>(l64);
+                }
+            } else if (reader_.Read(k_level_addr, lv) && lv >= 1 && lv <= 130) {
+                // dword
+            }
+            if (lv >= 1 && lv <= 130) player.level = lv;
         }
         if (k_race_off != 0) {
             std::uint32_t race = 0;
@@ -523,7 +616,8 @@
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       " V%X", static_cast<unsigned int>(k_level_off));
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
-                                      " S%d/%d/%d", k_shape_hits, k_anchor_hits, k_near_hits);
+                                      " S%d/%d/%d E%d", k_shape_hits, k_anchor_hits, k_near_hits,
+                                      k_encoding);
             } else {
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       "N%X L%X h%d R%X", k_name_off,

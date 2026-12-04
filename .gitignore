@@ -43,3 +43,7 @@ offsets.ini
 settings.ini
 profiles/
 test_bot_logic
+
+# Python
+tools/__pycache__/
+*.pyc

@@ -13,6 +13,8 @@
         static std::uint32_t k_name_off = 0;
         static std::uint32_t k_race_off = 0;
         static int k_hp_hits = 0;
+        static std::uintptr_t k_fb_addr = 0;
+        static std::uintptr_t k_semi_addr = 0;
         static int k_self_hp_off = -1;
         static int k_cal_try = 0;
         static int k_shape_hits = 0;
@@ -466,24 +468,42 @@
                             const bool is_float = (f0 == want_hp_f);
                             if (!is_dword && !is_float) continue;
                             if (c + i < 0x20) continue;
+                            // HP adayinin gerisine bak: -16 / -12 / -8 / -20
+                            // ANKRAJ TAM ESLESIRSE (seviye 31) dogrudan kabul.
+                            static const int kBacks[4] = {-16, -12, -8, -20};
                             std::uint32_t lvl = 0;
-                            if (!reader_.Read(c + i - 16, lvl)) continue;
-                            bool lvl_ok = (lvl >= 1 && lvl <= 130);
-                            std::uintptr_t lvl_addr = c + i - 16;
-                            if (!lvl_ok) {
-                                static const int kBack[2] = {-12, -20};
-                                for (int q = 0; q < 2; ++q) {
-                                    const long long a2 = static_cast<long long>(c + i) + kBack[q];
-                                    if (a2 < 0x10000) continue;
-                                    if (!reader_.Read(static_cast<std::uintptr_t>(a2), lvl)) continue;
-                                    if (lvl >= 1 && lvl <= 130) {
-                                        lvl_ok = true;
-                                        lvl_addr = static_cast<std::uintptr_t>(a2);
-                                        break;
-                                    }
+                            bool lvl_ok = false;
+                            bool lvl_exact = false;
+                            bool lvl_semi = false;
+                            std::uintptr_t lvl_addr = 0;
+                            for (int q = 0; q < 4; ++q) {
+                                const long long a2 = static_cast<long long>(c + i) + kBacks[q];
+                                if (a2 < 0x10000) continue;
+                                std::uint32_t tv = 0;
+                                if (!reader_.Read(static_cast<std::uintptr_t>(a2), tv)) continue;
+                                if (tv == k_anchor_lvl) {
+                                    lvl = tv;
+                                    lvl_ok = true;
+                                    lvl_exact = true;
+                                    lvl_addr = static_cast<std::uintptr_t>(a2);
+                                    break;
+                                }
+                                const bool semi = (tv + 5u >= k_anchor_lvl && tv <= k_anchor_lvl + 5u);
+                                if (!lvl_ok && semi && tv >= 1u && tv <= 130u) {
+                                    lvl = tv;
+                                    lvl_ok = true;
+                                    lvl_addr = static_cast<std::uintptr_t>(a2);
+                                    lvl_semi = true;
                                 }
                             }
                             if (!lvl_ok) continue;
+                            if (lvl_exact) {
+                                ++hits;
+                                k_level_addr = lvl_addr;
+                                k_level_read = 0;
+                                k_level_mode = is_dword ? 1 : 2;
+                                break;   // kesin eslesme: aramayi bitir
+                            }
                             std::uint32_t mhp = 0;
                             float mhp_f = 0.0F;
                             if (!reader_.Read(c + i + 4, mhp)) continue;
@@ -509,14 +529,24 @@
                                 }
                             }
                             if (!max_ok && !k_self_hit) continue;
-                            k_level_addr = lvl_addr;
-                            k_level_mode = is_dword ? 1 : 2;
-                            break;
+                            if (lvl_semi) {
+                                if (k_semi_addr == 0) k_semi_addr = lvl_addr;
+                            } else if (k_fb_addr == 0) {
+                                k_fb_addr = lvl_addr;   // en zayif yedek
+                            }
                         }
                         c += buf.size();
                     }
                 }
                 cur = re;
+            }
+            if (k_level_addr == 0 && k_semi_addr != 0) {
+                k_level_addr = k_semi_addr;
+                k_level_read = 0;
+            }
+            if (k_level_addr == 0 && k_fb_addr != 0) {
+                k_level_addr = k_fb_addr;
+                k_level_read = 0;
             }
             k_hp_hits = hits;
         }

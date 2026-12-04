@@ -23,6 +23,8 @@
         static int k_cal_try = 0;
         static int k_shape_hits = 0;
         static int k_cal_found = 0;
+        static std::uintptr_t k_hlist[8] = {};
+        static int k_hlist_n = 0;
         static bool k_cal_done = false;
         static std::uint64_t k_cal_next = 0;
         static int k_level_off = -1;
@@ -139,7 +141,7 @@
             std::vector<std::uint8_t> cbuf(0x10000, 0);
             std::uintptr_t cpos = 0x10000;
             int found = 0;
-            while (cpos < 0x7FFE0000u && k_name_off == 0 && (TickMs() - cstart) < 4000) {
+            while (cpos < 0x7FFE0000u && k_hlist_n < 8 && (TickMs() - cstart) < 4000) {
                 MEMORY_BASIC_INFORMATION cmbi{};
                 if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(cpos), &cmbi,
                                    sizeof(cmbi)) != sizeof(cmbi)) {
@@ -155,17 +157,23 @@
                                  MemoryReader::IsWritableProtection(cmbi.Protect);
                 if (cok) {
                     std::uintptr_t cc = crb;
-                    while (cc + 4 <= cre && k_name_off == 0 && (TickMs() - cstart) < 4000) {
+                    while (cc + 4 <= cre && k_hlist_n < 8 && (TickMs() - cstart) < 4000) {
                         if (!reader_.ReadBytes(cc, cbuf.data(), cbuf.size())) break;
                         for (std::size_t i = 0; i + kNameLen < cbuf.size(); ++i) {
                             if (cbuf[i] != static_cast<std::uint8_t>(kName[0])) continue;
                             if (std::memcmp(cbuf.data() + i, kName, kNameLen) != 0) continue;
                             const std::uintptr_t hit = cc + i;
                             ++found;
+                            if (k_hlist_n < 8) {
+                                bool dup = false;
+                                for (int q = 0; q < k_hlist_n; ++q) {
+                                    if (k_hlist[q] == hit) { dup = true; break; }
+                                }
+                                if (!dup) k_hlist[k_hlist_n++] = hit;
+                            }
                             if (position_base_ != 0 && hit >= position_base_ &&
                                 hit < position_base_ + 0x4000) {
                                 k_name_off = static_cast<std::uint32_t>(hit - position_base_);
-                                break;
                             }
                             for (std::uint32_t poff = 0x10; poff + 4 <= 0x1400; poff += 4) {
                                 std::uint32_t pv = 0;
@@ -175,7 +183,6 @@
                                     break;
                                 }
                             }
-                            if (k_name_off != 0) break;
                         }
                         cc += cbuf.size();
                     }
@@ -184,6 +191,34 @@
             }
             if (k_name_off != 0) k_cal_done = true;
             k_cal_found = found;
+
+            // ISIM METNININ DIGER KOPYALARI: oyuncu durumu genelde ayni metnin yanindadir.
+            // Her kopyanin +-0x800 baytinda seviye ankraji (31) ara; yaninda EXP benzeri
+            // buyuk bir sayi varsa kabul et.
+            for (int q = 0; q < k_hlist_n && k_level_addr == 0; ++q) {
+                const std::uintptr_t h = k_hlist[q];
+                if (position_base_ != 0 && h >= position_base_ && h < position_base_ + 0x4000) continue;
+                for (long off = -0x800; off <= 0x800 && k_level_addr == 0; off += 4) {
+                    const long long a2 = static_cast<long long>(h) + off;
+                    if (a2 < 0x10000) continue;
+                    std::uint32_t v = 0;
+                    if (!reader_.Read(static_cast<std::uintptr_t>(a2), v)) continue;
+                    if (v != k_anchor_lvl) continue;
+                    bool exp_like = false;
+                    for (long d = -0x40; d <= 0x40 && !exp_like; d += 4) {
+                        if (d == 0) continue;
+                        std::uint32_t ev = 0;
+                        const long long a3 = a2 + d;
+                        if (a3 < 0x10000) continue;
+                        if (!reader_.Read(static_cast<std::uintptr_t>(a3), ev)) continue;
+                        if (ev >= 1000u && ev <= 2000000000u) exp_like = true;
+                    }
+                    if (!exp_like) continue;
+                    k_level_addr = static_cast<std::uintptr_t>(a2);
+                    k_level_read = 0;
+                    k_level_mode = 5;
+                }
+            }
         }
 
         if (k_name_off == 0 && position_base_ != 0 && frame.entities.size() >= 5) {
@@ -733,6 +768,8 @@
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       " S%d/%d/%d E%d H%d/%d", k_shape_hits, k_anchor_hits, k_near_hits,
                                       k_encoding, k_hp_seen, k_sp_near);
+            used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
+                                  " C%d/%d", k_hlist_n, k_cal_found);
             } else {
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       "N%X L%X h%d R%X", k_name_off,

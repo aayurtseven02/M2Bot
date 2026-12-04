@@ -63,6 +63,7 @@ param(
     [string]$Mod = 'Statik',
     [switch]$GeriAl,
     [switch]$Manuel,
+    [switch]$TaniKapat,
     [switch]$TaniAcik,
     [switch]$DerlemeYok,
     [switch]$Rapor
@@ -213,20 +214,11 @@ else {
     Write-Host ("  Guard Statik moda alindi: satir {0} -> if (false && ...)" -f (Get-SatirNo $text $guardIndex)) -ForegroundColor Green
 }
 
-# --- 2) Radar onundeki agir tani taramalari ------------------------------------
+# --- 2) Tani taramalari: VARSAYILAN OLARAK DOKUNULMAZ ---------------------------
+# Bu bloklar bilincli tani amaclidir. Kapatmak davranisi degistirir; bu yuzden
+# yalnizca -TaniKapat acikca verilirse kapatilir, -TaniAcik ile geri acilir.
 $taniDegisim = 0
-if ($Mod -eq 'V2') {
-    foreach ($name in $diagNames) {
-        $acik = "static bool $name = true;"
-        $kapali = "static bool $name = false;"
-        if ($text.Contains($acik)) { $text = $text.Replace($acik, $kapali); ++$taniDegisim }
-    }
-    if ($taniDegisim -gt 0) {
-        Write-Host ("  {0} tani taramasi eski haline (acik) alindi." -f $taniDegisim) -ForegroundColor Yellow
-        $degisti = $true
-    }
-}
-elseif (-not $TaniAcik) {
+if ($TaniKapat) {
     $kapatilan = @()
     foreach ($name in $diagNames) {
         $acik = "static bool $name = true;"
@@ -238,13 +230,36 @@ elseif (-not $TaniAcik) {
         }
     }
     if ($taniDegisim -gt 0) {
-        if (-not $degisti) { New-Yedek 'tani_kapat' }
-        Write-Host ("  {0} agir tani taramasi kapatildi: {1}" -f $taniDegisim, ($kapatilan -join ', ')) -ForegroundColor Green
+        New-Yedek 'tani_kapat'
+        Write-Host ("  {0} tani taramasi kapatildi: {1}" -f $taniDegisim, ($kapatilan -join ', ')) -ForegroundColor Yellow
         $degisti = $true
     }
     else {
-        Write-Host '  Tani taramalari zaten kapali.' -ForegroundColor DarkGray
+        Write-Host '  Kapatilacak tani taramasi yok (hepsi zaten kapali).' -ForegroundColor DarkGray
     }
+}
+elseif ($TaniAcik) {
+    $acilan = @()
+    foreach ($name in $diagNames) {
+        $acik = "static bool $name = true;"
+        $kapali = "static bool $name = false;"
+        if ($text.Contains($acik)) {
+            $text = $text.Replace($acik, $kapali)
+            $acilan += $name
+            ++$taniDegisim
+        }
+    }
+    if ($taniDegisim -gt 0) {
+        New-Yedek 'tani_acik'
+        Write-Host ("  {0} tani taramasi yeniden acildi: {1}" -f $taniDegisim, ($acilan -join ', ')) -ForegroundColor Green
+        $degisti = $true
+    }
+    else {
+        Write-Host '  Acilacak tani taramasi yok (hepsi zaten acik).' -ForegroundColor DarkGray
+    }
+}
+else {
+    Write-Host '  Tani taramalarina DOKUNULMADI (varsayilan). Kapatmak icin: -TaniKapat' -ForegroundColor DarkGray
 }
 
 if ($degisti) {
@@ -313,7 +328,7 @@ if (Test-Path -LiteralPath $exe) {
 }
 
 Write-Baslik 'BITTI'
-Write-Host ("  Aktif mod: {0} | agir tani taramalari: {1}" -f $Mod, $(if ($TaniAcik) { 'acik' } else { 'kapali' })) -ForegroundColor Cyan
+Write-Host ("  Aktif mod: {0} | tani taramalari: {1}" -f $Mod, $(if ($TaniKapat) { 'kapatildi' } elseif ($TaniAcik) { 'acildi' } else { 'dokunulmadi' })) -ForegroundColor Cyan
 Write-Host '  Test: oyunu ac, botu calistir, C:\GMB\radar_debug.txt dosyasina bak.' -ForegroundColor Cyan
 Write-Host '  Beklenen (Statik mod): has_self=1, x/y 40000-60000, isimler Canavar/Metin/OKCU gibi.' -ForegroundColor Cyan
 Write-Host '  Not (V2 mod): radar_debug.txt GUNCELLENMEZ; debug yazici statik blogun icindedir.' -ForegroundColor Cyan

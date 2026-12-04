@@ -20,6 +20,9 @@
         static int k_hp_seen = 0;
         static long k_lvl_delta = 0;
         static bool k_delta_done = false;
+        const bool k_m7_busy = (k_lvl_delta != 0 && !k_delta_done);
+        static std::uintptr_t k_fpos = 0x10000;
+        static std::uintptr_t k_fb_fast = 0;
         static int k_diff_phase = 0;
         static std::uint32_t k_diff_hp = 0;
         static std::vector<std::uintptr_t> k_diff_cand;
@@ -146,7 +149,8 @@
             return true;
         };
 
-        if (k_name_off == 0 && !k_cal_done && position_base_ != 0 && TickMs() >= k_cal_next) {
+        if (!k_m7_busy && k_name_off == 0 && !k_cal_done && position_base_ != 0 &&
+            TickMs() >= k_cal_next) {
             k_cal_next = TickMs() + 4000;
             ++k_cal_try;
             if (k_cal_try > 6) k_cal_done = true;
@@ -293,34 +297,34 @@
 
         const std::uint64_t now = TickMs();
 
-        // HIZLI YOL: onceki acilista olculen "seviye - HP" farki varsa,
-        // HP degerini tasiyan adresler bulunup fark uygulanir. HP degisimi GEREKMEZ.
+        // HIZLI YOL (ARTIMLI): "seviye - HP" farki biliniyorsa HP adresleri bulunur.
+        // Her karede en fazla ~20 ms taranir; kaldigi yerden devam eder -> arayuz kilitlenmez.
         if (k_level_addr == 0 && k_level_off < 0 && k_lvl_delta != 0 && !k_delta_done &&
             player.hp_valid && player.hp > 0) {
-            k_delta_done = true;
             const std::uint32_t hp_now3 = static_cast<std::uint32_t>(player.hp);
             const std::uint64_t fstart = TickMs();
             std::vector<std::uint8_t> fbuf(0x10000, 0);
-            std::uintptr_t fpos = 0x10000;
-            std::uintptr_t best = 0;
-            bool best_is_anchor = false;
-            while (fpos < 0x7FFE0000u && (TickMs() - fstart) < 5000) {
+            bool done = false;
+            while (k_fpos < 0x7FFE0000u) {
+                if ((TickMs() - fstart) > 20) break;   // dilim doldu: sonraki karede devam
                 MEMORY_BASIC_INFORMATION fmbi{};
-                if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(fpos), &fmbi,
+                if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(k_fpos), &fmbi,
                                    sizeof(fmbi)) != sizeof(fmbi)) {
+                    done = true;
                     break;
                 }
                 const std::uintptr_t frb = reinterpret_cast<std::uintptr_t>(fmbi.BaseAddress);
                 const std::size_t frs = static_cast<std::size_t>(fmbi.RegionSize);
-                if (frs == 0) break;
+                if (frs == 0) { done = true; break; }
                 const std::uintptr_t fre = frb + frs;
-                if (fre <= fpos) break;
+                if (fre <= k_fpos) { done = true; break; }
                 const bool fok = (fmbi.State == MEM_COMMIT) && ((fmbi.Protect & PAGE_GUARD) == 0) &&
                                  ((fmbi.Protect & PAGE_NOACCESS) == 0) &&
                                  MemoryReader::IsWritableProtection(fmbi.Protect);
                 if (fok) {
-                    std::uintptr_t fc = frb;
-                    while (fc + 4 <= fre && (TickMs() - fstart) < 5000) {
+                    std::uintptr_t fc = (k_fpos > frb) ? k_fpos : frb;
+                    while (fc + 4 <= fre) {
+                        if ((TickMs() - fstart) > 20) break;
                         if (!reader_.ReadBytes(fc, fbuf.data(), fbuf.size())) break;
                         for (std::size_t i = 0; i + 4 <= fbuf.size(); i += 4) {
                             std::uint32_t hv = 0;
@@ -333,31 +337,44 @@
                             if (!reader_.Read(static_cast<std::uintptr_t>(lv_addr), lv)) continue;
                             if (lv < 1u || lv > 130u) continue;
                             if (lv == k_anchor_lvl) {
-                                best = static_cast<std::uintptr_t>(lv_addr);
-                                best_is_anchor = true;
+                                k_level_addr = static_cast<std::uintptr_t>(lv_addr);
+                                k_level_read = 0;
+                                k_level_mode = 7;
                                 break;
                             }
-                            if (best == 0) best = static_cast<std::uintptr_t>(lv_addr);
+                            if (k_fb_fast == 0) k_fb_fast = static_cast<std::uintptr_t>(lv_addr);
                         }
-                        if (best_is_anchor) break;
+                        if (k_level_addr != 0) break;
                         fc += fbuf.size();
+                        k_fpos = fc;
                     }
+                    if (k_level_addr != 0) break;
+                    if ((TickMs() - fstart) > 20) break;
                 }
-                if (best_is_anchor) break;
-                fpos = fre;
+                k_fpos = fre;
+                if (k_fpos >= 0x7FFE0000u) done = true;
             }
-            if (best != 0) {
-                k_level_addr = best;
-                k_level_read = 0;
-                k_level_mode = 7;
+            if (k_level_addr != 0) {
+                k_fpos = 0;
+            } else if (done || k_fpos >= 0x7FFE0000u) {
+                if (k_fb_fast != 0) {
+                    k_level_addr = k_fb_fast;
+                    k_level_read = 0;
+                    k_level_mode = 7;
+                    k_fpos = 0;
+                } else {
+                    k_delta_done = true;   // bulunamadi: delta yolu kapandi
+                    k_fpos = 0;
+                }
             }
         }
 
+        // m7 (artimli delta taramasi) surerken agir yollar CALISMAZ -> arayuz kilitlenmez.
         // KESIN OLCUM (Cheat Engine mantigi): panel HP'si degistiginde, bellekte
         // degeri onunla BIRLIKTE degisen adresler gercek HP alanidir. Seviye o alanin
         // +-0x100 baytindadir. Hicbir alan sirasi varsayilmaz.
-        if (k_level_addr == 0 && k_level_off < 0 && player.hp_valid && player.hp > 0 &&
-            now >= k_diff_next) {
+        if (!k_m7_busy && k_level_addr == 0 && k_level_off < 0 && player.hp_valid &&
+            player.hp > 0 && now >= k_diff_next) {
             const std::uint32_t hp_now = static_cast<std::uint32_t>(player.hp);
             if (k_diff_phase == 0) {
                 k_diff_cand.clear();
@@ -441,7 +458,8 @@
         //   2) +-0x200 bayt icinde dword == SP (panel) ara
         //   3) ikisinin arasindaki bolgede dword == LEVEL ankraji (31) ara
         // Alan sirasi VARSAYILMAZ; sadece "ayni yerde olmalari" kullanilir.
-        if (k_level_addr == 0 && k_level_off < 0 && k_hpfix_try < 4 && now >= k_hpfix_next &&
+        if (!k_m7_busy && k_level_addr == 0 && k_level_off < 0 && k_hpfix_try < 4 &&
+            now >= k_hpfix_next &&
             player.hp_valid && player.hp > 0 && player.sp_valid && player.sp > 0) {
             ++k_hpfix_try;
             k_hpfix_next = now + 6000;
@@ -522,7 +540,7 @@
         //  H1: Gerekli EXP degeri bulunur (nadir 7 hane) -> -8 bayt LEVEL, -4 bayt EXP
         //  H2: LEVEL ankraji (tam) + esit HP/SP ciftleri
         //  H3: LEVEL ankraji +-5 (kapaliyken seviye atlanmissa) - en son care
-        if (k_level_off < 0 && k_level_addr == 0 && TickMs() >= k_lvl_next) {
+        if (!k_m7_busy && k_level_off < 0 && k_level_addr == 0 && TickMs() >= k_lvl_next) {
             k_lvl_next = TickMs() + 5000;
             const std::uint32_t want_lvl = k_anchor_lvl;
             const std::uint32_t want_nexp = k_anchor_nexp;
@@ -708,7 +726,7 @@
             k_near_hits = hits3;
         }
 
-        if (k_level_addr == 0 && k_try < 8 && now >= k_next && player.hp_valid &&
+        if (!k_m7_busy && k_level_addr == 0 && k_try < 8 && now >= k_next && player.hp_valid &&
             player.hp > 0) {
             ++k_try;
             k_next = now + 6000;

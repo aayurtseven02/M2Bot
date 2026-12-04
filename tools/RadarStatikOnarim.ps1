@@ -63,6 +63,7 @@ param(
     [string]$Mod = 'Statik',
     [switch]$GeriAl,
     [switch]$Manuel,
+    [switch]$V2Debug,
     [switch]$TaniKapat,
     [switch]$TaniAcik,
     [switch]$DerlemeYok,
@@ -135,7 +136,9 @@ function Show-Rapor([string]$text) {
     Write-Host ("  Entity guard sayisi (tek satir)                      : {0}" -f $graduCount)
     Write-Host ("  FALSE'a cevrilmis (yama uygulanmis) guard sayisi      : {0}" -f $patchedCount)
     Write-Host ("  Koordinat zinciri bozulmamis mi (config)             : {0}" -f $cfgOk) -ForegroundColor Green
+    $v2DebugVar = $text.Contains('GMB_VTABLE_RADAR_DEBUG_V1')
     Write-Host ("  Radar onundeki agir tani taramalari acik              : {0} / {1}" -f $diagAcik, $diagVar)
+    Write-Host ("  V2 radar debug yazicisi (radar_debug.txt)             : {0}" -f $v2DebugVar)
     Write-Host ''
     if ($patchedCount -gt 0) {
         Write-Host '  DURUM: Statik radar blogu DEVREDE (deneysel blok devre disi).' -ForegroundColor Green
@@ -261,6 +264,64 @@ elseif ($TaniAcik) {
 }
 else {
     Write-Host '  Tani taramalarina DOKUNULMADI (varsayilan). Kapatmak icin: -TaniKapat' -ForegroundColor DarkGray
+}
+
+# --- 3) V2 radar debug yazicisi (istege bagli) ----------------------------------
+# radar_debug.txt'yi simdiye kadar yalnizca statik agac blogu yaziyordu. V2 modunda
+# ne uretildigini gormek icin V2 blogunun sonuna sadece OKUMA yapan bir yazici eklenir.
+if ($V2Debug) {
+    if ($text.Contains('GMB_VTABLE_RADAR_DEBUG_V1')) {
+        Write-Host '  V2 debug yazicisi zaten ekli.' -ForegroundColor DarkGray
+    }
+    else {
+        $setIndex = $text.IndexOf('s_last_found_ms = now;')
+        if ($setIndex -lt 0) {
+            Write-Host '  UYARI: V2 blogu icindeki s_last_found_ms satiri bulunamadi; debug eklenmedi.' -ForegroundColor Yellow
+        }
+        else {
+            $retIndex = $text.IndexOf('return;', $setIndex)
+            if ($retIndex -lt 0) {
+                Write-Host '  UYARI: V2 blogunun return satiri bulunamadi; debug eklenmedi.' -ForegroundColor Yellow
+            }
+            else {
+                if (-not $degisti) { New-Yedek 'v2_debug' }
+                $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+                $dbg = @(
+                    '        // GMB_VTABLE_RADAR_DEBUG_V1'
+                    '        {'
+                    '            static std::uint64_t s_last_vtable_debug_ms = 0;'
+                    '            const std::uint64_t vtable_debug_now = TickMs();'
+                    '            if (vtable_debug_now - s_last_vtable_debug_ms >= 1000) {'
+                    '                s_last_vtable_debug_ms = vtable_debug_now;'
+                    '                if (std::FILE* fp = std::fopen("C:\\GMB\\radar_debug.txt", "w")) {'
+                    '                    std::fprintf(fp, "mode=VTABLE entities=%zu\n", frame.entities.size());'
+                    '                    std::fprintf(fp, "player_valid=%d player=%.3f,%.3f\n",'
+                    '                                 frame.player.position_valid ? 1 : 0,'
+                    '                                 frame.player.x, frame.player.y);'
+                    '                    std::size_t vtable_debug_index = 0;'
+                    '                    for (const Entity& vtable_debug_entity : frame.entities) {'
+                    '                        if (vtable_debug_index >= 20) break;'
+                    '                        std::fprintf(fp, "%zu kind=%d x=%.3f y=%.3f d=%.3f name=%s\n",'
+                    '                                     vtable_debug_index,'
+                    '                                     static_cast<int>(vtable_debug_entity.kind),'
+                    '                                     vtable_debug_entity.x, vtable_debug_entity.y,'
+                    '                                     vtable_debug_entity.distance,'
+                    '                                     vtable_debug_entity.name.c_str());'
+                    '                        ++vtable_debug_index;'
+                    '                    }'
+                    '                    std::fclose(fp);'
+                    '                }'
+                    '            }'
+                    '        }'
+                ) -join $nl
+                # 'return;' satirinin BASINA ekle (girinti kaymasin)
+                $lineStart = $text.LastIndexOf("`n", [Math]::Max(0, $retIndex - 1)) + 1
+                $text = $text.Insert($lineStart, $dbg + $nl)
+                $degisti = $true
+                Write-Host ("  V2 debug yazicisi eklendi (satir {0})." -f (Get-SatirNo $text $lineStart)) -ForegroundColor Green
+            }
+        }
+    }
 }
 
 if ($degisti) {

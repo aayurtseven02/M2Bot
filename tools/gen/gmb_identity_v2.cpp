@@ -14,6 +14,10 @@
         static std::uint32_t k_race_off = 0;
         static int k_hp_hits = 0;
         static int k_self_hp_off = -1;
+        static int k_cal_try = 0;
+        static int k_cal_found = 0;
+        static bool k_cal_done = false;
+        static std::uint64_t k_cal_next = 0;
         static std::uint32_t k_probe[12] = {};
         static int k_probe_n = 0;
 
@@ -61,6 +65,63 @@
             out[len2] = 0;
             return true;
         };
+
+        if (k_name_off == 0 && !k_cal_done && position_base_ != 0 && TickMs() >= k_cal_next) {
+            k_cal_next = TickMs() + 4000;
+            ++k_cal_try;
+            if (k_cal_try > 6) k_cal_done = true;
+            static const char kName[] = "C4L4NTOR";
+            const std::size_t kNameLen = sizeof(kName) - 1;
+            const std::uint64_t cstart = TickMs();
+            std::vector<std::uint8_t> cbuf(0x10000, 0);
+            std::uintptr_t cpos = 0x10000;
+            int found = 0;
+            while (cpos < 0x7FFE0000u && k_name_off == 0 && (TickMs() - cstart) < 4000) {
+                MEMORY_BASIC_INFORMATION cmbi{};
+                if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(cpos), &cmbi,
+                                   sizeof(cmbi)) != sizeof(cmbi)) {
+                    break;
+                }
+                const std::uintptr_t crb = reinterpret_cast<std::uintptr_t>(cmbi.BaseAddress);
+                const std::size_t crs = static_cast<std::size_t>(cmbi.RegionSize);
+                if (crs == 0) break;
+                const std::uintptr_t cre = crb + crs;
+                if (cre <= cpos) break;
+                const bool cok = (cmbi.State == MEM_COMMIT) && ((cmbi.Protect & PAGE_GUARD) == 0) &&
+                                 ((cmbi.Protect & PAGE_NOACCESS) == 0) &&
+                                 MemoryReader::IsWritableProtection(cmbi.Protect);
+                if (cok) {
+                    std::uintptr_t cc = crb;
+                    while (cc + 4 <= cre && k_name_off == 0 && (TickMs() - cstart) < 4000) {
+                        if (!reader_.ReadBytes(cc, cbuf.data(), cbuf.size())) break;
+                        for (std::size_t i = 0; i + kNameLen < cbuf.size(); ++i) {
+                            if (cbuf[i] != static_cast<std::uint8_t>(kName[0])) continue;
+                            if (std::memcmp(cbuf.data() + i, kName, kNameLen) != 0) continue;
+                            const std::uintptr_t hit = cc + i;
+                            ++found;
+                            if (position_base_ != 0 && hit >= position_base_ &&
+                                hit < position_base_ + 0x4000) {
+                                k_name_off = static_cast<std::uint32_t>(hit - position_base_);
+                                break;
+                            }
+                            for (std::uint32_t poff = 0x10; poff + 4 <= 0x1400; poff += 4) {
+                                std::uint32_t pv = 0;
+                                if (!reader_.Read(position_base_ + static_cast<std::uintptr_t>(poff), pv)) break;
+                                if (static_cast<std::uintptr_t>(pv) == hit) {
+                                    k_name_off = poff;
+                                    break;
+                                }
+                            }
+                            if (k_name_off != 0) break;
+                        }
+                        cc += cbuf.size();
+                    }
+                }
+                cpos = cre;
+            }
+            if (k_name_off != 0) k_cal_done = true;
+            k_cal_found = found;
+        }
 
         if (k_name_off == 0 && position_base_ != 0 && frame.entities.size() >= 5) {
             std::vector<std::uintptr_t> objs;

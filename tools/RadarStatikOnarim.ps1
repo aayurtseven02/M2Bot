@@ -63,6 +63,7 @@ param(
     [string]$Mod = 'Statik',
     [switch]$GeriAl,
     [switch]$Manuel,
+    [switch]$TaniAcik,
     [switch]$DerlemeYok,
     [switch]$Rapor
 )
@@ -76,6 +77,15 @@ $guard         = 'if (profile_.entities.slot_offset == 0x18 && profile_.entities
 $guardPatched  = 'if (false && profile_.entities.slot_offset == 0x18 && profile_.entities.stride == 0xA4)'
 $staticHint    = 'GMB_RADAR_COORDINATE_FIX_V2'
 $posChainHint  = '0x7E9FB0'   # stabil calisan statik koordinat zinciri - DOKUNULMAZ
+
+# Radardan ONCE calisan, 512 MB bellek taramasi + Sleep iceren tani bloklari.
+# Bunlar kapatilmadigi surece statik radar ilk karede dakikalarca bloke kalir.
+$diagNames = @(
+    's_radar_truth_scan_done',
+    's_radar_class_scan_v2_done',
+    's_radar_owner_scan_done',
+    's_radar_target_scan_done'
+)
 
 function Write-Baslik($metin) {
     Write-Host ''
@@ -96,6 +106,12 @@ function Show-Rapor([string]$text) {
     $staticCount = ([regex]::Matches($text, [regex]::Escape($staticHint))).Count
     $read54      = ([regex]::Matches($text, 'ru\(0x54\)')).Count
     $read58      = ([regex]::Matches($text, 'ru\(0x58\)')).Count
+    $diagAcik    = 0
+    $diagVar     = 0
+    foreach ($name in $diagNames) {
+        if ($text.Contains("static bool $name = ")) { ++$diagVar }
+        if ($text.Contains("static bool $name = false;")) { ++$diagAcik }
+    }
 
     # Koordinat zinciri kaynak kodda degil, config dosyasinda durur.
     $cfgOk = 'config yok'
@@ -117,6 +133,7 @@ function Show-Rapor([string]$text) {
     Write-Host ("  Entity guard sayisi (tek satir)                      : {0}" -f $graduCount)
     Write-Host ("  FALSE'a cevrilmis (yama uygulanmis) guard sayisi      : {0}" -f $patchedCount)
     Write-Host ("  Koordinat zinciri bozulmamis mi (config)             : {0}" -f $cfgOk) -ForegroundColor Green
+    Write-Host ("  Radar onundeki agir tani taramalari acik              : {0} / {1}" -f $diagAcik, $diagVar)
     Write-Host ''
     if ($patchedCount -gt 0) {
         Write-Host '  DURUM: Statik radar blogu DEVREDE (deneysel blok devre disi).' -ForegroundColor Green
@@ -161,36 +178,73 @@ if ($Manuel) {
 }
 
 $degisti = $false
+$yedekAlindi = $false
 
+function New-Yedek([string]$etiket) {
+    $script:yedek = "$Kaynak.bak_$etiket" + "_" + (Get-Date -Format 'yyyyMMdd_HHmmss')
+    Copy-Item -LiteralPath $Kaynak -Destination $script:yedek -Force
+    Write-Host "  Yedek alindi: $script:yedek" -ForegroundColor Green
+}
+
+# --- 1) Guard: statik radar blogunu ac / kapat ---------------------------------
 if ($Mod -eq 'V2') {
-    # Deneysel vtable blogu (+0x04) yeniden etkin olsun.
     if ($patchedIndex -lt 0) {
-        Write-Host '  Dosya zaten V2 modunda; degisiklik gerekmedi.' -ForegroundColor DarkGray
-        return
+        Write-Host '  Guard zaten V2 modunda.' -ForegroundColor DarkGray
     }
-    $yedek = "$Kaynak.bak_radar_v2_" + (Get-Date -Format 'yyyyMMdd_HHmmss')
-    Copy-Item -LiteralPath $Kaynak -Destination $yedek -Force
-    Write-Host "  Yedek alindi: $yedek"
-    # 'if (false && ' -> 'if (' : 'if (' sonrasi 4. karakterden itibaren 9 karakter silinir
-    $text = $text.Remove($patchedIndex + 4, 'false && '.Length)
-    $degisti = $true
-    Write-Host '  V2 moduna donuldu: deneysel blok etkin, statik blok kapali.' -ForegroundColor Yellow
+    else {
+        New-Yedek 'radar_v2'
+        # 'if (false && ' -> 'if (' : 'if (' sonrasi 4. karakterden itibaren 9 karakter silinir
+        $text = $text.Remove($patchedIndex + 4, 'false && '.Length)
+        $degisti = $true
+        Write-Host '  Guard V2 moduna dondu: deneysel blok etkin, statik blok kapali.' -ForegroundColor Yellow
+    }
 }
 elseif ($patchedIndex -ge 0) {
-    Write-Host '  Statik mod zaten uygulanmis, tekrar yazilmiyor.' -ForegroundColor DarkGray
+    Write-Host '  Guard zaten Statik modda (statik radar acik).' -ForegroundColor DarkGray
 }
 else {
     if ($guardIndex -lt 0) {
         throw 'Statik guard satiri bulunamadi. Dosya elle degistirilmis olabilir.'
     }
-    $yedek = "$Kaynak.bak_radar_statik_" + (Get-Date -Format 'yyyyMMdd_HHmmss')
-    Copy-Item -LiteralPath $Kaynak -Destination $yedek -Force
-    Write-Host "  Yedek alindi: $yedek" -ForegroundColor Green
-
+    New-Yedek 'radar_statik'
     # 'if (' -> 'if (false && '  (guardIndex + 4 = '(' sonrasi)
     $text = $text.Insert($guardIndex + 4, 'false && ')
     $degisti = $true
-    Write-Host ("  Statik mod uygulandi: satir {0} -> if (false && ...)" -f (Get-SatirNo $text $guardIndex)) -ForegroundColor Green
+    Write-Host ("  Guard Statik moda alindi: satir {0} -> if (false && ...)" -f (Get-SatirNo $text $guardIndex)) -ForegroundColor Green
+}
+
+# --- 2) Radar onundeki agir tani taramalari ------------------------------------
+$taniDegisim = 0
+if ($Mod -eq 'V2') {
+    foreach ($name in $diagNames) {
+        $acik = "static bool $name = true;"
+        $kapali = "static bool $name = false;"
+        if ($text.Contains($acik)) { $text = $text.Replace($acik, $kapali); ++$taniDegisim }
+    }
+    if ($taniDegisim -gt 0) {
+        Write-Host ("  {0} tani taramasi eski haline (acik) alindi." -f $taniDegisim) -ForegroundColor Yellow
+        $degisti = $true
+    }
+}
+elseif (-not $TaniAcik) {
+    $kapatilan = @()
+    foreach ($name in $diagNames) {
+        $acik = "static bool $name = true;"
+        $kapali = "static bool $name = false;"
+        if ($text.Contains($kapali)) {
+            $text = $text.Replace($kapali, $acik)
+            $kapatilan += $name
+            ++$taniDegisim
+        }
+    }
+    if ($taniDegisim -gt 0) {
+        if (-not $degisti) { New-Yedek 'tani_kapat' }
+        Write-Host ("  {0} agir tani taramasi kapatildi: {1}" -f $taniDegisim, ($kapatilan -join ', ')) -ForegroundColor Green
+        $degisti = $true
+    }
+    else {
+        Write-Host '  Tani taramalari zaten kapali.' -ForegroundColor DarkGray
+    }
 }
 
 if ($degisti) {
@@ -259,7 +313,7 @@ if (Test-Path -LiteralPath $exe) {
 }
 
 Write-Baslik 'BITTI'
-Write-Host ("  Aktif mod: {0}" -f $Mod) -ForegroundColor Cyan
+Write-Host ("  Aktif mod: {0} | agir tani taramalari: {1}" -f $Mod, $(if ($TaniAcik) { 'acik' } else { 'kapali' })) -ForegroundColor Cyan
 Write-Host '  Test: oyunu ac, botu calistir, C:\GMB\radar_debug.txt dosyasina bak.' -ForegroundColor Cyan
 Write-Host '  Beklenen (Statik mod): has_self=1, x/y 40000-60000, isimler Canavar/Metin/OKCU gibi.' -ForegroundColor Cyan
 Write-Host '  Not (V2 mod): radar_debug.txt GUNCELLENMEZ; debug yazici statik blogun icindedir.' -ForegroundColor Cyan

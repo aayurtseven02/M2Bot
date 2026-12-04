@@ -18,6 +18,11 @@
         static int k_hpfix_try = 0;
         static std::uint64_t k_hpfix_next = 0;
         static int k_hp_seen = 0;
+        static int k_diff_phase = 0;
+        static std::uint32_t k_diff_hp = 0;
+        static std::vector<std::uintptr_t> k_diff_cand;
+        static int k_diff_survivors = 0;
+        static std::uint64_t k_diff_next = 0;
         static int k_sp_near = 0;
         static int k_self_hp_off = -1;
         static int k_cal_try = 0;
@@ -277,6 +282,86 @@
         }
 
         const std::uint64_t now = TickMs();
+
+        // KESIN OLCUM (Cheat Engine mantigi): panel HP'si degistiginde, bellekte
+        // degeri onunla BIRLIKTE degisen adresler gercek HP alanidir. Seviye o alanin
+        // +-0x100 baytindadir. Hicbir alan sirasi varsayilmaz.
+        if (k_level_addr == 0 && k_level_off < 0 && player.hp_valid && player.hp > 0 &&
+            now >= k_diff_next) {
+            const std::uint32_t hp_now = static_cast<std::uint32_t>(player.hp);
+            if (k_diff_phase == 0) {
+                k_diff_cand.clear();
+                const std::uint64_t dstart = TickMs();
+                std::vector<std::uint8_t> dbuf(0x10000, 0);
+                std::uintptr_t dpos = 0x10000;
+                while (dpos < 0x7FFE0000u && k_diff_cand.size() < 40000 &&
+                       (TickMs() - dstart) < 5000) {
+                    MEMORY_BASIC_INFORMATION dmbi{};
+                    if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(dpos), &dmbi,
+                                       sizeof(dmbi)) != sizeof(dmbi)) {
+                        break;
+                    }
+                    const std::uintptr_t drb = reinterpret_cast<std::uintptr_t>(dmbi.BaseAddress);
+                    const std::size_t drs = static_cast<std::size_t>(dmbi.RegionSize);
+                    if (drs == 0) break;
+                    const std::uintptr_t dre = drb + drs;
+                    if (dre <= dpos) break;
+                    const bool dok = (dmbi.State == MEM_COMMIT) && ((dmbi.Protect & PAGE_GUARD) == 0) &&
+                                     ((dmbi.Protect & PAGE_NOACCESS) == 0) &&
+                                     MemoryReader::IsWritableProtection(dmbi.Protect);
+                    if (dok) {
+                        std::uintptr_t dc = drb;
+                        while (dc + 4 <= dre && (TickMs() - dstart) < 5000) {
+                            if (!reader_.ReadBytes(dc, dbuf.data(), dbuf.size())) break;
+                            for (std::size_t i = 0; i + 4 <= dbuf.size(); i += 4) {
+                                std::uint32_t dv = 0;
+                                std::memcpy(&dv, dbuf.data() + i, 4);
+                                if (dv != hp_now) continue;
+                                if (k_diff_cand.size() < 40000) k_diff_cand.push_back(dc + i);
+                            }
+                            dc += dbuf.size();
+                        }
+                    }
+                    dpos = dre;
+                }
+                k_diff_hp = hp_now;
+                k_diff_phase = 1;
+                k_diff_next = now + 1000;
+            } else if (k_diff_phase == 1) {
+                if (hp_now != k_diff_hp) {
+                    // 2. gecis: adaylar arasinda yeni HP degerini tutanlar gercek alandir
+                    std::size_t keep = 0;
+                    for (std::size_t i = 0; i < k_diff_cand.size(); ++i) {
+                        std::uint32_t cv = 0;
+                        if (!reader_.Read(k_diff_cand[i], cv)) continue;
+                        if (cv != hp_now) continue;
+                        k_diff_cand[keep++] = k_diff_cand[i];
+                    }
+                    k_diff_cand.resize(keep);
+                    k_diff_survivors = static_cast<int>(keep);
+                    for (std::size_t i = 0; i < k_diff_cand.size() && k_level_addr == 0; ++i) {
+                        const std::uintptr_t hpaddr = k_diff_cand[i];
+                        for (long off = -0x100; off <= 0x100; off += 4) {
+                            const long long a2 = static_cast<long long>(hpaddr) + off;
+                            if (a2 < 0x10000) continue;
+                            std::uint32_t lv = 0;
+                            if (!reader_.Read(static_cast<std::uintptr_t>(a2), lv)) continue;
+                            if (lv != k_anchor_lvl) continue;
+                            k_level_addr = static_cast<std::uintptr_t>(a2);
+                            k_level_read = 0;
+                            k_level_mode = 6;
+                            break;
+                        }
+                    }
+                    k_diff_hp = hp_now;
+                    k_diff_phase = 2;
+                } else {
+                    k_diff_next = now + 1000;
+                }
+            } else {
+                k_diff_next = now + 2000;
+            }
+        }
 
         // KESIN YOL (varsayimsiz): oyuncu durumu tek yapidadir -> HP ile SP yakindir.
         //   1) bellekte dword == HP (panel) bul
@@ -752,7 +837,7 @@
             }
         }
 
-        if ((k_name_off == 0 || (k_level_addr == 0 && k_level_off < 0)) && !frame.entities.empty()) {
+        if (false) {
             char probe[128] = {};
             int used = 0;
             if (k_name_off != 0) {
@@ -815,6 +900,10 @@
             std::snprintf(status, sizeof(status), " | N:0x%X L:0x%X(m%d,h%d) R:0x%X hp:%d",
                           k_name_off, static_cast<unsigned int>(k_level_addr), k_level_mode,
                           k_hp_hits, k_race_off, player.hp);
-            frame.connection_text = std::string("Bagli") + status;
+            char extra[96] = {};
+            std::snprintf(extra, sizeof(extra), " | D%d:%d/%d L%X h%d R%X",
+                          k_diff_phase, k_diff_survivors, static_cast<int>(k_diff_cand.size()),
+                          static_cast<unsigned int>(k_level_addr), k_hp_hits, k_race_off);
+            frame.connection_text = std::string("Bagli") + status + extra;
         }
     }

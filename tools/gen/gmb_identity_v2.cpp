@@ -19,6 +19,7 @@
         static bool k_cal_done = false;
         static int k_level_off = -1;
         static std::uint64_t k_lvl_next = 0;
+        static int k_shape_hits = 0;
         static std::uint64_t k_cal_next = 0;
         static std::uint32_t k_probe[12] = {};
         static int k_probe_n = 0;
@@ -182,30 +183,86 @@
 
         const std::uint64_t now = TickMs();
 
-        // SEVIYE KALIBRASYONU: oyuncu nesnesinde degeri 31 olan DWORD; +16/+20/+24 baytinda
-        // panel HP'si varsa LEVEL'dir (spec: LEVEL ... HP arasi 4 DWORD = 16 bayt).
-        if (k_level_off < 0 && k_level_addr == 0 && position_base_ != 0 && player.hp_valid &&
-            player.hp > 0 && now >= k_lvl_next) {
-            k_lvl_next = now + 3000;
-            std::vector<std::uint8_t> lbuf(0x4000, 0);
-            if (reader_.ReadBytes(position_base_, lbuf.data(), lbuf.size())) {
-                static const std::uint32_t kKnownLevel = 31;
-                static const std::uint32_t kGap[3] = {16, 20, 24};
-                for (std::uint32_t off = 0x10; off + 4 <= 0x4000 && k_level_off < 0; off += 4) {
-                    std::uint32_t v = 0;
-                    std::memcpy(&v, lbuf.data() + off, 4);
-                    if (v != kKnownLevel) continue;
-                    for (int q = 0; q < 3; ++q) {
-                        std::uint32_t hv = 0;
-                        if (!reader_.Read(position_base_ + static_cast<std::uintptr_t>(off + kGap[q]), hv)) break;
-                        if (hv == static_cast<std::uint32_t>(player.hp)) {
-                            k_level_off = static_cast<int>(off);
-                            break;
+        // SEVIYE: HP'den BAGIMSIZ. Iki yol:
+        //  A) seviye capasi (31) + 8..48 bayt sonrasinda HP -> nesne ici ofset
+        //  B) tum bellekte 31 + "iki ardisik esit sayi (HP/MAX_HP, 100..200000)" sekli
+        if (k_level_off < 0 && k_level_addr == 0 && TickMs() >= k_lvl_next) {
+            k_lvl_next = TickMs() + 5000;
+            static const std::uint32_t kKnownLevel = 31;
+            const std::uint32_t want_hp =
+                (player.hp_valid && player.hp > 0) ? static_cast<std::uint32_t>(player.hp) : 0u;
+            if (position_base_ != 0) {
+                std::vector<std::uint8_t> lbuf(0x4000, 0);
+                if (reader_.ReadBytes(position_base_, lbuf.data(), lbuf.size())) {
+                    for (std::uint32_t off = 0x10; off + 4 <= 0x4000 && k_level_off < 0; off += 4) {
+                        std::uint32_t v = 0;
+                        std::memcpy(&v, lbuf.data() + off, 4);
+                        if (v != kKnownLevel) continue;
+                        if (want_hp == 0) continue;
+                        for (int d = 8; d <= 48; d += 4) {
+                            std::uint32_t hv = 0;
+                            if (!reader_.Read(position_base_ + static_cast<std::uintptr_t>(off + d), hv)) break;
+                            if (hv == want_hp) {
+                                k_level_off = static_cast<int>(off);
+                                break;
+                            }
                         }
                     }
                 }
             }
+            if (k_level_off < 0 && k_level_addr == 0 && k_try < 8) {
+                ++k_try;
+                const std::uint64_t sstart = TickMs();
+                std::vector<std::uint8_t> sbuf(0x10000, 0);
+                std::uintptr_t spos = 0x10000;
+                int shape = 0;
+                while (spos < 0x7FFE0000u && k_level_addr == 0 && (TickMs() - sstart) < 5000) {
+                    MEMORY_BASIC_INFORMATION smbi{};
+                    if (VirtualQueryEx(reader_.Handle(), reinterpret_cast<LPCVOID>(spos), &smbi,
+                                       sizeof(smbi)) != sizeof(smbi)) {
+                        break;
+                    }
+                    const std::uintptr_t srb = reinterpret_cast<std::uintptr_t>(smbi.BaseAddress);
+                    const std::size_t srs = static_cast<std::size_t>(smbi.RegionSize);
+                    if (srs == 0) break;
+                    const std::uintptr_t sre = srb + srs;
+                    if (sre <= spos) break;
+                    const bool sok = (smbi.State == MEM_COMMIT) && ((smbi.Protect & PAGE_GUARD) == 0) &&
+                                     ((smbi.Protect & PAGE_NOACCESS) == 0) &&
+                                     MemoryReader::IsWritableProtection(smbi.Protect);
+                    if (sok) {
+                        std::uintptr_t sc = srb;
+                        while (sc + 4 <= sre && k_level_addr == 0 && (TickMs() - sstart) < 5000) {
+                            if (!reader_.ReadBytes(sc, sbuf.data(), sbuf.size())) break;
+                            for (std::size_t i = 0; i + 48 <= sbuf.size(); i += 4) {
+                                std::uint32_t v0 = 0;
+                                std::memcpy(&v0, sbuf.data() + i, 4);
+                                if (v0 != kKnownLevel) continue;
+                                std::uint32_t a = 0;
+                                std::uint32_t b = 0;
+                                bool both = false;
+                                for (std::size_t q = 4; q + 8 <= 48; q += 4) {
+                                    std::memcpy(&a, sbuf.data() + i + q, 4);
+                                    std::memcpy(&b, sbuf.data() + i + q + 4, 4);
+                                    if (a == b && a >= 100u && a <= 200000u) {
+                                        both = true;
+                                        break;
+                                    }
+                                }
+                                if (!both) continue;
+                                ++shape;
+                                k_level_addr = sc + i;
+                                break;
+                            }
+                            sc += sbuf.size();
+                        }
+                    }
+                    spos = sre;
+                }
+                k_shape_hits = shape;
+            }
         }
+
         if (k_level_addr == 0 && k_try < 8 && now >= k_next && player.hp_valid &&
             player.hp > 0) {
             ++k_try;
@@ -380,6 +437,8 @@
                                       k_race_off, static_cast<unsigned int>(k_self_hp_off));
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       " V%X", static_cast<unsigned int>(k_level_off));
+                used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
+                                      " S%d", k_shape_hits);
             } else {
                 used += std::snprintf(probe + used, sizeof(probe) - static_cast<std::size_t>(used),
                                       "N%X L%X h%d R%X", k_name_off,

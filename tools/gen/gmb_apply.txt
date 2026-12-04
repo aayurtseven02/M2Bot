@@ -1,0 +1,19 @@
+    // GMB_OLCUM_V1_APPLY
+    GmState& gmb_state = Gm();
+    if (position_base_ != 0 && gmb_state.done) {
+        if (gmb_state.name_off != 0) {
+            const std::string gmb_player_name = GmReadName(reader_, position_base_);
+            if (!gmb_player_name.empty()) {
+                player.name = gmb_player_name;
+                player.identity_valid = true;
+            }
+        }
+        if (gmb_state.level_hits == 1 && gmb_state.level_off != 0) {
+            std::uint32_t gmb_level = 0;
+            if (reader_.Read(position_base_ + static_cast<std::uintptr_t>(gmb_state.level_off),
+                             gmb_level) &&
+                gmb_level >= 1 && gmb_level <= 130) {
+                player.level = gmb_level;
+            }
+        }
+    }

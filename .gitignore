@@ -47,3 +47,7 @@ test_bot_logic
 # Python
 tools/__pycache__/
 *.pyc
+
+# gecici analiz klasoru (kaynak dokumu)
+.src/
+.ck/

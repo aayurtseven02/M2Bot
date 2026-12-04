@@ -1,0 +1,11 @@
+entity.id = static_cast<std::uint64_t>(object);
+                    const std::string gmb_name = GmReadName(reader_, object);
+                    if (!gmb_name.empty()) {
+                        entity.name = gmb_name;
+                        entity.kind = GmKindFromName(gmb_name);
+                        ++Gm().names_ok;
+                    } else {
+                        entity.kind = EntityKind::Monster;
+                        entity.name = "Varlik #" +
+                            std::to_string(static_cast<unsigned long long>(object));
+                    }

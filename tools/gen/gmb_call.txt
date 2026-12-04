@@ -1,0 +1,6 @@
+    // GMB_OLCUM_V1_CALL
+    if (position_base_ != 0) {
+        GmStep(reader_, position_base_, profile_.position_x_offset,
+               profile_.position_y_offset, profile_.position_z_offset,
+               frame.player.name);
+    }

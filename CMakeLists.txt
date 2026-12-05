@@ -8,7 +8,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(ApexRadarAimSuite
-        VERSION 1.0.0
+        VERSION 1.0.1
         DESCRIPTION "ApexRadarAim Suite - external radar/aim calculation framework (x64)"
         LANGUAGES CXX)
 

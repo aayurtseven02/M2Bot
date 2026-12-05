@@ -465,4 +465,5 @@ Bu değerler oyunun bellek yerleşimine bağlıdır ve her sürümde değişebil
 
 | Sürüm | Not |
 |---|---|
+| 1.0.1 | Paket ayrıştırma: RAR artık yalnızca ApexRadarAim Suite dosyalarını içerir (M2Bot/Bot hariç) |
 | 1.0.0 | x64 C++17 paketi: merkezi JSON offset/ayar, VirtualQueryEx tabanlı okuma, canlı doğrulama, exponential backoff + fallback, yaw/pitch/FOV/smoothing, 2D radar + PPM, zaman damgalı log, 430+ birim testi |

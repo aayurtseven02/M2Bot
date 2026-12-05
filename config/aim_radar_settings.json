@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "aim": {
+    "enabled": true,
+    "fovDegrees": 8.0,
+    "smoothing": 3.5,
+    "maxDistance": 250.0,
+    "minDistance": 1.0,
+    "maxStepDegrees": 25.0,
+    "invertPitch": false,
+    "predictive": true,
+    "predictionSeconds": 0.02,
+    "bone": "head"
+  },
+  "radar": {
+    "enabled": true,
+    "width": 61,
+    "height": 31,
+    "scale": 0.12,
+    "range": 250.0,
+    "rotateWithPlayer": true,
+    "showTeam": true,
+    "showDead": false,
+    "clampToEdge": true,
+    "drawGrid": true,
+    "glyphEnemy": "E",
+    "glyphTeam": "T"
+  },
+  "runtime": {
+    "refreshHz": 30,
+    "maxEntities": 512,
+    "liveTail": true,
+    "logLevel": "info",
+    "logPath": "logs/apexradar_suite.log",
+    "radarLogEveryFrames": 30,
+    "safeShutdownTimeoutMs": 1500
+  },
+  "retry": {
+    "maxAttempts": 0,
+    "baseDelayMs": 250,
+    "maxDelayMs": 5000,
+    "backoffMultiplier": 1.8,
+    "switchAfterConsecutiveFailures": 3,
+    "allowFallback": true,
+    "maxJitterMs": 120
+  }
+}

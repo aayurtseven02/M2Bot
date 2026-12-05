@@ -1,0 +1,73 @@
+name: ApexRadarAim Suite (x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'config/**'
+      - 'tests/math_and_bounds_tests.cpp'
+      - 'docs/**'
+      - 'scripts/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/apexradar_build.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'config/**'
+      - 'tests/math_and_bounds_tests.cpp'
+      - 'docs/**'
+      - 'scripts/**'
+      - 'CMakeLists.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  portable-tests:
+    name: Taşınabilir çekirdek + testler (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Dry-run (matematik + radar hattı)
+        run: ./build/ApexRadarAim --dry-run --config config --log logs/ci_dry_run.log
+
+  windows-x64:
+    name: Windows x64 derlemesi
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (x64)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Run unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Dry-run smoke test
+        working-directory: build/Release
+        run: .\ApexRadarAim.exe --dry-run --config config --log logs\ci_dry_run.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ApexRadarAim-x64
+          path: |
+            build/Release/ApexRadarAim.exe
+            build/Release/config/*.json
+            docs/architecture_and_updates.md
+          if-no-files-found: error

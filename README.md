@@ -1,5 +1,21 @@
 # M2Bot — Kapsamlı External C++20 Otomasyon, Bellek Tarayıcı ve DirectX 11 Overlay
 
+> **Depo notu:** Bu depoda iki bağımsız proje bulunur. Aşağıdaki **M2Bot**
+> (Metin2 otomasyonu, `Bot/`) korunmuştur; kök dizindeki **ApexRadarAim Suite**
+> ise `r5apex_dx12.exe` hedefli, x64 / C++17, modüler radar + nişan açısı
+> hesaplama çerçevesidir.
+>
+> - Derleme: `scripts/build_x64.bat` (CMake + Visual Studio 2022, `-A x64`)
+> - Girdi: `config/offsets_config.json`, `config/aim_radar_settings.json`
+> - Belgeler: [`docs/architecture_and_updates.md`](docs/architecture_and_updates.md)
+> - Hızlı test: `cmake -S . -B build && cmake --build build && ctest --test-dir build`
+> - Canlı olmayan doğrulama: `ApexRadarAim.exe --dry-run`
+>
+> Tüm offset/RVA değerleri **örnektir**; oyun güncellemesinden sonra yeniden
+> kalibre edilmelidir (bkz. belge Bölüm 11).
+
+---
+
 ![Version](https://img.shields.io/badge/Version-v2.6.0-cyan)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20(x86%20%2F%20x64)-blue)
 ![Language](https://img.shields.io/badge/Language-C%2B%2B20-orange)

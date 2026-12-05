@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 2,
+  "profileName": "r5apex_dx12",
+  "buildTag": "example-placeholder (oyun guncellemesinden sonra yeniden kalibre edin)",
+  "_note": "Tum RVA ve alan ofsetleri ORNEKTIR. r5apex_dx12.exe guncellendiginde modul tabanlari, entity listesi, kamera ve kemik yerlesimleri degisir. `fallback` profili, ana profil canli dogrulamayi gecemezse devreye alinir.",
+  "process": {
+    "name": "r5apex_dx12.exe",
+    "examplePid": 20924,
+    "require64Bit": true
+  },
+  "modules": {
+    "main": "r5apex_dx12.exe",
+    "client": "client.dll"
+  },
+  "primary": {
+    "label": "primary",
+    "localPlayer": {
+      "module": "client.dll",
+      "rva": "0x1E1D4E8",
+      "offsets": [
+        "0x0"
+      ]
+    },
+    "entityList": {
+      "module": "client.dll",
+      "rva": "0x1E1E8C8",
+      "offsets": [
+        "0x0"
+      ]
+    },
+    "viewAngles": {
+      "module": "client.dll",
+      "rva": "0x1D3B2A0",
+      "offsets": []
+    },
+    "viewMatrix": {
+      "module": "client.dll",
+      "rva": "0x1B3A150",
+      "offsets": []
+    },
+    "boneCache": {
+      "module": "client.dll",
+      "rva": "0x1E1D4F0",
+      "offsets": [
+        "0x0"
+      ]
+    }
+  },
+  "fallback": {
+    "label": "fallback",
+    "localPlayer": {
+      "module": "client.dll",
+      "rva": "0x1E1D4F0",
+      "offsets": [
+        "0x0"
+      ]
+    },
+    "entityList": {
+      "module": "client.dll",
+      "rva": "0x1E1E8D0",
+      "offsets": [
+        "0x0"
+      ]
+    },
+    "viewAngles": {
+      "module": "client.dll",
+      "rva": "0x1D3B2A8",
+      "offsets": []
+    },
+    "viewMatrix": {
+      "module": "client.dll",
+      "rva": "0x1B3A158",
+      "offsets": []
+    },
+    "boneCache": {
+      "module": "client.dll",
+      "rva": "0x1E1D4F8",
+      "offsets": [
+        "0x0"
+      ]
+    }
+  },
+  "entityLayout": {
+    "listStride": 120,
+    "entityStride": 8,
+    "maxSlots": 1024,
+    "viewPitchOffset": 0,
+    "viewYawOffset": 4,
+    "eyePosition": 0,
+    "slotsPerChunk": 512,
+    "aliveLifeState": 0,
+    "fields": {
+      "position": 372,
+      "velocity": 384,
+      "team": 1104,
+      "health": 1016,
+      "maxHealth": 1020,
+      "lifeState": 1944,
+      "index": 40,
+      "boneCache": 3736
+    },
+    "bones": {
+      "boneArray": 3736,
+      "boneStride": 32,
+      "headBoneId": 6,
+      "chestBoneId": 4,
+      "maxBoneId": 128
+    }
+  },
+  "capture": {
+    "maxReadBytes": 65536,
+    "sanityRadius": 200000.0,
+    "maxRange": 1000.0
+  }
+}
